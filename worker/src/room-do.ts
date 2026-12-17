@@ -103,6 +103,14 @@ export class RoomDO extends DurableObject<Env> {
       return this.handleRoomStatus(request);
     }
 
+    if (request.method === "POST" && url.pathname === "/pin/store") {
+      return this.handlePinStore(request);
+    }
+
+    if (request.method === "POST" && url.pathname === "/pin/claim") {
+      return this.handlePinClaim();
+    }
+
     return Response.json({ ok: false, error: "Not found" }, { status: 404 });
   }
 
@@ -218,6 +226,21 @@ export class RoomDO extends DurableObject<Env> {
       }
     }
 
+    // Clean up expired pairing PIN if this DO is a PIN holder
+    const pinRaw = this.getMeta("pairing_pin_payload");
+    if (pinRaw) {
+      try {
+        const pinObj = JSON.parse(pinRaw) as { expiresAt: number };
+        if (pinObj.expiresAt <= now) {
+          this.deleteMeta("pairing_pin_payload");
+        } else if (nextAlarmAt === null || pinObj.expiresAt < nextAlarmAt) {
+          nextAlarmAt = pinObj.expiresAt;
+        }
+      } catch {
+        this.deleteMeta("pairing_pin_payload");
+      }
+    }
+
     if (nextAlarmAt !== null) {
       await this.ctx.storage.setAlarm(nextAlarmAt);
     }
@@ -320,10 +343,18 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
 
-    // Close any stale socket with the exact same deviceId (e.g. rapid reconnect after sleep/wake)
+    // Close any stale socket with the exact same deviceId or already-closed sockets
     for (const existing of this.ctx.getWebSockets()) {
       if (existing === ws) continue;
       const existingAtt = this.getAttachment(existing);
+      if (existing.readyState !== 1) {
+        try {
+          existing.close(1000, "Pruned closed socket");
+        } catch {
+          // ignore
+        }
+        continue;
+      }
       if (existingAtt?.authenticated && existingAtt.deviceId === msg.deviceId) {
         try {
           existing.close(4000, "Replaced by newer connection");
@@ -852,6 +883,8 @@ export class RoomDO extends DurableObject<Env> {
     const batchId = request.headers.get("X-Batch-Id") || undefined;
     const batchIndexHeader = request.headers.get("X-Batch-Index");
     const batchTotalHeader = request.headers.get("X-Batch-Total");
+    const rawSource = request.headers.get("X-Source")?.trim().toLowerCase();
+    const source = rawSource === "mobile" ? "mobile" : "shortcut";
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
@@ -861,9 +894,9 @@ export class RoomDO extends DurableObject<Env> {
       totalChunks: chunks.length,
       filename,
       targetDeviceId: resolvedTarget,
-      source: "shortcut",
-      fromDeviceId: "ios-shortcut",
-      fromDeviceName: request.headers.get("X-Device-Name")?.slice(0, 64) || "iPhone Shortcut",
+      source,
+      fromDeviceId: request.headers.get("X-Device-Id")?.slice(0, 64) || (source === "mobile" ? "iphone-pwa" : "ios-shortcut"),
+      fromDeviceName: request.headers.get("X-Device-Name")?.slice(0, 64) || (source === "mobile" ? "iPhone" : "iPhone Shortcut"),
       batchId,
       batchIndex: batchIndexHeader ? Number(batchIndexHeader) : undefined,
       batchTotal: batchTotalHeader ? Number(batchTotalHeader) : undefined,
@@ -895,6 +928,19 @@ export class RoomDO extends DurableObject<Env> {
     // Wait briefly for the PC to confirm clipboard write (ACK)
     const acks = await this.waitForHttpAck(dropId, HTTP_ACK_TIMEOUT_MS);
     if (acks.length > 0) {
+      const succeeded = acks.filter((a) => a.status !== "error");
+      if (succeeded.length === 0) {
+        return Response.json(
+          {
+            ok: false,
+            status: "error",
+            dropId,
+            error: acks[0].error || "Target PC failed to process image",
+            deliveredTo: acks,
+          },
+          { status: 502 },
+        );
+      }
       return Response.json({
         ok: true,
         status: "delivered",
@@ -957,6 +1003,42 @@ export class RoomDO extends DurableObject<Env> {
     });
   }
 
+  private async handlePinStore(request: Request): Promise<Response> {
+    const body = (await request.json()) as {
+      roomId?: string;
+      token?: string;
+      expiresAt?: number;
+    };
+    if (!body.roomId || !body.token || !body.expiresAt) {
+      return Response.json({ ok: false, error: "Invalid PIN payload" }, { status: 400 });
+    }
+    this.setMeta("pairing_pin_payload", JSON.stringify(body));
+    await this.ctx.storage.setAlarm(body.expiresAt);
+    return Response.json({ ok: true });
+  }
+
+  private handlePinClaim(): Response {
+    const raw = this.getMeta("pairing_pin_payload");
+    if (!raw) {
+      return Response.json({ ok: false, error: "PIN invalid or expired" }, { status: 404 });
+    }
+    // One-time use: delete immediately on claim attempt
+    this.deleteMeta("pairing_pin_payload");
+    try {
+      const payload = JSON.parse(raw) as { roomId: string; token: string; expiresAt: number };
+      if (!payload.expiresAt || payload.expiresAt <= Date.now()) {
+        return Response.json({ ok: false, error: "PIN expired — generate a new one on your PC" }, { status: 410 });
+      }
+      return Response.json({
+        ok: true,
+        roomId: payload.roomId,
+        token: payload.token,
+      });
+    } catch {
+      return Response.json({ ok: false, error: "PIN invalid or expired" }, { status: 404 });
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
@@ -986,6 +1068,10 @@ export class RoomDO extends DurableObject<Env> {
     );
   }
 
+  private deleteMeta(key: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM room_meta WHERE key = ?", key);
+  }
+
   private getAttachment(ws: WebSocket): SocketAttachment | null {
     try {
       return ws.deserializeAttachment() as SocketAttachment | null;
@@ -995,11 +1081,13 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private listConnectedDevices(): DeviceInfo[] {
-    const devices: DeviceInfo[] = [];
+    const byDeviceId = new Map<string, { ws: WebSocket; info: DeviceInfo }>();
     for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== 1) continue;
       const att = this.getAttachment(ws);
-      if (!att?.authenticated) continue;
-      devices.push({
+      if (!att?.authenticated || !att.deviceId) continue;
+
+      const info: DeviceInfo = {
         deviceId: att.deviceId,
         deviceName: att.deviceName,
         role: att.role,
@@ -1007,9 +1095,27 @@ export class RoomDO extends DurableObject<Env> {
         shareSnips: att.shareSnips,
         connectedAt: att.connectedAt,
         lastSeenAt: att.lastSeenAt,
-      });
+      };
+
+      const existing = byDeviceId.get(att.deviceId);
+      if (!existing) {
+        byDeviceId.set(att.deviceId, { ws, info });
+      } else if (info.connectedAt >= existing.info.connectedAt) {
+        try {
+          existing.ws.close(4000, "Duplicate connection pruned");
+        } catch {
+          // ignore
+        }
+        byDeviceId.set(att.deviceId, { ws, info });
+      } else {
+        try {
+          ws.close(4000, "Duplicate connection pruned");
+        } catch {
+          // ignore
+        }
+      }
     }
-    return devices;
+    return Array.from(byDeviceId.values(), (entry) => entry.info);
   }
 
   private broadcastPresence(): void {

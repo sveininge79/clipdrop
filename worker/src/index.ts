@@ -1,12 +1,25 @@
-import { isValidRoomId } from "./protocol";
+import { isValidRoomId, isValidToken } from "./protocol";
 import { PWA_HTML, PWA_ICON_SVG, PWA_MANIFEST_JSON } from "./pwa";
 export { RoomDO } from "./room-do";
+
+const PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 unambiguous chars
+const PIN_TTL_MS = 5 * 60_000;
+
+function generateSixCharPin(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += PIN_ALPHABET[bytes[i] % PIN_ALPHABET.length];
+  }
+  return out;
+}
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Name, X-Filename, X-Batch-Id, X-Batch-Index, X-Batch-Total",
+    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Batch-Id, X-Batch-Index, X-Batch-Total",
 };
 
 function withCors(response: Response): Response {
@@ -78,6 +91,71 @@ export default {
 
       const stub = env.CLIPDROP_ROOM.getByName(roomId);
       return withCors(await stub.fetch(request));
+    }
+
+    // Temporary 6-character pairing PIN creation (valid 5 minutes, one-time use)
+    if (request.method === "POST" && url.pathname === "/api/pin") {
+      const roomId = request.headers.get("X-Room-Id")?.trim();
+      const auth = request.headers.get("Authorization")?.trim() || "";
+      const match = /^Bearer\s+(.+)$/i.exec(auth);
+      const token = match ? match[1].trim() : null;
+
+      if (!isValidRoomId(roomId) || !isValidToken(token)) {
+        return withCors(
+          Response.json({ ok: false, error: "Valid X-Room-Id and Bearer token required" }, { status: 401 }),
+        );
+      }
+
+      // Verify token against the room DO
+      const roomStub = env.CLIPDROP_ROOM.getByName(roomId);
+      const verifyRes = await roomStub.fetch(
+        new Request("https://internal/status", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      if (!verifyRes.ok) {
+        return withCors(Response.json({ ok: false, error: "Unauthorized" }, { status: 403 }));
+      }
+
+      const pin = generateSixCharPin();
+      const expiresAt = Date.now() + PIN_TTL_MS;
+      const pinStub = env.CLIPDROP_ROOM.getByName(`__pin_${pin}`);
+      await pinStub.fetch(
+        new Request("https://internal/pin/store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ roomId, token, expiresAt }),
+        }),
+      );
+
+      return withCors(
+        Response.json({
+          ok: true,
+          pin,
+          expiresAt,
+          expiresInSeconds: Math.round(PIN_TTL_MS / 1000),
+        }),
+      );
+    }
+
+    // Claim a 6-character pairing PIN from iPhone or a 2nd PC
+    if (request.method === "POST" && url.pathname === "/api/pin/claim") {
+      let body: { pin?: string };
+      try {
+        body = (await request.json()) as { pin?: string };
+      } catch {
+        return withCors(Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 }));
+      }
+      const normalized = (body.pin || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (normalized.length !== 6) {
+        return withCors(Response.json({ ok: false, error: "Enter a 6-character PIN" }, { status: 400 }));
+      }
+      const pinStub = env.CLIPDROP_ROOM.getByName(`__pin_${normalized}`);
+      const claimRes = await pinStub.fetch(
+        new Request("https://internal/pin/claim", { method: "POST" }),
+      );
+      return withCors(claimRes);
     }
 
     const roomRouteMatch = /^\/api\/rooms\/([a-zA-Z0-9_-]{8,64})\/(drop|status)$/.exec(

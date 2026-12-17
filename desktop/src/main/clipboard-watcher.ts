@@ -11,7 +11,8 @@ const POLL_INTERVAL_MS = 500;
 
 /**
  * Lightweight Windows clipboard watcher for native Win+Shift+S screenshots.
- * - Uses zero native C++ addons (Electron built-in clipboard API only).
+ * - Uses Electron's built-in clipboard.readImage() directly (no availableFormats() gate,
+ *   because Windows Snipping Tool writes CF_DIB/CF_DIBV5 formats that may not appear as "image/*").
  * - Seeds lastSeenHash on startup so pre-existing clipboard images are never uploaded.
  * - Uses fast bitmap hashing so unchanged clipboard images never trigger PNG encoding.
  * - Checks ClipboardHashGuard (PNG SHA-256) to prevent sync loops on incoming drops.
@@ -49,21 +50,26 @@ export class ClipboardWatcher {
 
   setSuspended(suspended: boolean): void {
     this.suspended = suspended;
-    if (!suspended) {
-      // Re-seed if clipboard changed while locked/asleep only if needed; keep last hashes intact
-      // so a snip taken right after unlock is still captured.
+  }
+
+  /** Updates last seen hashes after a manual "Send Clipboard" action so it won't re-trigger. */
+  markCurrentAsSeen(img: NativeImage, pngHash: string): void {
+    try {
+      this.lastBitmapHash = sha256Buffer(img.getBitmap());
+      this.lastPngHash = pngHash;
+    } catch {
+      // ignore
     }
   }
 
   private seedCurrentClipboard(): void {
     try {
-      if (!hasClipboardImageFormat()) {
+      const img = clipboard.readImage();
+      if (img.isEmpty()) {
         this.lastBitmapHash = null;
         this.lastPngHash = null;
         return;
       }
-      const img = clipboard.readImage();
-      if (img.isEmpty()) return;
       this.lastBitmapHash = sha256Buffer(img.getBitmap());
       this.lastPngHash = sha256Buffer(img.toPNG());
     } catch {
@@ -75,13 +81,11 @@ export class ClipboardWatcher {
     if (this.suspended) return;
 
     try {
-      if (!hasClipboardImageFormat()) {
+      const img = clipboard.readImage();
+      if (img.isEmpty()) {
         this.lastBitmapHash = null;
         return;
       }
-
-      const img = clipboard.readImage();
-      if (img.isEmpty()) return;
 
       const size = img.getSize();
       if (size.width <= 0 || size.height <= 0) return;
@@ -107,9 +111,4 @@ export class ClipboardWatcher {
       // Windows clipboard can briefly be locked by Snipping Tool while writing; retry on next tick
     }
   }
-}
-
-function hasClipboardImageFormat(): boolean {
-  const formats = clipboard.availableFormats();
-  return formats.some((fmt) => fmt.toLowerCase().startsWith("image/"));
 }

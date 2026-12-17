@@ -338,11 +338,58 @@ async function run() {
   const mobileSnip = await mobileSnipPromise;
   assert.equal(Buffer.compare(Buffer.from(mobileSnip.bytes), snipPayload), 0);
   assert.equal(mobileSnip.meta.source, "desktop");
-  console.log("  [8/8] Two-way sync (Desktop snip -> Mobile PWA feed) OK");
+  console.log("  [8/9] Two-way sync (Desktop snip -> Mobile PWA feed) OK");
+
+  // 9. 6-Char Pairing PIN roundtrip (one-time use) + duplicate deviceId deduplication
+  const pinRes = await fetch(`${RELAY_URL}/api/pin`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+    },
+  });
+  assert.equal(pinRes.status, 200);
+  const pinData = await pinRes.json();
+  assert.equal(pinData.ok, true);
+  assert.equal(pinData.pin.length, 6);
+
+  const claimRes = await fetch(`${RELAY_URL}/api/pin/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin: pinData.pin }),
+  });
+  assert.equal(claimRes.status, 200);
+  const claimData = await claimRes.json();
+  assert.equal(claimData.roomId, roomId);
+  assert.equal(claimData.token, token);
+
+  // Second claim must fail (one-time use)
+  const secondClaim = await fetch(`${RELAY_URL}/api/pin/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin: pinData.pin }),
+  });
+  assert.equal(secondClaim.status, 404);
+
+  // Duplicate deviceId reconnect should never create 2 mobile entries
+  const mobile2 = await connectWs(roomId);
+  mobile2.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token,
+      deviceId: "iphone-16",
+      deviceName: "iPhone",
+      role: "mobile",
+    }),
+  );
+  const mobile2Auth = await mobile2.nextJsonMatching((m) => m.type === "auth:ok");
+  const mobileCount = mobile2Auth.devices.filter((d) => d.deviceId === "iphone-16").length;
+  assert.equal(mobileCount, 1, "Expected exactly 1 entry for duplicate mobile deviceId");
+  console.log("  [9/9] 6-char pairing PIN (one-time) + duplicate deviceId eviction OK");
 
   desktopWoke.ws.close();
-  mobile.ws.close();
-  console.log("\nAll Phase 1 relay checks passed!");
+  mobile2.ws.close();
+  console.log("\nAll ClipDrop relay checks passed!");
 }
 
 run().catch((err) => {

@@ -37,6 +37,7 @@ interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
   connectionError?: string;
+  lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
   history: DropHistoryItem[];
@@ -52,6 +53,7 @@ let relay: RelayClient;
 let clipboardWatcher: ClipboardWatcher;
 let updater: ClipDropUpdater;
 const hashGuard = new ClipboardHashGuard();
+let lastTransferError: string | undefined;
 let isQuitting = false;
 
 const gotLock = app.requestSingleInstanceLock();
@@ -286,12 +288,15 @@ async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer):
       store.getHistoryImagesDir(),
       hashGuard,
     );
+    lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
     relay.sendAck(meta.dropId, "copied");
     void broadcastSnapshot();
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to process image";
+    lastTransferError = `Incoming drop failed: ${message}`;
     relay.sendAck(meta.dropId, "error", message);
+    void broadcastSnapshot();
   }
 }
 
@@ -299,10 +304,11 @@ function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
   const cfg = store.getConfig();
   try {
     const processed = processLocalClipboardSnip(snip.image, cfg, store.getHistoryImagesDir());
+    lastTransferError = undefined;
     store.addHistoryItem(processed.historyItem);
 
     if (!cfg.paused && cfg.shareSnips) {
-      relay.sendDrop(processed.uploadPng, {
+      const sent = relay.sendDrop(processed.uploadPng, {
         dropId: processed.dropId,
         mimeType: "image/png",
         sha256: processed.sha256,
@@ -310,11 +316,16 @@ function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
         targetDeviceId: "all",
         source: "desktop",
       });
+      if (!sent) {
+        lastTransferError = "Captured snip locally, but relay is disconnected";
+      }
     }
 
     void broadcastSnapshot();
-  } catch {
-    // Ignore transient image processing errors
+  } catch (err) {
+    lastTransferError =
+      err instanceof Error ? `Clipboard capture failed: ${err.message}` : "Clipboard capture failed";
+    void broadcastSnapshot();
   }
 }
 
@@ -361,6 +372,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     config,
     connectionState: relayState.state,
     connectionError: relayState.error,
+    lastTransferError,
     devices: relayState.devices,
     lastActiveDesktopId: relayState.lastActiveDesktopId,
     history: store.getHistory(),
@@ -408,17 +420,101 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:join-room", async (_event, pairingInput: string) => {
-    const bundle = parsePairingInput(pairingInput);
+    const trimmed = pairingInput.trim();
+    const normalizedPin = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    let bundle: { relayUrl: string; roomId: string; token: string };
+
+    if (normalizedPin.length === 6 && /^[A-Z0-9]{6}$/.test(normalizedPin)) {
+      const base = normalizeRelayUrl(store.getConfig().relayUrl);
+      const res = await fetch(`${base}/api/pin/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: normalizedPin }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        roomId?: string;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.roomId || !data.token) {
+        throw new Error(data.error || "PIN invalid or expired");
+      }
+      bundle = { relayUrl: base, roomId: data.roomId, token: data.token };
+    } else {
+      bundle = parsePairingInput(trimmed);
+    }
+
     const updated = store.updateConfig({
       relayUrl: bundle.relayUrl,
       roomId: bundle.roomId,
       token: bundle.token,
     });
+    lastTransferError = undefined;
     relay.forceReconnect(updated);
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:generate-pin", async () => {
+    const cfg = store.getConfig();
+    const base = normalizeRelayUrl(cfg.relayUrl);
+    const res = await fetch(`${base}/api/pin`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "X-Room-Id": cfg.roomId,
+      },
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      pin?: string;
+      expiresAt?: number;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.pin || !data.expiresAt) {
+      throw new Error(data.error || `Failed to generate PIN (HTTP ${res.status})`);
+    }
+    return { ok: true, pin: data.pin, expiresAt: data.expiresAt };
+  });
+
+  ipcMain.handle("clipdrop:send-clipboard", async () => {
+    const img = clipboard.readImage();
+    if (img.isEmpty()) {
+      return { ok: false, error: "No image currently on Windows clipboard" };
+    }
+    const cfg = store.getConfig();
+    try {
+      const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
+      clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
+      store.addHistoryItem(processed.historyItem);
+      const sent = relay.sendDrop(processed.uploadPng, {
+        dropId: processed.dropId,
+        mimeType: "image/png",
+        sha256: processed.sha256,
+        filename: processed.historyItem.filename,
+        targetDeviceId: "all",
+        source: "desktop",
+      });
+      lastTransferError = sent ? undefined : "Saved to History, but relay is offline";
+      void broadcastSnapshot();
+      return sent
+        ? { ok: true }
+        : { ok: false, error: "Saved to History, but relay is not connected" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to send clipboard";
+      lastTransferError = msg;
+      void broadcastSnapshot();
+      return { ok: false, error: msg };
+    }
+  });
+
+  ipcMain.handle("clipdrop:clear-error", () => {
+    lastTransferError = undefined;
+    void broadcastSnapshot();
+    return { ok: true };
   });
 
   ipcMain.handle("clipdrop:create-new-room", async () => {

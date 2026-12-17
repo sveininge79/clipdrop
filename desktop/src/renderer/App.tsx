@@ -13,6 +13,22 @@ export function App() {
   const [joinInput, setJoinInput] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  const [pinState, setPinState] = useState<{ pin: string; expiresAt: number } | null>(null);
+  const [pinLoading, setPinLoading] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    if (!pinState) return;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now >= pinState.expiresAt) {
+        setPinState(null);
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [pinState]);
 
   // Settings draft state
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
@@ -90,6 +106,29 @@ export function App() {
     showToast(`${label} copied`);
   };
 
+  const handleGeneratePin = async () => {
+    setPinError(null);
+    setPinLoading(true);
+    try {
+      const res = await window.clipdrop.generatePin();
+      setPinState({ pin: res.pin, expiresAt: res.expiresAt });
+      setNowTick(Date.now());
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : "Could not generate PIN");
+    } finally {
+      setPinLoading(false);
+    }
+  };
+
+  const handleSendClipboard = async () => {
+    const res = await window.clipdrop.sendClipboard();
+    if (res.ok) {
+      showToast("Clipboard image sent ✓");
+    } else {
+      showToast(res.error || "No image on clipboard");
+    }
+  };
+
   if (!snapshot) {
     return (
       <div className="shell loading">
@@ -138,6 +177,13 @@ export function App() {
         </div>
         <div className="header-actions">
           <button
+            className="chip"
+            onClick={() => void handleSendClipboard()}
+            title="Capture and send the current Windows clipboard image now"
+          >
+            Send Clipboard
+          </button>
+          <button
             className={`chip ${config.paused ? "chip-active-amber" : ""}`}
             onClick={() =>
               void patchConfig(
@@ -158,6 +204,32 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {/* Surface any transfer error visibly */}
+      {snapshot.lastTransferError && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "7px 14px",
+            background: "rgba(248, 113, 113, 0.14)",
+            borderBottom: "1px solid rgba(248, 113, 113, 0.35)",
+            color: "#fca5a5",
+            fontSize: 11.5,
+          }}
+        >
+          <span>{snapshot.lastTransferError}</span>
+          <button
+            className="link-btn"
+            style={{ color: "#fca5a5" }}
+            onClick={() => void window.clipdrop.clearError()}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Auto-Update Banner (shown when a new GitHub Release is downloaded) */}
       {snapshot.update?.status === "downloaded" && (
@@ -295,10 +367,59 @@ export function App() {
 
         {tab === "pair" && (
           <div className="pair-panel">
+            {/* 6-Character Temporary Pairing PIN */}
+            <div className="card" style={{ textAlign: "center" }}>
+              <h3>6-Character iPhone Pairing PIN</h3>
+              <p className="muted">
+                Type this short PIN on your iPhone (great after Add to Home Screen). Valid 5 minutes, one-time use.
+              </p>
+              {pinState ? (
+                <div style={{ margin: "8px 0" }}>
+                  <div
+                    style={{
+                      fontFamily: 'Consolas, "Cascadia Code", monospace',
+                      fontSize: 28,
+                      fontWeight: 700,
+                      letterSpacing: "0.26em",
+                      color: "#38bdf8",
+                      background: "#0c1018",
+                      border: "1px solid #252f44",
+                      borderRadius: 9,
+                      padding: "8px 12px",
+                      userSelect: "text",
+                    }}
+                  >
+                    {pinState.pin}
+                  </div>
+                  <div className="muted" style={{ marginTop: 5 }}>
+                    Expires in {Math.max(0, Math.ceil((pinState.expiresAt - nowTick) / 1000))}s
+                  </div>
+                </div>
+              ) : null}
+              <div className="btn-row" style={{ marginTop: 8 }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={pinLoading}
+                  onClick={() => void handleGeneratePin()}
+                >
+                  {pinLoading ? "Generating…" : pinState ? "New 6-Char PIN" : "Generate 6-Char PIN"}
+                </button>
+                {pinState && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => void handleCopyText(pinState.pin, "6-char PIN")}
+                  >
+                    Copy PIN
+                  </button>
+                )}
+              </div>
+              {pinError && <div className="error-text">{pinError}</div>}
+            </div>
+
             <div className="qr-card">
               <img src={pairing.qrDataUrl} alt="Pair iPhone QR Code" className="qr-img" />
               <p className="qr-caption">
-                Scan with your iPhone Camera to open the pre-paired ClipDrop PWA.
+                Or scan with your iPhone Camera to open the pre-paired ClipDrop PWA.
               </p>
               <div className="btn-row">
                 <button
@@ -320,14 +441,14 @@ export function App() {
             <form className="card" onSubmit={(e) => void handleJoinRoom(e)}>
               <h3>Join Existing Room</h3>
               <p className="muted">
-                Paste the pairing code from another Windows PC to sync both PCs in the same room.
+                Enter a 6-char PIN or paste the pairing code from another Windows PC.
               </p>
               <div className="join-row">
                 <input
                   type="text"
                   value={joinInput}
                   onChange={(e) => setJoinInput(e.target.value)}
-                  placeholder="clipdrop:eyJyIjo..."
+                  placeholder="A7K9M2 or clipdrop:eyJyIjo..."
                   className="input"
                 />
                 <button type="submit" className="btn btn-primary" disabled={joining || !joinInput.trim()}>

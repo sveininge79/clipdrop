@@ -1,6 +1,6 @@
 /**
  * Self-contained Mobile PWA served directly from the Cloudflare Worker.
- * Zero external CDN dependencies; works offline-friendly & on restricted networks (HTTPS/WSS 443).
+ * Zero external CDN dependencies; works on restricted networks (HTTPS/WSS 443).
  */
 
 export const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
@@ -95,32 +95,18 @@ export const PWA_HTML = `<!doctype html>
       justify-content: space-between;
       gap: 10px;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
+    .brand { display: flex; align-items: center; gap: 10px; }
     .logo {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
+      width: 34px; height: 34px; border-radius: 10px;
       background: linear-gradient(135deg, var(--accent), #6366f1);
-      display: grid;
-      place-items: center;
-      font-weight: 800;
-      font-size: 16px;
-      color: #06121d;
+      display: grid; place-items: center;
+      font-weight: 800; font-size: 16px; color: #06121d;
     }
     .brand h1 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
     .status-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
     .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11.5px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
     }
     .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .pill-green { background: rgba(52, 211, 153, 0.15); color: var(--green); }
@@ -133,12 +119,13 @@ export const PWA_HTML = `<!doctype html>
       background: var(--surface-2);
       color: var(--text);
       border-radius: 10px;
-      padding: 9px 13px;
-      font-size: 13px;
+      padding: 10px 14px;
+      font-size: 13.5px;
       font-weight: 600;
       cursor: pointer;
     }
     .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-primary {
       background: var(--accent-strong);
       border-color: var(--accent-strong);
@@ -156,8 +143,32 @@ export const PWA_HTML = `<!doctype html>
       border-radius: 14px;
       padding: 14px;
     }
-    .card h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+    .card h2 { margin: 0 0 8px; font-size: 14.5px; font-weight: 600; }
     .muted { color: var(--muted); font-size: 13px; line-height: 1.45; }
+    .install-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(99, 102, 241, 0.10));
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .install-banner-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .install-guide {
+      border-top: 1px solid rgba(56, 189, 248, 0.25);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
     .tabs {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -168,164 +179,99 @@ export const PWA_HTML = `<!doctype html>
       padding: 4px;
     }
     .tab {
-      background: transparent;
-      border: none;
-      color: var(--muted);
-      padding: 9px 6px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
+      background: transparent; border: none; color: var(--muted);
+      padding: 9px 6px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
-    .tab.active {
-      background: var(--surface-2);
-      color: var(--accent);
-    }
-    .targets {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 8px;
-    }
+    .tab.active { background: var(--surface-2); color: var(--accent); }
+    .targets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     .target-pill {
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      border-radius: 999px;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 500;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
     }
     .target-pill.selected {
-      border-color: var(--accent);
-      background: rgba(56, 189, 248, 0.16);
-      color: var(--accent);
+      border-color: var(--accent); background: rgba(56, 189, 248, 0.16); color: var(--accent);
     }
     .target-pill.paused { opacity: 0.65; }
     .drop-zone {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 28px 18px;
-      border: 2px dashed #2e3d5c;
-      border-radius: 16px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 8px; padding: 28px 18px; border: 2px dashed #2e3d5c; border-radius: 16px;
       background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), rgba(99, 102, 241, 0.04));
-      text-align: center;
-      cursor: pointer;
+      text-align: center; cursor: pointer;
     }
-    .drop-zone.dragover {
-      border-color: var(--accent);
-      background: rgba(56, 189, 248, 0.12);
-    }
+    .drop-zone.dragover { border-color: var(--accent); background: rgba(56, 189, 248, 0.12); }
     .drop-icon { font-size: 32px; }
     .drop-title { font-size: 16px; font-weight: 700; }
     .list { display: flex; flex-direction: column; gap: 10px; }
     .item {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px;
+      display: flex; align-items: center; gap: 12px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px;
     }
     .item img {
-      width: 54px;
-      height: 54px;
-      border-radius: 8px;
-      object-fit: cover;
-      background: #070a10;
-      flex-shrink: 0;
+      width: 54px; height: 54px; border-radius: 8px; object-fit: cover;
+      background: #070a10; flex-shrink: 0;
     }
     .item-body { flex: 1; min-width: 0; }
     .item-title {
-      font-size: 13.5px;
-      font-weight: 600;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      font-size: 13.5px; font-weight: 600;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .item-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .item-err { font-size: 11.5px; color: var(--red); margin-top: 3px; word-break: break-word; }
     .feed-card {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden;
     }
     .feed-card img {
-      width: 100%;
-      max-height: 300px;
-      object-fit: contain;
-      background: #06090f;
-      display: block;
+      width: 100%; max-height: 300px; object-fit: contain;
+      background: #06090f; display: block;
     }
     .feed-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      gap: 10px;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px; gap: 10px;
     }
     .input {
-      width: 100%;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px 12px;
-      font-size: 14px;
-      outline: none;
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px;
+      padding: 11px 12px; font-size: 14px; outline: none;
     }
     .input:focus { border-color: var(--accent); }
+    .pin-input {
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      padding: 13px 12px;
+    }
     .copy-box {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 9px 11px;
-      margin-top: 8px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 11px; margin-top: 8px;
     }
     .copy-box code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
-      color: #cbd5e1;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      font-size: 12px; color: #cbd5e1;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    .steps {
-      margin: 8px 0 0;
-      padding-left: 18px;
-      color: var(--muted);
-      font-size: 13px;
-      line-height: 1.55;
-    }
+    .steps { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.55; }
     .steps li { margin-bottom: 4px; }
+    .divider {
+      text-align: center; color: var(--muted); font-size: 12px;
+      margin: 12px 0; position: relative;
+    }
     .hidden { display: none !important; }
     .toast {
-      position: fixed;
-      bottom: calc(env(safe-area-inset-bottom) + 18px);
-      left: 50%;
-      transform: translateX(-50%);
-      background: #1e293b;
-      color: var(--text);
+      position: fixed; bottom: calc(env(safe-area-inset-bottom) + 18px);
+      left: 50%; transform: translateX(-50%);
+      background: #1e293b; color: var(--text);
       border: 1px solid rgba(56, 189, 248, 0.55);
-      border-radius: 999px;
-      padding: 9px 16px;
-      font-size: 13px;
-      font-weight: 600;
+      border-radius: 999px; padding: 9px 16px;
+      font-size: 13px; font-weight: 600;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-      z-index: 99;
-      white-space: nowrap;
+      z-index: 99; white-space: nowrap;
     }
   </style>
 </head>
@@ -345,19 +291,45 @@ export const PWA_HTML = `<!doctype html>
         </div>
       </div>
       <div id="pairedHeaderActions" class="header-actions hidden">
-        <button id="copyPairingHeaderBtn" class="btn btn-sm" title="Copy pairing code for Add to Home Screen">Copy Code</button>
+        <button id="copyPairingHeaderBtn" class="btn btn-sm" title="Copy pairing code">Copy Code</button>
       </div>
     </header>
 
+    <!-- iOS "Install on iPhone" Banner (auto-hidden when already standalone) -->
+    <div id="iosInstallBanner" class="install-banner hidden">
+      <div class="install-banner-top">
+        <div>
+          <div style="font-weight:700; font-size:13.5px;">Install on iPhone</div>
+          <div class="muted" style="font-size:12px;">Add ClipDrop to your Home Screen for 1-tap access</div>
+        </div>
+        <button id="toggleInstallGuideBtn" class="btn btn-sm btn-primary">How to Install</button>
+      </div>
+      <div id="iosInstallGuide" class="install-guide hidden">
+        <div><strong>Step 1:</strong> Tap Safari's <strong>Share</strong> button (square with up arrow) → <strong>Add to Home Screen</strong>.</div>
+        <div><strong>Step 2:</strong> Open the new Home Screen icon and enter a <strong>6-char PIN</strong> from your PC (or paste your pairing code).</div>
+        <div id="installGuideCopyRow" class="hidden" style="display:flex; gap:8px; margin-top:2px;">
+          <button id="copyCodeFromInstallBtn" class="btn btn-sm" style="flex:1;">Copy Pairing Code Now</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Unpaired View -->
     <section id="unpairedView" class="card hidden">
-      <h2>Pair Your iPhone</h2>
+      <h2>Pair with 6-Character PIN</h2>
       <p class="muted">
-        Scan the QR code in the ClipDrop Windows tray app — or if you just added ClipDrop to your Home Screen, paste your pairing code below.
+        In the Windows tray app → <strong>Pair</strong> tab, click <strong>Generate 6-Char PIN</strong> and enter it below (valid 5 min):
       </p>
       <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
+        <input id="pinInput" class="input pin-input" type="text" maxlength="6" placeholder="A7K9M2" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" />
+        <button id="pinClaimBtn" class="btn btn-primary">Pair with PIN</button>
+        <div id="pinError" class="muted" style="color: var(--red);"></div>
+      </div>
+
+      <div class="divider">— or paste full pairing code / link —</div>
+
+      <div style="display:flex; flex-direction:column; gap:8px;">
         <input id="pairInput" class="input" type="text" placeholder="clipdrop:eyJyIjo... or pairing link" autocomplete="off" />
-        <button id="pairConnectBtn" class="btn btn-primary">Connect to Sync Room</button>
+        <button id="pairConnectBtn" class="btn">Connect with Code</button>
         <div id="pairError" class="muted" style="color: var(--red);"></div>
       </div>
     </section>
@@ -405,7 +377,7 @@ export const PWA_HTML = `<!doctype html>
         <div class="card">
           <h2>Add to Home Screen Handoff</h2>
           <p class="muted">
-            iOS Safari doesn't share storage with Home Screen PWAs. Tap below to copy your pairing code before adding to your Home Screen, then paste it once when opening the icon.
+            iOS Safari doesn't share storage with Home Screen PWAs. Copy your pairing code below — or just enter a <strong>6-char PIN</strong> from your PC after opening the Home Screen icon.
           </p>
           <button id="copyPairingCardBtn" class="btn btn-primary" style="width:100%; margin-top:10px;">
             Copy Pairing Code
@@ -415,7 +387,7 @@ export const PWA_HTML = `<!doctype html>
         <div class="card">
           <h2>1-Tap iOS Shortcut Setup</h2>
           <p class="muted">
-            Bind Back Tap, Action Button, or Share Sheet to send screenshots to your last active PC in one tap. Tap to copy each value directly on your iPhone:
+            Bind Back Tap, Action Button, or Share Sheet to send screenshots to your last active PC in one tap:
           </p>
 
           <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">1. POST Endpoint URL</div>
@@ -462,7 +434,7 @@ export const PWA_HTML = `<!doctype html>
   <script>
     (() => {
       const STORAGE_KEY = "clipdrop_pwa_creds_v1";
-      const MAX_CHUNK = 512 * 1024;
+      const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const enc = new TextEncoder();
       const dec = new TextDecoder();
 
@@ -484,7 +456,7 @@ export const PWA_HTML = `<!doctype html>
         el.textContent = msg;
         el.classList.remove("hidden");
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => el.classList.add("hidden"), 2200);
+        showToast._t = setTimeout(() => el.classList.add("hidden"), 2500);
       }
 
       async function copyText(text, label) {
@@ -501,6 +473,24 @@ export const PWA_HTML = `<!doctype html>
           document.execCommand("copy");
           ta.remove();
           showToast(label + " copied");
+        }
+      }
+
+      function randomId(prefix) {
+        const arr = new Uint8Array(6);
+        crypto.getRandomValues(arr);
+        return prefix + "_" + Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      function getStableDeviceId() {
+        try {
+          let id = localStorage.getItem(DEVICE_ID_KEY);
+          if (id && /^[a-zA-Z0-9_-]{4,64}$/.test(id)) return id;
+          id = randomId("ios");
+          localStorage.setItem(DEVICE_ID_KEY, id);
+          return id;
+        } catch {
+          return randomId("ios");
         }
       }
 
@@ -522,12 +512,11 @@ export const PWA_HTML = `<!doctype html>
 
       function buildPairingCode() {
         if (!creds) return "";
-        const payload = JSON.stringify({
+        return "clipdrop:" + encodeBase64Url(JSON.stringify({
           r: location.origin,
           i: creds.roomId,
           t: creds.token,
-        });
-        return "clipdrop:" + encodeBase64Url(payload);
+        }));
       }
 
       function parsePairingString(raw) {
@@ -547,35 +536,48 @@ export const PWA_HTML = `<!doctype html>
         return { roomId, token };
       }
 
-      function randomId(prefix) {
-        const arr = new Uint8Array(6);
-        crypto.getRandomValues(arr);
-        return prefix + "_" + Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+      function saveCreds(roomId, token) {
+        const next = { roomId, token, deviceId: getStableDeviceId() };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        creds = next;
+        return next;
       }
 
       function loadInitialCreds() {
-        // 1. Check URL hash fragment from QR scan (#room=...&token=...)
         if (location.hash && location.hash.length > 1) {
           const params = new URLSearchParams(location.hash.slice(1));
           const roomId = params.get("room");
           const token = params.get("token");
           if (roomId && token) {
-            let existingId = null;
-            try {
-              existingId = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null")?.deviceId;
-            } catch {}
-            const next = { roomId, token, deviceId: existingId || randomId("ios") };
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+            const next = saveCreds(roomId, token);
             history.replaceState(null, "", location.pathname);
             return next;
           }
         }
-        // 2. Fallback to localStorage
         try {
           const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-          if (saved && saved.roomId && saved.token) return saved;
+          if (saved && saved.roomId && saved.token) {
+            // Migrate to stable deviceId if needed
+            const stableId = getStableDeviceId();
+            if (saved.deviceId !== stableId) {
+              saved.deviceId = stableId;
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+            }
+            return saved;
+          }
         } catch {}
         return null;
+      }
+
+      function setupIosInstallBanner() {
+        const isStandalone =
+          window.navigator.standalone === true ||
+          window.matchMedia("(display-mode: standalone)").matches;
+        const ua = navigator.userAgent || "";
+        const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        if (!isStandalone && isIos) {
+          $("iosInstallBanner").classList.remove("hidden");
+        }
       }
 
       function setStatus(tone, text) {
@@ -589,12 +591,14 @@ export const PWA_HTML = `<!doctype html>
           $("unpairedView").classList.remove("hidden");
           $("pairedView").classList.add("hidden");
           $("pairedHeaderActions").classList.add("hidden");
+          $("installGuideCopyRow").classList.add("hidden");
           setStatus("slate", "Not Paired");
           return;
         }
         $("unpairedView").classList.add("hidden");
         $("pairedView").classList.remove("hidden");
         $("pairedHeaderActions").classList.remove("hidden");
+        $("installGuideCopyRow").classList.remove("hidden");
         $("scUrl").textContent = location.origin + "/api/drop";
         $("scRoom").textContent = creds.roomId;
         renderTargets();
@@ -655,6 +659,12 @@ export const PWA_HTML = `<!doctype html>
           sub.className = "item-sub";
           sub.textContent = Math.max(1, Math.round(u.size / 1024)) + " KB";
           body.append(title, sub);
+          if (u.errorDetail) {
+            const errEl = document.createElement("div");
+            errEl.className = "item-err";
+            errEl.textContent = u.errorDetail;
+            body.appendChild(errEl);
+          }
 
           const badge = document.createElement("span");
           badge.className = "pill pill-" + u.tone;
@@ -714,21 +724,6 @@ export const PWA_HTML = `<!doctype html>
         return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       }
 
-      function encodeChunkFrame(dropId, chunkIndex, totalChunks, payload) {
-        const idBytes = enc.encode(dropId);
-        const headerLen = 5 + idBytes.byteLength + 4;
-        const frame = new Uint8Array(headerLen + payload.byteLength);
-        const view = new DataView(frame.buffer);
-        frame[0] = 0x43; frame[1] = 0x44; frame[2] = 1; frame[3] = 1;
-        frame[4] = idBytes.byteLength;
-        frame.set(idBytes, 5);
-        const off = 5 + idBytes.byteLength;
-        view.setUint16(off, chunkIndex, false);
-        view.setUint16(off + 2, totalChunks, false);
-        frame.set(payload, headerLen);
-        return frame;
-      }
-
       function decodeChunkFrame(buf) {
         if (buf.byteLength < 10) return null;
         const b = new Uint8Array(buf);
@@ -752,7 +747,7 @@ export const PWA_HTML = `<!doctype html>
         clearTimeout(reconnectTimer);
         clearInterval(pingTimer);
         if (ws) {
-          try { ws.close(); } catch {}
+          try { ws.close(1000, "Reconnecting"); } catch {}
           ws = null;
         }
 
@@ -806,24 +801,6 @@ export const PWA_HTML = `<!doctype html>
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
             renderTargets();
-          } else if (msg.type === "drop:status") {
-            const u = uploads.get(msg.dropId);
-            if (!u) return;
-            if (msg.status === "delivered") {
-              const names = (msg.deliveredTo || []).map((a) => a.deviceName).join(", ");
-              u.tone = "green";
-              u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
-            } else if (msg.status === "queued") {
-              u.tone = "amber";
-              u.statusText = "Queued (60s)";
-            } else if (msg.status === "expired") {
-              u.tone = "red";
-              u.statusText = "Expired";
-            } else {
-              u.tone = "red";
-              u.statusText = msg.message || "Error";
-            }
-            renderUploads();
           } else if (msg.type === "drop:start") {
             inFlight.set(msg.dropId, {
               meta: msg,
@@ -862,74 +839,96 @@ export const PWA_HTML = `<!doctype html>
             setStatus("red", "Unauthorized");
             return;
           }
+          if (ev.code === 4000) {
+            // Replaced by newer tab/session
+            return;
+          }
           setStatus("amber", "Reconnecting…");
           const delay = Math.min(15000, 600 * Math.pow(2, reconnectAttempt++));
           reconnectTimer = setTimeout(connectWs, delay);
         };
       }
 
-      async function sendFiles(fileList) {
-        const files = Array.from(fileList || []).filter((f) => f.size > 0);
-        if (files.length === 0) return;
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          showToast("Not connected to relay yet");
+      /**
+       * Uses authenticated HTTPS POST /api/drop for Mobile PWA uploads.
+       * This is immune to iOS Safari suspending WebSockets while the native Photos picker is open,
+       * avoids FileList clearing races, and returns explicit PC clipboard ACK or error feedback.
+       */
+      async function sendFiles(files) {
+        const valid = files.filter((f) => f && f.size > 0);
+        if (valid.length === 0) return;
+        if (!creds) {
+          showToast("Pair your iPhone first");
           return;
         }
 
-        const batchId = files.length > 1 ? randomId("batch") : undefined;
-        for (let idx = 0; idx < files.length; idx++) {
-          const file = files[idx];
-          const dropId = randomId("drop");
+        const batchId = valid.length > 1 ? randomId("batch") : undefined;
+        for (let idx = 0; idx < valid.length; idx++) {
+          const file = valid[idx];
+          const localId = randomId("up");
           const previewUrl = URL.createObjectURL(file);
-          uploads.set(dropId, {
-            dropId,
-            filename: file.name || "photo.jpg",
+          uploads.set(localId, {
+            filename: file.name || "photo.png",
             size: file.size,
             previewUrl,
             tone: "slate",
-            statusText: "Sending…",
+            statusText: "Uploading…",
+            errorDetail: "",
           });
           renderUploads();
 
           try {
-            const buf = new Uint8Array(await file.arrayBuffer());
-            const totalChunks = Math.max(1, Math.ceil(buf.byteLength / MAX_CHUNK));
-
-            ws.send(JSON.stringify({
-              type: "drop:start",
-              dropId,
-              mimeType: file.type || "image/jpeg",
-              byteLength: buf.byteLength,
-              totalChunks,
-              filename: file.name || "photo.jpg",
-              targetDeviceId: selectedTarget,
-              source: "mobile",
-              batchId,
-              batchIndex: batchId ? idx : undefined,
-              batchTotal: batchId ? files.length : undefined,
-            }));
-
-            for (let c = 0; c < totalChunks; c++) {
-              const slice = buf.subarray(c * MAX_CHUNK, Math.min((c + 1) * MAX_CHUNK, buf.byteLength));
-              ws.send(encodeChunkFrame(dropId, c, totalChunks, slice));
-              const u = uploads.get(dropId);
-              if (u && totalChunks > 1) {
-                u.statusText = "Sending " + Math.round(((c + 1) / totalChunks) * 100) + "%";
-                renderUploads();
-              }
+            const headers = {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+              "X-Target-Device": selectedTarget,
+              "X-Source": "mobile",
+              "X-Device-Id": creds.deviceId,
+              "X-Device-Name": "iPhone",
+              "X-Filename": file.name || "photo.png",
+              "Content-Type": file.type || "application/octet-stream",
+            };
+            if (batchId) {
+              headers["X-Batch-Id"] = batchId;
+              headers["X-Batch-Index"] = String(idx);
+              headers["X-Batch-Total"] = String(valid.length);
             }
 
-            ws.send(JSON.stringify({ type: "drop:end", dropId }));
-            const u = uploads.get(dropId);
-            if (u && u.statusText.startsWith("Sending")) {
-              u.statusText = "Waiting for ACK…";
-              renderUploads();
+            const res = await fetch("/api/drop", {
+              method: "POST",
+              headers,
+              body: file,
+            });
+
+            let data = null;
+            try { data = await res.json(); } catch {}
+
+            const u = uploads.get(localId);
+            if (!u) continue;
+
+            if (res.ok && data && data.status === "delivered") {
+              const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
+              u.tone = "green";
+              u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+            } else if (res.status === 202 && data && data.status === "queued") {
+              u.tone = "amber";
+              u.statusText = "Queued (60s)";
+            } else if (res.status === 202 && data && data.status === "sent_unacked") {
+              u.tone = "amber";
+              u.statusText = "Sent (no ACK)";
+              u.errorDetail = data.message || "PC did not confirm clipboard write within 8s";
+            } else {
+              u.tone = "red";
+              u.statusText = "Failed";
+              u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
             }
+            renderUploads();
           } catch (err) {
-            const u = uploads.get(dropId);
+            const u = uploads.get(localId);
             if (u) {
               u.tone = "red";
               u.statusText = "Failed";
+              u.errorDetail = err && err.message ? err.message : "Network upload error";
               renderUploads();
             }
           }
@@ -947,16 +946,58 @@ export const PWA_HTML = `<!doctype html>
         });
       });
 
+      $("toggleInstallGuideBtn").addEventListener("click", () => {
+        const guide = $("iosInstallGuide");
+        const isHidden = guide.classList.toggle("hidden");
+        $("toggleInstallGuideBtn").textContent = isHidden ? "How to Install" : "Hide Guide";
+      });
+
+      $("pinInput").addEventListener("input", (e) => {
+        e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+      });
+
+      $("pinClaimBtn").addEventListener("click", async () => {
+        const pin = $("pinInput").value.trim().toUpperCase();
+        $("pinError").textContent = "";
+        if (pin.length !== 6) {
+          $("pinError").textContent = "Enter the 6-character PIN shown in ClipDrop on your PC.";
+          return;
+        }
+        $("pinClaimBtn").disabled = true;
+        $("pinClaimBtn").textContent = "Pairing…";
+        try {
+          const res = await fetch("/api/pin/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            $("pinError").textContent = data.error || "PIN invalid or expired";
+            return;
+          }
+          saveCreds(data.roomId, data.token);
+          $("pinInput").value = "";
+          renderViews();
+          connectWs();
+          showToast("Paired to Sync Room ✓");
+        } catch (err) {
+          $("pinError").textContent = err && err.message ? err.message : "Could not reach relay";
+        } finally {
+          $("pinClaimBtn").disabled = false;
+          $("pinClaimBtn").textContent = "Pair with PIN";
+        }
+      });
+
       $("pairConnectBtn").addEventListener("click", () => {
         $("pairError").textContent = "";
         try {
           const parsed = parsePairingString($("pairInput").value);
-          creds = { roomId: parsed.roomId, token: parsed.token, deviceId: randomId("ios") };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(creds));
+          saveCreds(parsed.roomId, parsed.token);
           $("pairInput").value = "";
           renderViews();
           connectWs();
-          showToast("Paired to Sync Room");
+          showToast("Paired to Sync Room ✓");
         } catch (err) {
           $("pairError").textContent = err.message || "Invalid pairing code";
         }
@@ -964,6 +1005,7 @@ export const PWA_HTML = `<!doctype html>
 
       $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyPairingCardBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
+      $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
@@ -971,14 +1013,16 @@ export const PWA_HTML = `<!doctype html>
       $("unpairBtn").addEventListener("click", () => {
         localStorage.removeItem(STORAGE_KEY);
         creds = null;
-        if (ws) { try { ws.close(); } catch {} ws = null; }
+        if (ws) { try { ws.close(1000, "Unpaired"); } catch {} ws = null; }
         renderViews();
         showToast("Unpaired");
       });
 
+      // Snapshot FileList BEFORE resetting input.value (fixes iOS Safari FileList invalidation!)
       $("fileInput").addEventListener("change", (e) => {
-        void sendFiles(e.target.files);
+        const picked = Array.from(e.target.files || []);
         e.target.value = "";
+        void sendFiles(picked);
       });
 
       const dz = $("dropZone");
@@ -987,7 +1031,7 @@ export const PWA_HTML = `<!doctype html>
       dz.addEventListener("drop", (e) => {
         e.preventDefault();
         dz.classList.remove("dragover");
-        void sendFiles(e.dataTransfer?.files);
+        void sendFiles(Array.from(e.dataTransfer?.files || []));
       });
 
       document.addEventListener("visibilitychange", () => {
@@ -996,7 +1040,15 @@ export const PWA_HTML = `<!doctype html>
         }
       });
 
+      window.addEventListener("pagehide", () => {
+        if (ws) {
+          try { ws.close(1000, "pagehide"); } catch {}
+          ws = null;
+        }
+      });
+
       // Boot
+      setupIosInstallBanner();
       creds = loadInitialCreds();
       renderViews();
       if (creds) connectWs();

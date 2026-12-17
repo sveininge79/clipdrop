@@ -57,6 +57,7 @@ export interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
   connectionError?: string;
+  lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
   history: DropHistoryItem[];
@@ -69,6 +70,9 @@ export interface ClipDropApi {
   getState: () => Promise<AppSnapshot>;
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
   joinRoom: (pairingInput: string) => Promise<AppSnapshot>;
+  generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
+  sendClipboard: () => Promise<{ ok: boolean; error?: string }>;
+  clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   clearHistory: () => Promise<AppSnapshot>;
