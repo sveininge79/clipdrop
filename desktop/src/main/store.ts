@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export type SaveDateGrouping = "month" | "day" | "flat";
+
 export interface AppConfig {
   roomId: string;
   token: string;
@@ -20,11 +22,13 @@ export interface AppConfig {
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
+  saveDateGrouping: SaveDateGrouping;
 }
 
 export interface DropHistoryItem {
   id: string;
-  kind?: "image" | "text";
+  kind?: "image" | "text" | "file";
+  category?: "Photos" | "Screenshots" | "Files";
   textContent?: string;
   filename: string;
   mimeType: string;
@@ -143,8 +147,9 @@ export class ClipDropStore {
       autoStart: false,
       autoResize1080p: true,
       notifications: true,
-      saveToFolder: false,
+      saveToFolder: true,
       saveFolderPath: defaultSaveDir,
+      saveDateGrouping: "month",
     };
 
     if (!fs.existsSync(this.configPath)) {
@@ -188,7 +193,9 @@ export class ClipDropStore {
         (item) =>
           item &&
           typeof item.id === "string" &&
-          (item.kind === "text" || (item.localFilePath && fs.existsSync(item.localFilePath))),
+          (item.kind === "text" ||
+            item.kind === "file" ||
+            (item.localFilePath && fs.existsSync(item.localFilePath))),
       );
     } catch {
       return [];

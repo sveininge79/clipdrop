@@ -252,12 +252,19 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         </div>
 
         <div id="uploadsCard" class="card hidden">
-          <h2>Recent Transfers</h2>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <h2 style="margin:0;">Recent Transfers</h2>
+            <button id="clearUploadsHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+          </div>
           <div id="uploadsList" class="list"></div>
         </div>
       </section>
 
       <section id="tab-feed" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div id="feedHeaderBar" class="hidden" style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="muted">Saved locally on this phone</span>
+          <button id="clearFeedHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+        </div>
         <div id="feedEmpty" class="card" style="text-align:center; padding:28px 16px;">
           <div style="font-size:30px; margin-bottom:6px;">🖥️</div>
           <div style="font-weight:600; margin-bottom:4px;">No PC Drops Yet</div>
@@ -299,6 +306,14 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         </div>
         <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
           <div>
+            <div style="font-weight:600; font-size:13.5px;">Clear Local History</div>
+            <div class="muted" style="font-size:12px;">Deletes saved transfers &amp; PC snips (keeps pairing)</div>
+          </div>
+          <button id="clearAllHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+        </div>
+
+        <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
             <div style="font-weight:600; font-size:13.5px;">Unpair This iPhone</div>
             <div class="muted" style="font-size:12px;">Clears saved room token from this browser</div>
           </div>
@@ -324,6 +339,9 @@ export const LOCAL_PWA_HTML = `<!doctype html>
     (() => {
       const STORAGE_KEY = "clipdrop_local_creds_v1";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
+      const HISTORY_DB_NAME = "clipdrop-history-db";
+      const HISTORY_STORE_NAME = "items";
+      const MAX_HISTORY_RECORDS = 50;
       const enc = new TextEncoder();
       const dec = new TextDecoder();
 
@@ -554,9 +572,91 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         }
       }
 
+      function openHistoryDb() {
+        return new Promise((resolve) => {
+          if (!("indexedDB" in window)) { resolve(null); return; }
+          try {
+            const req = indexedDB.open(HISTORY_DB_NAME, 1);
+            req.onupgradeneeded = () => {
+              const db = req.result;
+              if (!db.objectStoreNames.contains(HISTORY_STORE_NAME)) db.createObjectStore(HISTORY_STORE_NAME, { keyPath: "id" });
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+          } catch { resolve(null); }
+        });
+      }
+
+      async function saveHistoryRecord(record) {
+        const db = await openHistoryDb();
+        if (!db) return;
+        try {
+          await new Promise((resolve) => {
+            const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
+            const store = tx.objectStore(HISTORY_STORE_NAME);
+            store.put(record);
+            const allReq = store.getAll();
+            allReq.onsuccess = () => {
+              const all = (allReq.result || []).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+              if (all.length > MAX_HISTORY_RECORDS) {
+                for (const old of all.slice(0, all.length - MAX_HISTORY_RECORDS)) store.delete(old.id);
+              }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
+        } catch {}
+      }
+
+      async function restorePersistedHistory() {
+        const db = await openHistoryDb();
+        if (!db) return;
+        try {
+          const records = await new Promise((resolve) => {
+            const tx = db.transaction(HISTORY_STORE_NAME, "readonly");
+            const req = tx.objectStore(HISTORY_STORE_NAME).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => resolve([]);
+          });
+          records.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+          for (const rec of records) {
+            if (rec.bucket === "feed") {
+              if (feedItems.some((f) => f.id === rec.id)) continue;
+              feedItems.unshift({ id: rec.id, kind: rec.kind || "image", textContent: rec.textContent || "", fromDeviceName: rec.fromDeviceName || "Windows PC", filename: rec.filename || "snip.png", mimeType: rec.mimeType || "image/png", createdAt: rec.createdAt || Date.now(), blob: rec.blob || null, url: rec.blob ? URL.createObjectURL(rec.blob) : "" });
+            } else if (rec.bucket === "upload") {
+              uploads.set(rec.id, { filename: rec.filename || "photo.png", size: rec.size || 0, subtitle: rec.subtitle || "", isUrl: Boolean(rec.isUrl), previewUrl: rec.blob ? URL.createObjectURL(rec.blob) : "", tone: rec.tone || "green", statusText: rec.statusText || "Copied ✓", errorDetail: rec.errorDetail || "" });
+            }
+          }
+          renderUploads();
+          renderFeed();
+        } catch {}
+      }
+
+      async function clearPersistedHistory() {
+        for (const item of feedItems) { if (item.url) URL.revokeObjectURL(item.url); }
+        feedItems.length = 0;
+        for (const u of uploads.values()) { if (u.previewUrl) URL.revokeObjectURL(u.previewUrl); }
+        uploads.clear();
+        const db = await openHistoryDb();
+        if (db) {
+          try {
+            await new Promise((resolve) => {
+              const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
+              tx.objectStore(HISTORY_STORE_NAME).clear();
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            });
+          } catch {}
+        }
+        renderUploads();
+        renderFeed();
+        showToast("History cleared");
+      }
+
       function renderFeed() {
         $("feedBadge").textContent = feedItems.length > 0 ? "(" + feedItems.length + ")" : "";
         $("feedEmpty").classList.toggle("hidden", feedItems.length > 0);
+        $("feedHeaderBar").classList.toggle("hidden", feedItems.length === 0);
         const list = $("feedList");
         list.innerHTML = "";
         for (const item of feedItems) {
@@ -672,24 +772,30 @@ export const LOCAL_PWA_HTML = `<!doctype html>
             const entry = inFlight.get(msg.dropId);
             inFlight.delete(msg.dropId);
             if (!entry || entry.received !== entry.chunks.length) return;
+            if (feedItems.some((f) => f.id === entry.meta.dropId)) return;
             const mime = (entry.meta.mimeType || "image/png").toLowerCase();
+            const createdAt = entry.meta.createdAt || Date.now();
             if (mime.startsWith("text/")) {
               const totalLen = entry.chunks.reduce((s, c) => s + c.byteLength, 0);
               const combined = new Uint8Array(totalLen);
               let off = 0;
               for (const c of entry.chunks) { combined.set(c, off); off += c.byteLength; }
-              feedItems.unshift({ id: entry.meta.dropId, kind: "text", textContent: dec.decode(combined), fromDeviceName: entry.meta.fromDeviceName || "Windows PC", createdAt: entry.meta.createdAt || Date.now() });
-              if (feedItems.length > 25) feedItems.pop();
+              const item = { id: entry.meta.dropId, kind: "text", textContent: dec.decode(combined), fromDeviceName: entry.meta.fromDeviceName || "Windows PC", createdAt };
+              feedItems.unshift(item);
+              if (feedItems.length > MAX_HISTORY_RECORDS) feedItems.pop();
+              void saveHistoryRecord({ ...item, bucket: "feed" });
               renderFeed();
-              showToast("New text from " + (entry.meta.fromDeviceName || "PC"));
+              showToast("New text from " + item.fromDeviceName);
               return;
             }
             const blob = new Blob(entry.chunks, { type: entry.meta.mimeType || "image/png" });
             const url = URL.createObjectURL(blob);
-            feedItems.unshift({ id: entry.meta.dropId, kind: "image", fromDeviceName: entry.meta.fromDeviceName || "Windows PC", filename: entry.meta.filename || "snip.png", mimeType: entry.meta.mimeType || "image/png", createdAt: entry.meta.createdAt || Date.now(), blob, url });
-            if (feedItems.length > 25) { const r = feedItems.pop(); if (r && r.url) URL.revokeObjectURL(r.url); }
+            const item = { id: entry.meta.dropId, kind: "image", fromDeviceName: entry.meta.fromDeviceName || "Windows PC", filename: entry.meta.filename || "snip.png", mimeType: entry.meta.mimeType || "image/png", createdAt, blob, url };
+            feedItems.unshift(item);
+            if (feedItems.length > MAX_HISTORY_RECORDS) { const r = feedItems.pop(); if (r && r.url) URL.revokeObjectURL(r.url); }
+            void saveHistoryRecord({ id: item.id, bucket: "feed", kind: "image", fromDeviceName: item.fromDeviceName, filename: item.filename, mimeType: item.mimeType, createdAt, blob });
             renderFeed();
-            showToast("New snip from " + (entry.meta.fromDeviceName || "PC"));
+            showToast("New snip from " + item.fromDeviceName);
           }
         };
 
@@ -733,6 +839,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
               u.tone = "red"; u.statusText = "Failed"; u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
             }
             renderUploads();
+            void saveHistoryRecord({ id: localId, bucket: "upload", kind: "image", filename: u.filename, size: u.size, tone: u.tone, statusText: u.statusText, errorDetail: u.errorDetail, createdAt: Date.now(), blob: file });
           } catch (err) {
             const u = uploads.get(localId);
             if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
@@ -769,6 +876,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
             u.tone = "red"; u.statusText = "Failed"; u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
           }
           renderUploads();
+          void saveHistoryRecord({ id: localId, bucket: "upload", kind: "text", filename: u.filename, size: u.size, subtitle: u.subtitle, isUrl: u.isUrl, tone: u.tone, statusText: u.statusText, errorDetail: u.errorDetail, createdAt: Date.now() });
         } catch (err) {
           const u = uploads.get(localId);
           if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
@@ -839,6 +947,9 @@ export const LOCAL_PWA_HTML = `<!doctype html>
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
+      $("clearUploadsHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
+      $("clearFeedHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
+      $("clearAllHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
       $("unpairBtn").addEventListener("click", () => { localStorage.removeItem(STORAGE_KEY); creds = null; if (ws) { try { ws.close(1000, "Unpaired"); } catch {} ws = null; } renderViews(); showToast("Unpaired"); });
 
       $("sendTextBtn").addEventListener("click", () => {
@@ -911,6 +1022,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
       setupIosInstallBanner();
       creds = loadInitialCreds();
       renderViews();
+      void restorePersistedHistory();
       if (creds) connectWs();
     })();
   </script>

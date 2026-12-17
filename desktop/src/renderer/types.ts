@@ -1,5 +1,7 @@
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
 
+export type SaveDateGrouping = "month" | "day" | "flat";
+
 export interface AppConfig {
   roomId: string;
   token: string;
@@ -14,6 +16,7 @@ export interface AppConfig {
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
+  saveDateGrouping: SaveDateGrouping;
 }
 
 export interface DeviceInfo {
@@ -28,7 +31,8 @@ export interface DeviceInfo {
 
 export interface DropHistoryItem {
   id: string;
-  kind?: "image" | "text";
+  kind?: "image" | "text" | "file";
+  category?: "Photos" | "Screenshots" | "Files";
   textContent?: string;
   filename: string;
   mimeType: string;
@@ -95,6 +99,9 @@ export interface ClipDropApi {
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   clearHistory: () => Promise<AppSnapshot>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
+  openSaveFolder: () => Promise<{ ok: boolean; error?: string }>;
+  resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: AppSnapshot }>;
+  showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
   installUpdate: () => Promise<void>;

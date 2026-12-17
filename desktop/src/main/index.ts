@@ -20,6 +20,7 @@ import {
   ClipboardHashGuard,
   createLocalTextDrop,
   processIncomingDrop,
+  processIncomingFileDrop,
   processIncomingTextDrop,
   processLocalClipboardSnip,
   recopyHistoryItemToClipboard,
@@ -387,7 +388,8 @@ async function processIncomingDropUnified(
   }
 
   try {
-    const isText = (meta.mimeType || "").toLowerCase().startsWith("text/");
+    const mime = (meta.mimeType || "").toLowerCase();
+    const isText = mime.startsWith("text/");
     if (isText) {
       const historyItem = processIncomingTextDrop(bytes, meta, hashGuard);
       lastTransferError = undefined;
@@ -398,12 +400,28 @@ async function processIncomingDropUnified(
       return { ok: true };
     }
 
+    const isNonImageFile =
+      mime.length > 0 &&
+      !mime.startsWith("image/") &&
+      mime !== "application/octet-stream";
+
+    if (isNonImageFile) {
+      const historyItem = processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir());
+      lastTransferError = undefined;
+      store.addHistoryItem(historyItem);
+      if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
+      showDropNotification(cfg, historyItem.fromDeviceName, false);
+      void broadcastSnapshot();
+      return { ok: true };
+    }
+
     const result = await processIncomingDrop(
       bytes,
       meta,
       cfg,
       store.getHistoryImagesDir(),
       hashGuard,
+      fromCloudRelay,
     );
     lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
@@ -823,7 +841,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:pick-save-folder", async () => {
     const result = await dialog.showOpenDialog({
-      title: "Select ClipDrop Save Folder",
+      title: "Select ClipDrop Storage Folder",
       defaultPath: store.getConfig().saveFolderPath,
       properties: ["openDirectory", "createDirectory"],
     });
@@ -834,6 +852,34 @@ function registerIpcHandlers(): void {
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return { canceled: false, path: updated.saveFolderPath, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:open-save-folder", async () => {
+    const folder = store.getConfig().saveFolderPath;
+    if (!folder) return { ok: false, error: "No storage folder configured" };
+    fs.mkdirSync(folder, { recursive: true });
+    await shell.openPath(folder);
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:reset-save-folder", async () => {
+    const defaultDir = path.join(app.getPath("pictures"), "ClipDrop");
+    store.updateConfig({ saveFolderPath: defaultDir });
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return { ok: true, path: defaultDir, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:show-in-folder", async (_event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    if (!item) return { ok: false, error: "Item not found" };
+    const targetPath =
+      item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return { ok: false, error: "File not found on disk" };
+    }
+    shell.showItemInFolder(targetPath);
+    return { ok: true };
   });
 
   ipcMain.handle("clipdrop:copy-text", async (_event, text: string) => {

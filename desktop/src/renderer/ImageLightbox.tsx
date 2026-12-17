@@ -6,7 +6,7 @@ interface ImageLightboxProps {
   fullDataUrl: string;
   onClose: () => void;
   onCopy: () => void;
-  onSave: () => void;
+  onShowInFolder: () => void;
 }
 
 export function ImageLightbox({
@@ -14,7 +14,7 @@ export function ImageLightbox({
   fullDataUrl,
   onClose,
   onCopy,
-  onSave,
+  onShowInFolder,
 }: ImageLightboxProps) {
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -135,9 +135,10 @@ export function ImageLightbox({
           <button
             className="btn btn-secondary"
             style={{ padding: "4px 9px", fontSize: 11.5 }}
-            onClick={onSave}
+            onClick={onShowInFolder}
+            title="Show in Windows Explorer"
           >
-            Save
+            Folder
           </button>
           <button className="icon-btn" onClick={onClose} title="Close (Esc)">
             ✕

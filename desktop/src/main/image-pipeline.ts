@@ -77,12 +77,65 @@ export interface ProcessIncomingDropResult {
   copiedToClipboard: boolean;
 }
 
+export type DropCategory = "Photos" | "Screenshots" | "Files";
+
+export function detectImageCategory(meta: RelayedDropStartMessage): "Photos" | "Screenshots" {
+  if (meta.source === "desktop") return "Screenshots";
+  const fn = (meta.filename || "").toLowerCase();
+  if (/screenshot|snip|screen[\s_-]?shot|cleanshot|capture/.test(fn)) {
+    return "Screenshots";
+  }
+  return "Photos";
+}
+
+function resolveCategoryFolder(
+  rootFolder: string,
+  category: DropCategory,
+  grouping: AppConfig["saveDateGrouping"],
+  timestamp: number,
+): string {
+  const d = new Date(timestamp || Date.now());
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+
+  if (grouping === "day") {
+    return path.join(rootFolder, category, `${yyyy}-${mm}-${dd}`);
+  }
+  if (grouping === "month") {
+    return path.join(rootFolder, category, `${yyyy}-${mm}`);
+  }
+  return path.join(rootFolder, category);
+}
+
+function buildTimestampedFilename(
+  timestamp: number,
+  fromDeviceName: string,
+  ext: string,
+): string {
+  const d = new Date(timestamp || Date.now());
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  const tag = (fromDeviceName || "phone")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 20) || "phone";
+  const cleanExt = ext.startsWith(".") ? ext : `.${ext}`;
+  return `${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}_${tag}${cleanExt}`;
+}
+
 export async function processIncomingDrop(
   rawBytes: Buffer,
   meta: RelayedDropStartMessage,
   config: AppConfig,
   historyImagesDir: string,
   hashGuard: ClipboardHashGuard,
+  fromCloudRelay = true,
 ): Promise<ProcessIncomingDropResult> {
   let workingBuffer = rawBytes;
 
@@ -101,9 +154,12 @@ export async function processIncomingDrop(
     throw new Error("Could not decode image data");
   }
 
-  // Optional 1080p max-width resize (uses Electron's built-in native resizer)
+  const category = detectImageCategory(meta);
+
+  // Full-resolution over Local Wi-Fi (fromCloudRelay === false) and for Screenshots;
+  // only apply 1080p optimization on Cloud Relay (5G/WAN) photo transfers.
   const initialSize = img.getSize();
-  if (config.autoResize1080p && initialSize.width > 1080) {
+  if (fromCloudRelay && category !== "Screenshots" && config.autoResize1080p && initialSize.width > 1080) {
     img = img.resize({ width: 1080, quality: "better" });
   }
 
@@ -115,17 +171,27 @@ export async function processIncomingDrop(
   hashGuard.remember(sha256);
   clipboard.writeImage(img);
 
-  // Save full PNG in app history cache for one-click re-copy
+  // Save full PNG in app history cache for one-click re-copy & lightbox
   const safeId = meta.dropId.replace(/[^a-zA-Z0-9_-]/g, "");
   const localFilePath = path.join(historyImagesDir, `${safeId}.png`);
   fs.writeFileSync(localFilePath, finalPng);
 
-  // Optional Save to Folder
+  // Categorized auto-save to user-configured storage folder
   let savedPath: string | undefined;
   if (config.saveToFolder && config.saveFolderPath) {
-    fs.mkdirSync(config.saveFolderPath, { recursive: true });
-    const baseName = sanitizeFilename(meta.filename, meta.createdAt);
-    const candidate = ensureUniquePath(path.join(config.saveFolderPath, `${baseName}.png`));
+    const targetDir = resolveCategoryFolder(
+      config.saveFolderPath,
+      category,
+      config.saveDateGrouping || "month",
+      meta.createdAt,
+    );
+    fs.mkdirSync(targetDir, { recursive: true });
+    const fileName = buildTimestampedFilename(
+      meta.createdAt,
+      meta.fromDeviceName || "phone",
+      ".png",
+    );
+    const candidate = ensureUniquePath(path.join(targetDir, fileName));
     fs.writeFileSync(candidate, finalPng);
     savedPath = candidate;
   }
@@ -138,7 +204,8 @@ export async function processIncomingDrop(
   const historyItem: DropHistoryItem = {
     id: meta.dropId,
     kind: "image",
-    filename: meta.filename || `clipdrop-${new Date(meta.createdAt).toISOString().slice(11, 19).replace(/:/g, "")}.png`,
+    category,
+    filename: meta.filename || buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", ".png"),
     mimeType: "image/png",
     width: finalSize.width,
     height: finalSize.height,
@@ -155,6 +222,50 @@ export async function processIncomingDrop(
   return {
     historyItem,
     copiedToClipboard: true,
+  };
+}
+
+export function processIncomingFileDrop(
+  rawBytes: Buffer,
+  meta: RelayedDropStartMessage,
+  config: AppConfig,
+  historyImagesDir: string,
+): DropHistoryItem {
+  const sha256 = sha256Buffer(rawBytes);
+  const rawExt = path.extname(meta.filename || "") || ".bin";
+  const safeExt = rawExt.replace(/[^a-zA-Z0-9.]/g, "").slice(0, 12) || ".bin";
+  const fileName =
+    meta.filename?.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) ||
+    buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", safeExt);
+
+  const targetDir = config.saveFolderPath
+    ? resolveCategoryFolder(
+        config.saveFolderPath,
+        "Files",
+        config.saveDateGrouping || "month",
+        meta.createdAt,
+      )
+    : historyImagesDir;
+  fs.mkdirSync(targetDir, { recursive: true });
+  const savedPath = ensureUniquePath(path.join(targetDir, fileName));
+  fs.writeFileSync(savedPath, rawBytes);
+
+  return {
+    id: meta.dropId,
+    kind: "file",
+    category: "Files",
+    filename: fileName,
+    mimeType: meta.mimeType || "application/octet-stream",
+    width: 0,
+    height: 0,
+    byteLength: rawBytes.byteLength,
+    sha256,
+    fromDeviceName: meta.fromDeviceName || "iPhone",
+    source: meta.source,
+    createdAt: meta.createdAt || Date.now(),
+    savedPath,
+    localFilePath: savedPath,
+    thumbnailDataUrl: "",
   };
 }
 
@@ -268,8 +379,15 @@ export function processLocalClipboardSnip(
 
   let savedPath: string | undefined;
   if (config.saveToFolder && config.saveFolderPath) {
-    fs.mkdirSync(config.saveFolderPath, { recursive: true });
-    const candidate = ensureUniquePath(path.join(config.saveFolderPath, filename));
+    const targetDir = resolveCategoryFolder(
+      config.saveFolderPath,
+      "Screenshots",
+      config.saveDateGrouping || "month",
+      createdAt,
+    );
+    fs.mkdirSync(targetDir, { recursive: true });
+    const fileName = buildTimestampedFilename(createdAt, config.deviceName, ".png");
+    const candidate = ensureUniquePath(path.join(targetDir, fileName));
     fs.writeFileSync(candidate, uploadPng);
     savedPath = candidate;
   }
@@ -281,6 +399,7 @@ export function processLocalClipboardSnip(
   const historyItem: DropHistoryItem = {
     id: dropId,
     kind: "image",
+    category: "Screenshots",
     filename,
     mimeType: "image/png",
     width: finalSize.width,

@@ -97,12 +97,10 @@ export function App() {
     });
   };
 
-  const handleSaveHistoryImage = async (item: DropHistoryItem) => {
-    const res = await window.clipdrop.saveHistoryImage(item.id);
-    if (res.ok) {
-      showToast("Image saved ✓");
-    } else if (!res.canceled) {
-      showToast(res.error || "Could not save image");
+  const handleShowInFolder = async (item: DropHistoryItem) => {
+    const res = await window.clipdrop.showInFolder(item.id);
+    if (!res.ok) {
+      showToast(res.error || "File not found on disk");
     }
   };
 
@@ -396,26 +394,37 @@ export function App() {
                 <div className="history-grid">
                   {history.map((item) => {
                     const isText = item.kind === "text";
+                    const isFile = item.kind === "file";
                     const isLink = isText && isHttpUrl(item.textContent);
                     return (
                       <div
                         key={item.id}
                         className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
                         onClick={() =>
-                          void (isText ? handleRecopy(item) : handleOpenLightbox(item))
+                          void (isText
+                            ? handleRecopy(item)
+                            : isFile
+                              ? handleShowInFolder(item)
+                              : handleOpenLightbox(item))
                         }
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            void (isText ? handleRecopy(item) : handleOpenLightbox(item));
+                            void (isText
+                              ? handleRecopy(item)
+                              : isFile
+                                ? handleShowInFolder(item)
+                                : handleOpenLightbox(item));
                           }
                         }}
                         title={
                           isText
                             ? item.textContent || "Text drop (click to copy)"
-                            : `${item.filename} (${item.width}×${item.height}) — click to zoom`
+                            : isFile
+                              ? `${item.filename} — click to show in folder`
+                              : `${item.filename} (${item.width}×${item.height}) — click to zoom`
                         }
                       >
                         {isText ? (
@@ -462,6 +471,34 @@ export function App() {
                               </div>
                             )}
                           </div>
+                        ) : isFile ? (
+                          <div
+                            style={{
+                              height: 108,
+                              padding: 10,
+                              background: "#0b101b",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 6,
+                              textAlign: "center",
+                            }}
+                          >
+                            <span style={{ fontSize: 26 }}>📄</span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                color: "#cbd5e1",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                maxWidth: "100%",
+                              }}
+                            >
+                              {item.filename}
+                            </span>
+                          </div>
                         ) : (
                           <img src={item.thumbnailDataUrl} alt={item.filename} style={{ cursor: "zoom-in" }} />
                         )}
@@ -471,16 +508,31 @@ export function App() {
                             {item.fromDeviceName}
                           </span>
                           {!isText ? (
-                            <button
-                              className="link-btn"
-                              style={{ fontSize: 10.5, padding: "1px 4px" }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleRecopy(item);
-                              }}
-                            >
-                              {copiedId === item.id ? "Copied ✓" : "Copy"}
-                            </button>
+                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                              {!isFile && (
+                                <button
+                                  className="link-btn"
+                                  style={{ fontSize: 10.5, padding: "1px 3px" }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleRecopy(item);
+                                  }}
+                                >
+                                  {copiedId === item.id ? "Copied ✓" : "Copy"}
+                                </button>
+                              )}
+                              <button
+                                className="link-btn"
+                                style={{ fontSize: 10.5, padding: "1px 3px" }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleShowInFolder(item);
+                                }}
+                                title="Show in Folder"
+                              >
+                                📁
+                              </button>
+                            </div>
                           ) : (
                             <span className="thumb-dim">
                               {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
@@ -697,8 +749,8 @@ export function App() {
 
               <label className="toggle-row">
                 <div>
-                  <div className="toggle-title">Auto-resize (1080p max width)</div>
-                  <div className="muted">Faster Ctrl+V into AI chats and IDEs</div>
+                  <div className="toggle-title">Auto-resize Cloud photos (1080p)</div>
+                  <div className="muted">Cloud Relay (5G/WAN) only — Local Wi-Fi stays full-res</div>
                 </div>
                 <input
                   type="checkbox"
@@ -706,11 +758,16 @@ export function App() {
                   onChange={(e) => void patchConfig({ autoResize1080p: e.target.checked })}
                 />
               </label>
+            </div>
+
+            {/* Storage Settings */}
+            <div className="card toggles-card">
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>Storage (Photos / Screenshots / Files)</div>
 
               <label className="toggle-row">
                 <div>
-                  <div className="toggle-title">Save drops to folder</div>
-                  <div className="muted">Also write every received image as PNG</div>
+                  <div className="toggle-title">Auto-save received items</div>
+                  <div className="muted">Saves into Photos/, Screenshots/, and Files/ subfolders</div>
                 </div>
                 <input
                   type="checkbox"
@@ -719,25 +776,63 @@ export function App() {
                 />
               </label>
 
-              {config.saveToFolder && (
-                <div className="folder-row">
-                  <span className="folder-path" title={config.saveFolderPath}>
-                    {config.saveFolderPath}
-                  </span>
-                  <button
-                    className="btn btn-secondary"
-                    onClick={async () => {
-                      const res = await window.clipdrop.pickSaveFolder();
-                      if (!res.canceled && res.snapshot) {
-                        setSnapshot(res.snapshot);
-                        showToast("Save folder updated");
-                      }
-                    }}
-                  >
-                    Browse
-                  </button>
-                </div>
-              )}
+              <div className="folder-path" title={config.saveFolderPath} style={{ padding: "5px 8px", background: "#0c1018", border: "1px solid #252f44", borderRadius: 6 }}>
+                {config.saveFolderPath}
+              </div>
+
+              <div className="btn-row" style={{ justifyContent: "space-between" }}>
+                <button
+                  className="btn btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={async () => {
+                    const res = await window.clipdrop.pickSaveFolder();
+                    if (!res.canceled && res.snapshot) {
+                      setSnapshot(res.snapshot);
+                      showToast("Storage folder updated");
+                    }
+                  }}
+                >
+                  Change Folder
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={() => void window.clipdrop.openSaveFolder()}
+                >
+                  Open Folder
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  onClick={async () => {
+                    const res = await window.clipdrop.resetSaveFolder();
+                    if (res.ok && res.snapshot) {
+                      setSnapshot(res.snapshot);
+                      showToast("Reset to Pictures\\ClipDrop");
+                    }
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span className="muted">Date grouping</span>
+                <select
+                  className="input"
+                  style={{ width: "auto", padding: "4px 8px", fontSize: 11.5 }}
+                  value={config.saveDateGrouping || "month"}
+                  onChange={(e) =>
+                    void patchConfig(
+                      { saveDateGrouping: e.target.value as AppConfig["saveDateGrouping"] },
+                      "Date grouping updated",
+                    )
+                  }
+                >
+                  <option value="month">By Month (YYYY-MM)</option>
+                  <option value="day">By Day (YYYY-MM-DD)</option>
+                  <option value="flat">Flat (no date subfolder)</option>
+                </select>
+              </div>
             </div>
 
             <div className="card">
@@ -869,7 +964,7 @@ export function App() {
           fullDataUrl={lightbox.dataUrl}
           onClose={() => setLightbox(null)}
           onCopy={() => void handleRecopy(lightbox.item)}
-          onSave={() => void handleSaveHistoryImage(lightbox.item)}
+          onShowInFolder={() => void handleShowInFolder(lightbox.item)}
         />
       )}
 
