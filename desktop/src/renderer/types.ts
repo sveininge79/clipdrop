@@ -91,6 +91,8 @@ export interface ClipDropApi {
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
+  getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   clearHistory: () => Promise<AppSnapshot>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;

@@ -363,10 +363,49 @@ export const PWA_HTML = `<!doctype html>
       left: 50%; transform: translateX(-50%);
       background: #1e293b; color: var(--text);
       border: 1px solid rgba(56, 189, 248, 0.55);
-      border-radius: 999px; padding: 9px 16px;
-      font-size: 13px; font-weight: 600;
+      border-radius: 14px; padding: 10px 16px;
+      font-size: 13px; font-weight: 600; line-height: 1.35;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-      z-index: 99; white-space: nowrap;
+      z-index: 120;
+      max-width: calc(100vw - 32px);
+      width: max-content;
+      white-space: normal;
+      text-align: center;
+      box-sizing: border-box;
+    }
+    .seg-toggle {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 4px;
+    }
+    .seg-btn {
+      background: transparent; border: none; color: var(--muted);
+      padding: 9px 10px; border-radius: 9px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    }
+    .seg-btn.active { background: var(--accent-strong); color: #04131c; }
+    .lightbox {
+      position: fixed; inset: 0; z-index: 110;
+      background: rgba(5, 8, 14, 0.96);
+      display: flex; flex-direction: column;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .lightbox-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; gap: 10px;
+    }
+    .lightbox-stage {
+      flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center;
+      padding: 12px; touch-action: pinch-zoom;
+    }
+    .lightbox-stage img {
+      max-width: 100%; max-height: 100%; object-fit: contain;
+      border-radius: 8px; transition: transform 0.18s ease;
+      transform-origin: center center;
+    }
+    .lightbox-stage img.zoomed {
+      transform: scale(2.2);
+      cursor: zoom-out;
     }
   </style>
 </head>
@@ -493,61 +532,85 @@ export const PWA_HTML = `<!doctype html>
         <div id="feedList" class="list"></div>
       </section>
 
-      <!-- IOS SHORTCUT & HANDOFF TAB -->
+      <!-- SHORTCUT & PLATFORM SETUP TAB -->
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div id="iosShareCard" class="card">
-          <h2>iPhone Share Sheet Shortcut (1-URL Setup)</h2>
-          <p class="muted">
-            Share any photo, screenshot, or link straight from the iPhone Share Sheet with a single URL — no manual headers required:
-          </p>
-          <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
-            <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%;">
-              1. Copy My Drop Link
+        <div class="seg-toggle" role="tablist" aria-label="Choose mobile platform">
+          <button id="osTabIos" class="seg-btn active" type="button">iOS</button>
+          <button id="osTabAndroid" class="seg-btn" type="button">Android</button>
+        </div>
+
+        <!-- iOS PANEL -->
+        <div id="osPanelIos" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card">
+            <h2>iPhone Share Sheet Shortcut (1-URL Setup)</h2>
+            <p class="muted">
+              Share any photo, screenshot, or link straight from the iPhone Share Sheet with a single URL — no manual headers required:
+            </p>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+              <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%;">
+                1. Copy My Drop Link
+              </button>
+              <button id="addIphoneShortcutBtn" class="btn" style="width:100%;">
+                2. Add iPhone Shortcut ↗
+              </button>
+              <div id="iosShortcutPlaceholderNote" class="muted hidden" style="font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:8px 10px;">
+                Placeholder link active: create your 1-URL Shortcut in Apple Shortcuts using button #1 above, then paste your iCloud Shortcut link into <code>ICLOUD_SHORTCUT_URL</code> in <code>worker/src/pwa.ts</code>.
+              </div>
+            </div>
+            <div class="copy-box" style="margin-top:10px;">
+              <code id="scSingleUrl"></code>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Add to Home Screen Handoff</h2>
+            <p class="muted">
+              iOS Safari doesn't share storage with Home Screen PWAs. Copy your pairing code below — or enter a <strong>6-char PIN</strong> from your PC after opening the Home Screen icon.
+            </p>
+            <button id="copyPairingCardBtn" class="btn btn-primary" style="width:100%; margin-top:10px;">
+              Copy Pairing Code
             </button>
-            <button id="addIphoneShortcutBtn" class="btn" style="width:100%;">
-              2. Add iPhone Shortcut ↗
+          </div>
+
+          <div class="card">
+            <h2>Manual Shortcut / Webhook Details</h2>
+            <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">POST Endpoint URL</div>
+            <div class="copy-box">
+              <code id="scUrl"></code>
+              <button id="copyScUrl" class="btn btn-sm">Copy</button>
+            </div>
+
+            <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: X-Room-Id</div>
+            <div class="copy-box">
+              <code id="scRoom"></code>
+              <button id="copyScRoom" class="btn btn-sm">Copy</button>
+            </div>
+
+            <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: Authorization (Bearer Token)</div>
+            <div class="copy-box">
+              <code id="scAuth">Bearer ••••••••••••••••</code>
+              <button id="copyScAuth" class="btn btn-sm">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ANDROID PANEL -->
+        <div id="osPanelAndroid" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card">
+            <h2>Android System Share Menu</h2>
+            <p class="muted">
+              Install ClipDrop as a Chrome app (over HTTPS / Cloudflare Relay) and it will automatically appear in your Android system <strong>Share</strong> menu for photos, screenshots, and links.
+            </p>
+            <button id="androidInstallCardBtn" class="btn btn-primary hidden" style="width:100%; margin-top:10px;">
+              Install ClipDrop App
             </button>
-          </div>
-          <div class="copy-box" style="margin-top:10px;">
-            <code id="scSingleUrl"></code>
-          </div>
-        </div>
-
-        <div id="androidShareCard" class="card hidden">
-          <h2>Android System Share Menu</h2>
-          <p class="muted">
-            Once you tap <strong>Install ClipDrop App</strong> (over HTTPS / Cloudflare Relay), ClipDrop automatically appears in Android's native Share Sheet for photos, screenshots, and links.
-          </p>
-        </div>
-
-        <div class="card">
-          <h2>Add to Home Screen Handoff</h2>
-          <p class="muted">
-            iOS Safari doesn't share storage with Home Screen PWAs. Copy your pairing code below — or just enter a <strong>6-char PIN</strong> from your PC after opening the Home Screen icon.
-          </p>
-          <button id="copyPairingCardBtn" class="btn btn-primary" style="width:100%; margin-top:10px;">
-            Copy Pairing Code
-          </button>
-        </div>
-
-        <div class="card">
-          <h2>Manual Shortcut / Webhook Details</h2>
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">POST Endpoint URL</div>
-          <div class="copy-box">
-            <code id="scUrl"></code>
-            <button id="copyScUrl" class="btn btn-sm">Copy</button>
-          </div>
-
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: X-Room-Id</div>
-          <div class="copy-box">
-            <code id="scRoom"></code>
-            <button id="copyScRoom" class="btn btn-sm">Copy</button>
-          </div>
-
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: Authorization (Bearer Token)</div>
-          <div class="copy-box">
-            <code id="scAuth">Bearer ••••••••••••••••</code>
-            <button id="copyScAuth" class="btn btn-sm">Copy</button>
+            <div id="androidManualSteps" style="margin-top:10px;">
+              <ol class="steps">
+                <li>Open this page in <strong>Google Chrome</strong> on Android.</li>
+                <li>Tap the <strong>⋮</strong> menu (top-right) → <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+                <li>From any app (Gallery, Chrome, Photos), tap <strong>Share → ClipDrop</strong> to send straight to your PC.</li>
+              </ol>
+            </div>
           </div>
         </div>
 
@@ -559,6 +622,17 @@ export const PWA_HTML = `<!doctype html>
           <button id="unpairBtn" class="btn btn-sm btn-danger">Unpair</button>
         </div>
       </section>
+    </div>
+  </div>
+
+  <!-- Full-Screen Image Lightbox -->
+  <div id="imgLightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-bar">
+      <span id="lightboxTitle" class="muted" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Double-tap or pinch to zoom</span>
+      <button id="lightboxCloseBtn" class="btn btn-sm" aria-label="Close">✕ Close</button>
+    </div>
+    <div id="lightboxStage" class="lightbox-stage">
+      <img id="lightboxImg" src="" alt="Preview" />
     </div>
   </div>
 
@@ -705,6 +779,28 @@ export const PWA_HTML = `<!doctype html>
         return null;
       }
 
+      function selectOsTab(os) {
+        const isAndroidTab = os === "android";
+        $("osTabIos").classList.toggle("active", !isAndroidTab);
+        $("osTabAndroid").classList.toggle("active", isAndroidTab);
+        $("osPanelIos").classList.toggle("hidden", isAndroidTab);
+        $("osPanelAndroid").classList.toggle("hidden", !isAndroidTab);
+      }
+
+      function openLightbox(src, title) {
+        if (!src) return;
+        const img = $("lightboxImg");
+        img.src = src;
+        img.classList.remove("zoomed");
+        $("lightboxTitle").textContent = title || "Double-tap or pinch to zoom";
+        $("imgLightbox").classList.remove("hidden");
+      }
+
+      function closeLightbox() {
+        $("imgLightbox").classList.add("hidden");
+        $("lightboxImg").classList.remove("zoomed");
+      }
+
       function setupPlatformInstallUI() {
         const isStandalone =
           window.navigator.standalone === true ||
@@ -716,9 +812,10 @@ export const PWA_HTML = `<!doctype html>
         if (!isStandalone && isIos) {
           $("iosInstallBanner").classList.remove("hidden");
         }
-        if (isAndroid) {
-          $("androidShareCard").classList.remove("hidden");
-          $("iosShareCard").classList.add("hidden");
+        selectOsTab(isAndroid ? "android" : "ios");
+
+        if (!ICLOUD_SHORTCUT_URL || ICLOUD_SHORTCUT_URL.includes("REPLACE_WITH_YOUR_SHORTCUT_ID")) {
+          $("iosShortcutPlaceholderNote").classList.remove("hidden");
         }
 
         window.addEventListener("beforeinstallprompt", (e) => {
@@ -726,12 +823,14 @@ export const PWA_HTML = `<!doctype html>
           deferredInstallPrompt = e;
           if (!isStandalone) {
             $("androidInstallBanner").classList.remove("hidden");
+            $("androidInstallCardBtn").classList.remove("hidden");
           }
         });
 
         window.addEventListener("appinstalled", () => {
           deferredInstallPrompt = null;
           $("androidInstallBanner").classList.add("hidden");
+          $("androidInstallCardBtn").classList.add("hidden");
           showToast("ClipDrop installed — now in your Share menu ✓");
         });
       }
@@ -854,6 +953,8 @@ export const PWA_HTML = `<!doctype html>
           if (u.previewUrl) {
             const img = document.createElement("img");
             img.src = u.previewUrl;
+            img.style.cursor = "zoom-in";
+            img.onclick = () => openLightbox(u.previewUrl, u.filename);
             row.appendChild(img);
           } else {
             const iconBox = document.createElement("div");
@@ -945,6 +1046,8 @@ export const PWA_HTML = `<!doctype html>
 
           const img = document.createElement("img");
           img.src = item.url;
+          img.style.cursor = "zoom-in";
+          img.onclick = () => openLightbox(item.url, item.filename || item.fromDeviceName);
           const footer = document.createElement("div");
           footer.className = "feed-footer";
           const info = document.createElement("div");
@@ -1362,13 +1465,35 @@ export const PWA_HTML = `<!doctype html>
         }
         window.open(ICLOUD_SHORTCUT_URL, "_blank", "noopener,noreferrer");
       });
-      $("androidInstallBtn").addEventListener("click", async () => {
+      async function triggerAndroidInstall() {
         if (!deferredInstallPrompt) return;
         deferredInstallPrompt.prompt();
         await deferredInstallPrompt.userChoice;
         deferredInstallPrompt = null;
         $("androidInstallBanner").classList.add("hidden");
+        $("androidInstallCardBtn").classList.add("hidden");
+      }
+
+      $("osTabIos").addEventListener("click", () => selectOsTab("ios"));
+      $("osTabAndroid").addEventListener("click", () => selectOsTab("android"));
+      $("lightboxCloseBtn").addEventListener("click", closeLightbox);
+      $("lightboxStage").addEventListener("click", (e) => {
+        if (e.target === $("lightboxStage")) closeLightbox();
       });
+      let lastTap = 0;
+      $("lightboxImg").addEventListener("click", () => {
+        const now = Date.now();
+        if (now - lastTap < 320) {
+          $("lightboxImg").classList.toggle("zoomed");
+        }
+        lastTap = now;
+      });
+      $("lightboxImg").addEventListener("dblclick", () => {
+        $("lightboxImg").classList.toggle("zoomed");
+      });
+
+      $("androidInstallBtn").addEventListener("click", () => void triggerAndroidInstall());
+      $("androidInstallCardBtn").addEventListener("click", () => void triggerAndroidInstall());
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));

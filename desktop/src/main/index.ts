@@ -13,6 +13,7 @@ import {
   shell,
 } from "electron";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { ClipboardWatcher, type CapturedClipboardSnip } from "./clipboard-watcher";
 import {
@@ -784,6 +785,33 @@ function registerIpcHandlers(): void {
     if (!item) return { ok: false, error: "Item not found" };
     const ok = recopyHistoryItemToClipboard(item, hashGuard);
     return ok ? { ok: true } : { ok: false, error: "Image file missing from local cache" };
+  });
+
+  ipcMain.handle("clipdrop:get-history-image", async (_event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    if (!item || !item.localFilePath || !fs.existsSync(item.localFilePath)) {
+      return { ok: false, error: "Image file missing" };
+    }
+    const base64 = fs.readFileSync(item.localFilePath).toString("base64");
+    return { ok: true, dataUrl: `data:image/png;base64,${base64}` };
+  });
+
+  ipcMain.handle("clipdrop:save-history-image", async (_event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    if (!item || !item.localFilePath || !fs.existsSync(item.localFilePath)) {
+      return { ok: false, error: "Image file missing" };
+    }
+    const defaultName = item.filename.endsWith(".png") ? item.filename : `${item.filename}.png`;
+    const result = await dialog.showSaveDialog({
+      title: "Save Image",
+      defaultPath: path.join(app.getPath("pictures"), defaultName),
+      filters: [{ name: "PNG Image", extensions: ["png"] }],
+    });
+    if (result.canceled || !result.filePath) {
+      return { ok: false, canceled: true };
+    }
+    fs.copyFileSync(item.localFilePath, result.filePath);
+    return { ok: true, savedPath: result.filePath };
   });
 
   ipcMain.handle("clipdrop:clear-history", async () => {

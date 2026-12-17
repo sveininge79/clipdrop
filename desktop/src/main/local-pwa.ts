@@ -156,9 +156,18 @@ export const LOCAL_PWA_HTML = `<!doctype html>
     .toast {
       position: fixed; bottom: calc(env(safe-area-inset-bottom) + 18px); left: 50%; transform: translateX(-50%);
       background: #1e293b; color: var(--text); border: 1px solid rgba(56, 189, 248, 0.55);
-      border-radius: 999px; padding: 9px 16px; font-size: 13px; font-weight: 600;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); z-index: 99; white-space: nowrap;
+      border-radius: 14px; padding: 10px 16px; font-size: 13px; font-weight: 600; line-height: 1.35;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); z-index: 120;
+      max-width: calc(100vw - 32px); width: max-content; white-space: normal; text-align: center; box-sizing: border-box;
     }
+    .seg-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 4px; }
+    .seg-btn { background: transparent; border: none; color: var(--muted); padding: 9px 10px; border-radius: 9px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+    .seg-btn.active { background: var(--accent-strong); color: #04131c; }
+    .lightbox { position: fixed; inset: 0; z-index: 110; background: rgba(5, 8, 14, 0.96); display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    .lightbox-bar { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; gap: 10px; }
+    .lightbox-stage { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 12px; touch-action: pinch-zoom; }
+    .lightbox-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; transition: transform 0.18s ease; transform-origin: center center; }
+    .lightbox-stage img.zoomed { transform: scale(2.2); cursor: zoom-out; }
   </style>
 </head>
 <body>
@@ -258,19 +267,35 @@ export const LOCAL_PWA_HTML = `<!doctype html>
       </section>
 
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div class="card">
-          <h2>1-URL Local Shortcut Link</h2>
-          <p class="muted">No manual headers needed — paste this single URL into an iOS Shortcut:</p>
-          <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%; margin-top:8px;">1. Copy My Drop Link</button>
+        <div class="seg-toggle" role="tablist">
+          <button id="osTabIos" class="seg-btn active" type="button">iOS</button>
+          <button id="osTabAndroid" class="seg-btn" type="button">Android</button>
         </div>
-        <div class="card">
-          <h2>Local iOS Shortcut Endpoint</h2>
-          <div style="margin-top:8px; font-size:12px; font-weight:600; color:var(--muted);">1. POST Endpoint URL</div>
-          <div class="copy-box"><code id="scUrl"></code><button id="copyScUrl" class="btn btn-sm">Copy</button></div>
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">2. Header: X-Room-Id</div>
-          <div class="copy-box"><code id="scRoom"></code><button id="copyScRoom" class="btn btn-sm">Copy</button></div>
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">3. Header: Authorization</div>
-          <div class="copy-box"><code>Bearer ••••••••••••••••</code><button id="copyScAuth" class="btn btn-sm">Copy</button></div>
+
+        <div id="osPanelIos" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card">
+            <h2>1-URL Local Shortcut Link</h2>
+            <p class="muted">No manual headers needed — paste this single URL into an iOS Shortcut:</p>
+            <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%; margin-top:8px;">1. Copy My Drop Link</button>
+          </div>
+          <div class="card">
+            <h2>Local iOS Shortcut Endpoint</h2>
+            <div style="margin-top:8px; font-size:12px; font-weight:600; color:var(--muted);">1. POST Endpoint URL</div>
+            <div class="copy-box"><code id="scUrl"></code><button id="copyScUrl" class="btn btn-sm">Copy</button></div>
+            <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">2. Header: X-Room-Id</div>
+            <div class="copy-box"><code id="scRoom"></code><button id="copyScRoom" class="btn btn-sm">Copy</button></div>
+            <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">3. Header: Authorization</div>
+            <div class="copy-box"><code>Bearer ••••••••••••••••</code><button id="copyScAuth" class="btn btn-sm">Copy</button></div>
+          </div>
+        </div>
+
+        <div id="osPanelAndroid" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card">
+            <h2>Android Share Menu</h2>
+            <p class="muted">
+              Android's native system Share Sheet requires HTTPS (via the optional free Cloudflare Relay). On Local Wi-Fi, you can still use Chrome's <strong>⋮ → Add to Home screen</strong> for quick 1-tap uploads.
+            </p>
+          </div>
         </div>
         <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
           <div>
@@ -280,6 +305,16 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           <button id="unpairBtn" class="btn btn-sm btn-danger">Unpair</button>
         </div>
       </section>
+    </div>
+  </div>
+
+  <div id="imgLightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-bar">
+      <span id="lightboxTitle" class="muted" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Double-tap or pinch to zoom</span>
+      <button id="lightboxCloseBtn" class="btn btn-sm">✕ Close</button>
+    </div>
+    <div id="lightboxStage" class="lightbox-stage">
+      <img id="lightboxImg" src="" alt="Preview" />
     </div>
   </div>
 
@@ -427,11 +462,35 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         $("statusText").textContent = text;
       }
 
+      function selectOsTab(os) {
+        const isAndroid = os === "android";
+        $("osTabIos").classList.toggle("active", !isAndroid);
+        $("osTabAndroid").classList.toggle("active", isAndroid);
+        $("osPanelIos").classList.toggle("hidden", isAndroid);
+        $("osPanelAndroid").classList.toggle("hidden", !isAndroid);
+      }
+
+      function openLightbox(src, title) {
+        if (!src) return;
+        const img = $("lightboxImg");
+        img.src = src;
+        img.classList.remove("zoomed");
+        $("lightboxTitle").textContent = title || "Double-tap or pinch to zoom";
+        $("imgLightbox").classList.remove("hidden");
+      }
+
+      function closeLightbox() {
+        $("imgLightbox").classList.add("hidden");
+        $("lightboxImg").classList.remove("zoomed");
+      }
+
       function setupIosInstallBanner() {
         const isStandalone = window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
         const ua = navigator.userAgent || "";
         const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        const isAndroid = /Android/i.test(ua);
         if (!isStandalone && isIos) $("iosInstallBanner").classList.remove("hidden");
+        selectOsTab(isAndroid ? "android" : "ios");
       }
 
       function renderViews() {
@@ -463,6 +522,8 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           if (u.previewUrl) {
             const img = document.createElement("img");
             img.src = u.previewUrl;
+            img.style.cursor = "zoom-in";
+            img.onclick = () => openLightbox(u.previewUrl, u.filename);
             row.appendChild(img);
           } else {
             const iconBox = document.createElement("div");
@@ -529,6 +590,8 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           }
           const img = document.createElement("img");
           img.src = item.url;
+          img.style.cursor = "zoom-in";
+          img.onclick = () => openLightbox(item.url, item.filename || item.fromDeviceName);
           const footer = document.createElement("div");
           footer.className = "feed-footer";
           const info = document.createElement("div");
@@ -757,6 +820,18 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           renderViews(); connectWs(); showToast("Paired over Wi-Fi ✓");
         } catch (err) { $("pairError").textContent = err.message || "Invalid pairing code"; }
       });
+
+      $("osTabIos").addEventListener("click", () => selectOsTab("ios"));
+      $("osTabAndroid").addEventListener("click", () => selectOsTab("android"));
+      $("lightboxCloseBtn").addEventListener("click", closeLightbox);
+      $("lightboxStage").addEventListener("click", (e) => { if (e.target === $("lightboxStage")) closeLightbox(); });
+      let lastTap = 0;
+      $("lightboxImg").addEventListener("click", () => {
+        const now = Date.now();
+        if (now - lastTap < 320) $("lightboxImg").classList.toggle("zoomed");
+        lastTap = now;
+      });
+      $("lightboxImg").addEventListener("dblclick", () => { $("lightboxImg").classList.toggle("zoomed"); });
 
       $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));

@@ -14,6 +14,8 @@ export interface ClipDropBridge {
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
+  getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   clearHistory: () => Promise<unknown>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: unknown }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
@@ -37,6 +39,8 @@ const api: ClipDropBridge = {
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
+  getHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image", dropId),
+  saveHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:save-history-image", dropId),
   clearHistory: () => ipcRenderer.invoke("clipdrop:clear-history"),
   pickSaveFolder: () => ipcRenderer.invoke("clipdrop:pick-save-folder"),
   copyText: (text) => ipcRenderer.invoke("clipdrop:copy-text", text),

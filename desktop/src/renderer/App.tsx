@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { ImageLightbox } from "./ImageLightbox";
 import { SetupWizard } from "./SetupWizard";
 import type { AppConfig, AppSnapshot, DropHistoryItem } from "./types";
 
@@ -11,6 +12,7 @@ export function App() {
   const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ item: DropHistoryItem; dataUrl: string } | null>(null);
 
   // Pair tab state
   const [joinInput, setJoinInput] = useState("");
@@ -84,6 +86,23 @@ export function App() {
       setTimeout(() => setCopiedId((c) => (c === item.id ? null : c)), 1500);
     } else {
       showToast(res.error || "Could not re-copy image");
+    }
+  };
+
+  const handleOpenLightbox = async (item: DropHistoryItem) => {
+    const res = await window.clipdrop.getHistoryImage(item.id);
+    setLightbox({
+      item,
+      dataUrl: res.ok && res.dataUrl ? res.dataUrl : item.thumbnailDataUrl,
+    });
+  };
+
+  const handleSaveHistoryImage = async (item: DropHistoryItem) => {
+    const res = await window.clipdrop.saveHistoryImage(item.id);
+    if (res.ok) {
+      showToast("Image saved ✓");
+    } else if (!res.canceled) {
+      showToast(res.error || "Could not save image");
     }
   };
 
@@ -362,7 +381,7 @@ export function App() {
             ) : (
               <>
                 <div className="history-bar">
-                  <span className="muted">Click any image to re-copy</span>
+                  <span className="muted">Click image to zoom • Copy button to re-copy</span>
                   <button
                     className="link-btn"
                     onClick={async () => {
@@ -382,19 +401,21 @@ export function App() {
                       <div
                         key={item.id}
                         className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
-                        onClick={() => void handleRecopy(item)}
+                        onClick={() =>
+                          void (isText ? handleRecopy(item) : handleOpenLightbox(item))
+                        }
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            void handleRecopy(item);
+                            void (isText ? handleRecopy(item) : handleOpenLightbox(item));
                           }
                         }}
                         title={
                           isText
-                            ? item.textContent || "Text drop"
-                            : `${item.filename} (${item.width}×${item.height})`
+                            ? item.textContent || "Text drop (click to copy)"
+                            : `${item.filename} (${item.width}×${item.height}) — click to zoom`
                         }
                       >
                         {isText ? (
@@ -442,22 +463,29 @@ export function App() {
                             )}
                           </div>
                         ) : (
-                          <img src={item.thumbnailDataUrl} alt={item.filename} />
+                          <img src={item.thumbnailDataUrl} alt={item.filename} style={{ cursor: "zoom-in" }} />
                         )}
                         <div className="thumb-meta">
                           <span className="thumb-from">
                             {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
                             {item.fromDeviceName}
                           </span>
-                          <span className="thumb-dim">
-                            {copiedId === item.id
-                              ? "Copied ✓"
-                              : isText
-                                ? isLink
-                                  ? "Link"
-                                  : "Text"
-                                : `${item.width}×${item.height}`}
-                          </span>
+                          {!isText ? (
+                            <button
+                              className="link-btn"
+                              style={{ fontSize: 10.5, padding: "1px 4px" }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRecopy(item);
+                              }}
+                            >
+                              {copiedId === item.id ? "Copied ✓" : "Copy"}
+                            </button>
+                          ) : (
+                            <span className="thumb-dim">
+                              {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -834,6 +862,16 @@ export function App() {
             : "Local Wi-Fi"}
         </span>
       </footer>
+
+      {lightbox && (
+        <ImageLightbox
+          item={lightbox.item}
+          fullDataUrl={lightbox.dataUrl}
+          onClose={() => setLightbox(null)}
+          onCopy={() => void handleRecopy(lightbox.item)}
+          onSave={() => void handleSaveHistoryImage(lightbox.item)}
+        />
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>
