@@ -687,10 +687,12 @@ export const PWA_HTML = `<!doctype html>
       const uploads = new Map();
       const feedItems = [];
       const inFlight = new Map();
-      // WebRTC Local LAN P2P peers: desktopDeviceId -> { pc, dc, open, timer, pendingAcks }
+      // WebRTC Local LAN P2P peers: desktopDeviceId -> { pc, dc, open, connecting, remoteDescSet, pendingIce, timer, pendingAcks }
       const lanPeers = new Map();
       const RTC_CHUNK_SIZE = 64 * 1024;
-      const RTC_LAN_TIMEOUT_MS = 2200;
+      const RTC_LAN_TIMEOUT_MS = 8000;
+      const RTC_CONFIG = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+      let lastRtcStep = "idle";
 
       const $ = (id) => document.getElementById(id);
 
@@ -996,7 +998,7 @@ export const PWA_HTML = `<!doctype html>
         if (existing && (existing.open || existing.connecting)) return;
 
         closeLanPeer(desktopId);
-        const pc = new RTCPeerConnection({ iceServers: [] }); // Host ICE candidates only = direct LAN
+        const pc = new RTCPeerConnection(RTC_CONFIG);
         const dc = pc.createDataChannel("clipdrop-lan", { ordered: true });
         dc.binaryType = "arraybuffer";
 
@@ -1005,19 +1007,23 @@ export const PWA_HTML = `<!doctype html>
           dc,
           open: false,
           connecting: true,
+          remoteDescSet: false,
+          pendingIce: [],
           pendingAcks: new Map(),
           timer: setTimeout(() => {
             if (!peer.open) {
+              lastRtcStep = "timeout (" + pc.iceConnectionState + ")";
+              console.log("[ClipDrop RTC]", lastRtcStep);
               closeLanPeer(desktopId);
             }
           }, RTC_LAN_TIMEOUT_MS),
         };
         lanPeers.set(desktopId, peer);
+        lastRtcStep = "offer creating";
 
         pc.onicecandidate = (ev) => {
           if (!ev.candidate || !ws || ws.readyState !== WebSocket.OPEN) return;
-          // Only relay local host candidates for direct LAN peering
-          if (ev.candidate.candidate && !ev.candidate.candidate.includes(" typ host")) return;
+          console.log("[ClipDrop RTC] tx ice:", ev.candidate.type || "cand");
           ws.send(JSON.stringify({
             type: "rtc-ice",
             targetDeviceId: desktopId,
@@ -1027,8 +1033,13 @@ export const PWA_HTML = `<!doctype html>
 
         pc.oniceconnectionstatechange = () => {
           const st = pc.iceConnectionState;
-          if (st === "disconnected" || st === "failed" || st === "closed") {
+          lastRtcStep = "ice: " + st;
+          console.log("[ClipDrop RTC] iceConnectionState ->", st);
+          if (st === "failed" || st === "closed") {
             closeLanPeer(desktopId);
+          } else if (st === "disconnected") {
+            peer.open = false;
+            updateTransportBadge();
           }
         };
 
@@ -1036,10 +1047,13 @@ export const PWA_HTML = `<!doctype html>
           peer.open = true;
           peer.connecting = false;
           clearTimeout(peer.timer);
+          lastRtcStep = "dc open (LAN)";
+          console.log("[ClipDrop RTC] DataChannel OPEN for", desktopId);
           updateTransportBadge();
         };
 
         dc.onclose = () => {
+          lastRtcStep = "dc closed";
           closeLanPeer(desktopId);
         };
 
@@ -1060,13 +1074,17 @@ export const PWA_HTML = `<!doctype html>
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
           if (ws && ws.readyState === WebSocket.OPEN) {
+            lastRtcStep = "offer sent";
+            console.log("[ClipDrop RTC] rtc-offer sent ->", desktopId);
             ws.send(JSON.stringify({
               type: "rtc-offer",
               targetDeviceId: desktopId,
               sdp: offer.sdp,
             }));
           }
-        } catch {
+        } catch (err) {
+          lastRtcStep = "offer err";
+          console.log("[ClipDrop RTC] offer error:", err);
           closeLanPeer(desktopId);
         }
       }
@@ -1076,7 +1094,6 @@ export const PWA_HTML = `<!doctype html>
         const onlineDesktopIds = new Set(
           devices.filter((d) => d.role === "desktop" && !d.paused).map((d) => d.deviceId),
         );
-        // Prune peers that went offline
         for (const peerId of Array.from(lanPeers.keys())) {
           if (!onlineDesktopIds.has(peerId)) closeLanPeer(peerId);
         }
@@ -1093,12 +1110,23 @@ export const PWA_HTML = `<!doctype html>
         if (!peer) return;
         try {
           if (msg.type === "rtc-answer" && msg.sdp) {
+            lastRtcStep = "answer received";
+            console.log("[ClipDrop RTC] rtc-answer received <-", fromId);
             await peer.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+            peer.remoteDescSet = true;
+            for (const cand of peer.pendingIce) {
+              try { await peer.pc.addIceCandidate(cand); } catch {}
+            }
+            peer.pendingIce = [];
           } else if (msg.type === "rtc-ice" && msg.candidate) {
+            if (!peer.remoteDescSet) {
+              peer.pendingIce.push(msg.candidate);
+              return;
+            }
             await peer.pc.addIceCandidate(msg.candidate);
           }
-        } catch {
-          // Ignore stale ICE/SDP errors
+        } catch (err) {
+          console.log("[ClipDrop RTC] signal error:", err);
         }
       }
 
@@ -1936,6 +1964,17 @@ export const PWA_HTML = `<!doctype html>
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
+
+      $("transportBadge").style.cursor = "pointer";
+      $("transportBadge").addEventListener("click", () => {
+        if (getActiveLanPeersForTarget().length > 0) {
+          showToast("Local LAN P2P active (Full Res) ✓");
+          return;
+        }
+        closeAllLanPeers();
+        attemptLanPeeringForOnlinePcs();
+        showToast("Retrying LAN P2P… (" + lastRtcStep + ")");
+      });
 
       $("clearUploadsHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
       $("clearFeedHistoryBtn").addEventListener("click", () => void clearPersistedHistory());

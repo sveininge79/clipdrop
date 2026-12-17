@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ImageLightbox } from "./ImageLightbox";
-import { DesktopRtcManager } from "./rtc-peer";
+import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
 import type { AppConfig, AppSnapshot, DropHistoryItem } from "./types";
 
@@ -14,10 +14,18 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ item: DropHistoryItem; dataUrl: string } | null>(null);
+  const [rtcDiag, setRtcDiag] = useState<RtcDiagnostics>({
+    iceState: "idle",
+    dcState: "none",
+    lastStep: "waiting for mobile offer",
+    iceRxCount: 0,
+    iceTxCount: 0,
+    peerId: null,
+  });
   const rtcRef = useRef<DesktopRtcManager | null>(null);
 
   useEffect(() => {
-    const rtc = new DesktopRtcManager();
+    const rtc = new DesktopRtcManager((diag) => setRtcDiag(diag));
     rtcRef.current = rtc;
     const unsubRtc = window.clipdrop.onRtcSignal((msg) => {
       void rtc.handleSignal(msg);
@@ -922,6 +930,15 @@ export function App() {
               >
                 Ctrl+Shift+Alt+V
               </code>
+            </div>
+
+            <div className="card">
+              <div className="toggle-title" style={{ marginBottom: 4 }}>WebRTC LAN Diagnostics</div>
+              <div className="muted" style={{ fontFamily: 'Consolas, "Cascadia Code", monospace', fontSize: 11, lineHeight: 1.5 }}>
+                ICE: {rtcDiag.iceState} • DC: {rtcDiag.dcState} • Peers: {snapshot.lanPeerCount}
+                <br />
+                Step: {rtcDiag.lastStep} (ICE tx:{rtcDiag.iceTxCount} / rx:{rtcDiag.iceRxCount})
+              </div>
             </div>
 
             <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
