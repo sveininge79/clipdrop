@@ -223,6 +223,10 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           <div class="muted">Direct over Wi-Fi • Instant Ctrl+V on Windows</div>
         </label>
 
+        <button id="smartPasteBtn" class="btn btn-primary" style="width:100%; padding:13px 14px; font-size:14.5px;">
+          📋 Paste &amp; Send (Image or Text)
+        </button>
+
         <div class="card">
           <h2>Send Text or Link</h2>
           <div style="display:flex; flex-direction:column; gap:8px;">
@@ -765,22 +769,54 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         void sendTextDrop(val);
       });
 
-      $("pasteAndSendBtn").addEventListener("click", async () => {
-        // Plain HTTP on iOS Safari restricts navigator.clipboard.readText() — fall back gracefully
-        if (!window.isSecureContext || !navigator.clipboard || !navigator.clipboard.readText) {
-          showToast("Tap the box below → Paste → Send Text");
+      async function smartPasteAndSend() {
+        if (!creds) { showToast("Pair your phone first"); return; }
+        // Plain HTTP on iOS/Android restricts navigator.clipboard.read() — fall back gracefully
+        if (!window.isSecureContext || !navigator.clipboard) {
+          showToast("Direct clipboard paste needs HTTPS — use photo picker or paste text below");
           $("textDropInput").focus();
           return;
         }
-        try {
-          const clipText = await navigator.clipboard.readText();
-          if (!clipText || !clipText.trim()) { showToast("Clipboard has no text"); return; }
-          void sendTextDrop(clipText);
-        } catch {
-          showToast("Tap the box below → Paste → Send Text");
-          $("textDropInput").focus();
+        if (typeof navigator.clipboard.read === "function") {
+          try {
+            const items = await navigator.clipboard.read();
+            const pastedFiles = [];
+            for (const item of items) {
+              const imgType = item.types.find((t) => t.startsWith("image/"));
+              if (imgType) {
+                const blob = await item.getType(imgType);
+                const ext = imgType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+                pastedFiles.push(new File([blob], "clipboard." + ext, { type: imgType }));
+              }
+            }
+            if (pastedFiles.length > 0) { await sendFiles(pastedFiles); return; }
+            for (const item of items) {
+              if (item.types.includes("text/plain")) {
+                const text = (await (await item.getType("text/plain")).text()).trim();
+                if (text) { await sendTextDrop(text); return; }
+              }
+            }
+            showToast("Clipboard has no image or text");
+            return;
+          } catch (err) {
+            if (err && err.name === "NotAllowedError") {
+              showToast("Clipboard permission denied — use photo picker or paste text below");
+              return;
+            }
+          }
         }
-      });
+        if (typeof navigator.clipboard.readText === "function") {
+          try {
+            const clipText = (await navigator.clipboard.readText() || "").trim();
+            if (clipText) { await sendTextDrop(clipText); return; }
+          } catch {}
+        }
+        showToast("Tap the box below → Paste → Send Text");
+        $("textDropInput").focus();
+      }
+
+      $("smartPasteBtn").addEventListener("click", () => { void smartPasteAndSend(); });
+      $("pasteAndSendBtn").addEventListener("click", () => { void smartPasteAndSend(); });
 
       $("fileInput").addEventListener("change", (e) => {
         const picked = Array.from(e.target.files || []);

@@ -460,6 +460,10 @@ export const PWA_HTML = `<!doctype html>
           <div class="muted">Supports batch camera-roll uploads • Instant Ctrl+V on Windows</div>
         </label>
 
+        <button id="smartPasteBtn" class="btn btn-primary" style="width:100%; padding:13px 14px; font-size:14.5px;">
+          📋 Paste &amp; Send (Image or Text)
+        </button>
+
         <div class="card">
           <h2>Send Text or Link</h2>
           <div style="display:flex; flex-direction:column; gap:8px;">
@@ -1385,18 +1389,72 @@ export const PWA_HTML = `<!doctype html>
         void sendTextDrop(val);
       });
 
-      $("pasteAndSendBtn").addEventListener("click", async () => {
-        try {
-          const clipText = await navigator.clipboard.readText();
-          if (!clipText || !clipText.trim()) {
+      async function smartPasteAndSend() {
+        if (!creds) {
+          showToast("Pair your phone first");
+          return;
+        }
+        if (!window.isSecureContext || !navigator.clipboard) {
+          showToast("Direct clipboard read requires HTTPS — use photo picker or paste text below");
+          $("textDropInput").focus();
+          return;
+        }
+        if (typeof navigator.clipboard.read === "function") {
+          try {
+            const items = await navigator.clipboard.read();
+            const pastedFiles = [];
+            for (const item of items) {
+              const imgType = item.types.find((t) => t.startsWith("image/"));
+              if (imgType) {
+                const blob = await item.getType(imgType);
+                const ext = imgType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+                pastedFiles.push(new File([blob], "clipboard." + ext, { type: imgType }));
+              }
+            }
+            if (pastedFiles.length > 0) {
+              await sendFiles(pastedFiles);
+              return;
+            }
+            for (const item of items) {
+              if (item.types.includes("text/plain")) {
+                const textBlob = await item.getType("text/plain");
+                const text = (await textBlob.text()).trim();
+                if (text) {
+                  await sendTextDrop(text);
+                  return;
+                }
+              }
+            }
+            showToast("Clipboard has no image or text");
+            return;
+          } catch (err) {
+            if (err && err.name === "NotAllowedError") {
+              showToast("Clipboard permission denied — tap Paste when prompted or use picker");
+              return;
+            }
+          }
+        }
+        if (typeof navigator.clipboard.readText === "function") {
+          try {
+            const clipText = (await navigator.clipboard.readText() || "").trim();
+            if (clipText) {
+              await sendTextDrop(clipText);
+              return;
+            }
             showToast("Clipboard has no text");
             return;
-          }
-          void sendTextDrop(clipText);
-        } catch {
-          showToast("Tap inside the box and paste (iOS clipboard prompt)");
-          $("textDropInput").focus();
+          } catch {}
         }
+        showToast("Tap inside the box below to paste text, or use the photo picker");
+        $("textDropInput").focus();
+      }
+
+      $("smartPasteBtn").addEventListener("click", () => {
+        void smartPasteAndSend();
+      });
+
+      $("pasteAndSendBtn").addEventListener("click", () => {
+        void smartPasteAndSend();
       });
 
       // Snapshot FileList BEFORE resetting input.value (fixes iOS Safari FileList invalidation!)
