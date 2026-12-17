@@ -1,0 +1,260 @@
+import { clipboard, nativeImage, type NativeImage } from "electron";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { RelayedDropStartMessage } from "./protocol";
+import type { AppConfig, DropHistoryItem } from "./store";
+
+// Pure-JS/WASM HEIC decoder (loaded lazily so startup stays fast)
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+type HeicConvertFn = (options: {
+  buffer: Buffer;
+  format: "PNG" | "JPEG";
+  quality?: number;
+}) => Promise<Buffer>;
+
+let cachedHeicConvert: HeicConvertFn | null = null;
+
+function getHeicConvert(): HeicConvertFn {
+  if (!cachedHeicConvert) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cachedHeicConvert = require("heic-convert") as HeicConvertFn;
+  }
+  return cachedHeicConvert;
+}
+
+/**
+ * Tracks hashes of images recently written to the Windows clipboard by ClipDrop
+ * so the clipboard watcher (Phase 4) never triggers a sync loop.
+ */
+export class ClipboardHashGuard {
+  private readonly hashes = new Map<string, number>();
+  private readonly ttlMs = 15_000;
+
+  remember(sha256: string): void {
+    this.prune();
+    this.hashes.set(sha256, Date.now() + this.ttlMs);
+  }
+
+  has(sha256: string): boolean {
+    this.prune();
+    return this.hashes.has(sha256);
+  }
+
+  private prune(): void {
+    const now = Date.now();
+    for (const [hash, expiresAt] of this.hashes) {
+      if (expiresAt <= now) {
+        this.hashes.delete(hash);
+      }
+    }
+  }
+}
+
+export function sha256Buffer(buf: Buffer): string {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+export function isHeicImage(buf: Buffer, mimeType?: string, filename?: string): boolean {
+  const mt = (mimeType || "").toLowerCase();
+  if (mt.includes("heic") || mt.includes("heif")) return true;
+
+  const fn = (filename || "").toLowerCase();
+  if (fn.endsWith(".heic") || fn.endsWith(".heif")) return true;
+
+  // Check ISOBMFF ftyp box brands (offset 4..12)
+  if (buf.byteLength >= 12 && buf.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = buf.subarray(8, 12).toString("ascii").toLowerCase();
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ProcessIncomingDropResult {
+  historyItem: DropHistoryItem;
+  copiedToClipboard: boolean;
+}
+
+export async function processIncomingDrop(
+  rawBytes: Buffer,
+  meta: RelayedDropStartMessage,
+  config: AppConfig,
+  historyImagesDir: string,
+  hashGuard: ClipboardHashGuard,
+): Promise<ProcessIncomingDropResult> {
+  let workingBuffer = rawBytes;
+
+  if (isHeicImage(rawBytes, meta.mimeType, meta.filename)) {
+    const convert = getHeicConvert();
+    workingBuffer = Buffer.from(
+      await convert({
+        buffer: rawBytes,
+        format: "PNG",
+      }),
+    );
+  }
+
+  let img: NativeImage = nativeImage.createFromBuffer(workingBuffer);
+  if (img.isEmpty()) {
+    throw new Error("Could not decode image data");
+  }
+
+  // Optional 1080p max-width resize (uses Electron's built-in native resizer)
+  const initialSize = img.getSize();
+  if (config.autoResize1080p && initialSize.width > 1080) {
+    img = img.resize({ width: 1080, quality: "better" });
+  }
+
+  const finalSize = img.getSize();
+  const finalPng = img.toPNG();
+  const sha256 = sha256Buffer(finalPng);
+
+  // Record hash BEFORE writing to clipboard to prevent sync loops
+  hashGuard.remember(sha256);
+  clipboard.writeImage(img);
+
+  // Save full PNG in app history cache for one-click re-copy
+  const safeId = meta.dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const localFilePath = path.join(historyImagesDir, `${safeId}.png`);
+  fs.writeFileSync(localFilePath, finalPng);
+
+  // Optional Save to Folder
+  let savedPath: string | undefined;
+  if (config.saveToFolder && config.saveFolderPath) {
+    fs.mkdirSync(config.saveFolderPath, { recursive: true });
+    const baseName = sanitizeFilename(meta.filename, meta.createdAt);
+    const candidate = ensureUniquePath(path.join(config.saveFolderPath, `${baseName}.png`));
+    fs.writeFileSync(candidate, finalPng);
+    savedPath = candidate;
+  }
+
+  // Build lightweight thumbnail data URL for the tray history grid
+  const thumbWidth = Math.min(260, Math.max(1, finalSize.width));
+  const thumbImg = finalSize.width > thumbWidth ? img.resize({ width: thumbWidth }) : img;
+  const thumbnailDataUrl = `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`;
+
+  const historyItem: DropHistoryItem = {
+    id: meta.dropId,
+    filename: meta.filename || `clipdrop-${new Date(meta.createdAt).toISOString().slice(11, 19).replace(/:/g, "")}.png`,
+    mimeType: "image/png",
+    width: finalSize.width,
+    height: finalSize.height,
+    byteLength: finalPng.byteLength,
+    sha256,
+    fromDeviceName: meta.fromDeviceName || "iPhone",
+    source: meta.source,
+    createdAt: meta.createdAt || Date.now(),
+    savedPath,
+    localFilePath,
+    thumbnailDataUrl,
+  };
+
+  return {
+    historyItem,
+    copiedToClipboard: true,
+  };
+}
+
+export function recopyHistoryItemToClipboard(
+  item: DropHistoryItem,
+  hashGuard: ClipboardHashGuard,
+): boolean {
+  if (!fs.existsSync(item.localFilePath)) return false;
+  const pngBuffer = fs.readFileSync(item.localFilePath);
+  const img = nativeImage.createFromBuffer(pngBuffer);
+  if (img.isEmpty()) return false;
+
+  const sha256 = sha256Buffer(img.toPNG());
+  hashGuard.remember(sha256);
+  clipboard.writeImage(img);
+  return true;
+}
+
+export interface ProcessLocalSnipResult {
+  dropId: string;
+  uploadPng: Buffer;
+  sha256: string;
+  historyItem: DropHistoryItem;
+}
+
+export function processLocalClipboardSnip(
+  rawImg: NativeImage,
+  config: AppConfig,
+  historyImagesDir: string,
+): ProcessLocalSnipResult {
+  let img = rawImg;
+  const initialSize = img.getSize();
+  if (config.autoResize1080p && initialSize.width > 1080) {
+    img = img.resize({ width: 1080, quality: "better" });
+  }
+
+  const finalSize = img.getSize();
+  const uploadPng = img.toPNG();
+  const sha256 = sha256Buffer(uploadPng);
+  const dropId = crypto.randomUUID();
+  const createdAt = Date.now();
+  const filename = `Snip_${new Date(createdAt).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.png`;
+
+  const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const localFilePath = path.join(historyImagesDir, `${safeId}.png`);
+  fs.writeFileSync(localFilePath, uploadPng);
+
+  let savedPath: string | undefined;
+  if (config.saveToFolder && config.saveFolderPath) {
+    fs.mkdirSync(config.saveFolderPath, { recursive: true });
+    const candidate = ensureUniquePath(path.join(config.saveFolderPath, filename));
+    fs.writeFileSync(candidate, uploadPng);
+    savedPath = candidate;
+  }
+
+  const thumbWidth = Math.min(260, Math.max(1, finalSize.width));
+  const thumbImg = finalSize.width > thumbWidth ? img.resize({ width: thumbWidth }) : img;
+  const thumbnailDataUrl = `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`;
+
+  const historyItem: DropHistoryItem = {
+    id: dropId,
+    filename,
+    mimeType: "image/png",
+    width: finalSize.width,
+    height: finalSize.height,
+    byteLength: uploadPng.byteLength,
+    sha256,
+    fromDeviceName: config.deviceName,
+    source: "desktop",
+    createdAt,
+    savedPath,
+    localFilePath,
+    thumbnailDataUrl,
+  };
+
+  return {
+    dropId,
+    uploadPng,
+    sha256,
+    historyItem,
+  };
+}
+
+function sanitizeFilename(rawName: string | undefined, timestamp: number): string {
+  const stamp = new Date(timestamp || Date.now())
+    .toISOString()
+    .replace(/[:.]/g, "-")
+    .slice(0, 19);
+  if (!rawName) return `ClipDrop_${stamp}`;
+  const withoutExt = rawName.replace(/\.[^.]+$/, "");
+  const cleaned = withoutExt.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
+  return cleaned ? `${cleaned}_${stamp}` : `ClipDrop_${stamp}`;
+}
+
+function ensureUniquePath(filePath: string): string {
+  if (!fs.existsSync(filePath)) return filePath;
+  const ext = path.extname(filePath);
+  const base = filePath.slice(0, -ext.length);
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${base}_${i}${ext}`;
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return `${base}_${Date.now()}${ext}`;
+}

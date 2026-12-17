@@ -1,0 +1,484 @@
+import {
+  BrowserWindow,
+  Menu,
+  Tray,
+  app,
+  clipboard,
+  dialog,
+  ipcMain,
+  powerMonitor,
+  screen,
+} from "electron";
+import crypto from "node:crypto";
+import path from "node:path";
+import { ClipboardWatcher, type CapturedClipboardSnip } from "./clipboard-watcher";
+import {
+  ClipboardHashGuard,
+  processIncomingDrop,
+  processLocalClipboardSnip,
+  recopyHistoryItemToClipboard,
+} from "./image-pipeline";
+import {
+  generatePairingInfo,
+  normalizeRelayUrl,
+  parsePairingInput,
+  type PairingInfo,
+} from "./pairing";
+import type { DeviceInfo, RelayedDropStartMessage } from "./protocol";
+import { RelayClient, type ConnectionState } from "./relay-client";
+import { ClipDropStore, type AppConfig, type DropHistoryItem } from "./store";
+import { createTrayIcon } from "./tray-icon";
+import { ClipDropUpdater, type UpdateState } from "./updater";
+
+const POPOVER_WIDTH = 396;
+const POPOVER_HEIGHT = 590;
+
+interface AppSnapshot {
+  config: AppConfig;
+  connectionState: ConnectionState;
+  connectionError?: string;
+  devices: DeviceInfo[];
+  lastActiveDesktopId: string | null;
+  history: DropHistoryItem[];
+  pairing: PairingInfo;
+  update: UpdateState;
+  appVersion: string;
+}
+
+let tray: Tray | null = null;
+let popoverWindow: BrowserWindow | null = null;
+let store: ClipDropStore;
+let relay: RelayClient;
+let clipboardWatcher: ClipboardWatcher;
+let updater: ClipDropUpdater;
+const hashGuard = new ClipboardHashGuard();
+let isQuitting = false;
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    showPopover();
+  });
+
+  app.whenReady().then(async () => {
+    store = new ClipDropStore();
+    relay = new RelayClient(store.getConfig());
+    clipboardWatcher = new ClipboardWatcher(hashGuard, (snip) => {
+      handleLocalClipboardSnip(snip);
+    });
+    updater = new ClipDropUpdater(() => {
+      void broadcastSnapshot();
+    });
+
+    applyAutoStart(store.getConfig().autoStart);
+    createPopoverWindow();
+    createSystemTray();
+    wireRelayEvents();
+    wirePowerMonitor();
+    registerIpcHandlers();
+
+    relay.start();
+    clipboardWatcher.start();
+    updater.start();
+    updateTrayVisuals();
+  });
+
+  app.on("window-all-closed", () => {
+    // Keep tray app running in the background when popover is hidden/closed
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    updater?.stop();
+    clipboardWatcher?.stop();
+    relay?.stop();
+  });
+}
+
+function createPopoverWindow(): void {
+  popoverWindow = new BrowserWindow({
+    width: POPOVER_WIDTH,
+    height: POPOVER_HEIGHT,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: "#0c1018",
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void popoverWindow.loadURL(devServerUrl);
+  } else {
+    void popoverWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
+  }
+
+  popoverWindow.on("blur", () => {
+    if (popoverWindow && !popoverWindow.webContents.isDevToolsOpened()) {
+      popoverWindow.hide();
+    }
+  });
+
+  popoverWindow.on("close", (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      popoverWindow?.hide();
+    }
+  });
+}
+
+function createSystemTray(): void {
+  tray = new Tray(createTrayIcon("offline"));
+  tray.setToolTip("ClipDrop — Connecting…");
+
+  tray.on("click", () => {
+    togglePopover();
+  });
+
+  tray.on("right-click", () => {
+    tray?.popUpContextMenu(buildTrayMenu());
+  });
+}
+
+function buildTrayMenu(): Menu {
+  const cfg = store.getConfig();
+  return Menu.buildFromTemplate([
+    {
+      label: "Open ClipDrop",
+      click: () => showPopover(),
+    },
+    { type: "separator" },
+    {
+      label: "Pause Sync",
+      type: "checkbox",
+      checked: cfg.paused,
+      click: (item) => {
+        const updated = store.updateConfig({ paused: item.checked });
+        relay.updateConfig(updated);
+        updateTrayVisuals();
+        void broadcastSnapshot();
+      },
+    },
+    {
+      label: "Share PC Snips (Win+Shift+S)",
+      type: "checkbox",
+      checked: cfg.shareSnips,
+      click: (item) => {
+        const updated = store.updateConfig({ shareSnips: item.checked });
+        relay.updateConfig(updated);
+        void broadcastSnapshot();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Reconnect Now",
+      click: () => relay.forceReconnect(store.getConfig()),
+    },
+    {
+      label: "Quit ClipDrop",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function togglePopover(): void {
+  if (!popoverWindow) return;
+  if (popoverWindow.isVisible()) {
+    popoverWindow.hide();
+  } else {
+    showPopover();
+  }
+}
+
+function showPopover(): void {
+  if (!popoverWindow) return;
+  positionPopoverAboveTray();
+  popoverWindow.show();
+  popoverWindow.focus();
+  void broadcastSnapshot();
+}
+
+function positionPopoverAboveTray(): void {
+  if (!popoverWindow) return;
+  const cursorPoint = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursorPoint);
+  const workArea = display.workArea;
+
+  let x = workArea.x + workArea.width - POPOVER_WIDTH - 12;
+  let y = workArea.y + workArea.height - POPOVER_HEIGHT - 12;
+
+  if (tray) {
+    const trayBounds = tray.getBounds();
+    if (trayBounds.width > 0 && trayBounds.height > 0) {
+      x = Math.round(trayBounds.x + trayBounds.width / 2 - POPOVER_WIDTH / 2);
+      y = Math.round(trayBounds.y - POPOVER_HEIGHT - 8);
+    }
+  }
+
+  // Clamp cleanly inside current display work area
+  x = Math.max(workArea.x + 8, Math.min(x, workArea.x + workArea.width - POPOVER_WIDTH - 8));
+  y = Math.max(workArea.y + 8, Math.min(y, workArea.y + workArea.height - POPOVER_HEIGHT - 8));
+
+  popoverWindow.setPosition(x, y, false);
+}
+
+function updateTrayVisuals(): void {
+  if (!tray) return;
+  const cfg = store.getConfig();
+  const { state, devices } = relay.getState();
+
+  if (cfg.paused) {
+    tray.setImage(createTrayIcon("paused"));
+    tray.setToolTip("ClipDrop — Sync Paused");
+  } else if (state === "connected") {
+    tray.setImage(createTrayIcon("online"));
+    tray.setToolTip(`ClipDrop — Connected (${devices.length} device${devices.length === 1 ? "" : "s"})`);
+  } else {
+    tray.setImage(createTrayIcon("offline"));
+    tray.setToolTip(`ClipDrop — ${state === "connecting" ? "Connecting…" : "Offline"}`);
+  }
+}
+
+function wireRelayEvents(): void {
+  relay.on("state", () => {
+    updateTrayVisuals();
+    void broadcastSnapshot();
+  });
+
+  relay.on("presence", () => {
+    updateTrayVisuals();
+    void broadcastSnapshot();
+  });
+
+  relay.on("drop", (meta: RelayedDropStartMessage, bytes: Buffer) => {
+    void handleIncomingDrop(meta, bytes);
+  });
+}
+
+async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer): Promise<void> {
+  const cfg = store.getConfig();
+  if (cfg.paused) {
+    relay.sendAck(meta.dropId, "error", "Receiver is paused");
+    return;
+  }
+
+  try {
+    const result = await processIncomingDrop(
+      bytes,
+      meta,
+      cfg,
+      store.getHistoryImagesDir(),
+      hashGuard,
+    );
+    store.addHistoryItem(result.historyItem);
+    relay.sendAck(meta.dropId, "copied");
+    void broadcastSnapshot();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to process image";
+    relay.sendAck(meta.dropId, "error", message);
+  }
+}
+
+function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
+  const cfg = store.getConfig();
+  try {
+    const processed = processLocalClipboardSnip(snip.image, cfg, store.getHistoryImagesDir());
+    store.addHistoryItem(processed.historyItem);
+
+    if (!cfg.paused && cfg.shareSnips) {
+      relay.sendDrop(processed.uploadPng, {
+        dropId: processed.dropId,
+        mimeType: "image/png",
+        sha256: processed.sha256,
+        filename: processed.historyItem.filename,
+        targetDeviceId: "all",
+        source: "desktop",
+      });
+    }
+
+    void broadcastSnapshot();
+  } catch {
+    // Ignore transient image processing errors
+  }
+}
+
+function wirePowerMonitor(): void {
+  powerMonitor.on("suspend", () => {
+    clipboardWatcher.setSuspended(true);
+    relay.suspend();
+    updateTrayVisuals();
+  });
+
+  powerMonitor.on("resume", () => {
+    clipboardWatcher.setSuspended(false);
+    relay.forceReconnect(store.getConfig());
+  });
+
+  powerMonitor.on("lock-screen", () => {
+    clipboardWatcher.setSuspended(true);
+  });
+
+  powerMonitor.on("unlock-screen", () => {
+    clipboardWatcher.setSuspended(false);
+    if (relay.getState().state !== "connected") {
+      relay.forceReconnect(store.getConfig());
+    }
+  });
+}
+
+function applyAutoStart(enabled: boolean): void {
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      path: process.execPath,
+    });
+  } catch {
+    // Ignore in unpackaged dev environments if OS rejects login item registration
+  }
+}
+
+async function buildSnapshot(): Promise<AppSnapshot> {
+  const config = store.getConfig();
+  const relayState = relay.getState();
+  const pairing = await generatePairingInfo(config);
+  return {
+    config,
+    connectionState: relayState.state,
+    connectionError: relayState.error,
+    devices: relayState.devices,
+    lastActiveDesktopId: relayState.lastActiveDesktopId,
+    history: store.getHistory(),
+    pairing,
+    update: updater ? updater.getState() : { status: "idle" },
+    appVersion: app.getVersion(),
+  };
+}
+
+async function broadcastSnapshot(): Promise<void> {
+  if (!popoverWindow || popoverWindow.isDestroyed()) return;
+  try {
+    const snapshot = await buildSnapshot();
+    popoverWindow.webContents.send("clipdrop:state", snapshot);
+  } catch {
+    // Ignore if renderer not ready yet
+  }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle("clipdrop:get-state", async () => {
+    return buildSnapshot();
+  });
+
+  ipcMain.handle("clipdrop:update-config", async (_event, patch: Partial<AppConfig>) => {
+    const sanitizedPatch: Partial<AppConfig> = { ...patch };
+
+    if (typeof sanitizedPatch.relayUrl === "string") {
+      sanitizedPatch.relayUrl = normalizeRelayUrl(sanitizedPatch.relayUrl);
+    }
+    if (typeof sanitizedPatch.deviceName === "string") {
+      sanitizedPatch.deviceName = sanitizedPatch.deviceName.trim().slice(0, 48) || "Windows PC";
+    }
+
+    const updated = store.updateConfig(sanitizedPatch);
+    if (typeof sanitizedPatch.autoStart === "boolean") {
+      applyAutoStart(updated.autoStart);
+    }
+
+    relay.updateConfig(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:join-room", async (_event, pairingInput: string) => {
+    const bundle = parsePairingInput(pairingInput);
+    const updated = store.updateConfig({
+      relayUrl: bundle.relayUrl,
+      roomId: bundle.roomId,
+      token: bundle.token,
+    });
+    relay.forceReconnect(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:create-new-room", async () => {
+    const updated = store.updateConfig({
+      roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
+      token: crypto.randomBytes(24).toString("base64url"),
+    });
+    relay.forceReconnect(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:recopy-history", async (_event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    if (!item) return { ok: false, error: "Item not found" };
+    const ok = recopyHistoryItemToClipboard(item, hashGuard);
+    return ok ? { ok: true } : { ok: false, error: "Image file missing from local cache" };
+  });
+
+  ipcMain.handle("clipdrop:clear-history", async () => {
+    store.clearHistory();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:pick-save-folder", async () => {
+    const result = await dialog.showOpenDialog({
+      title: "Select ClipDrop Save Folder",
+      defaultPath: store.getConfig().saveFolderPath,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    const updated = store.updateConfig({ saveFolderPath: result.filePaths[0] });
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return { canceled: false, path: updated.saveFolderPath, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:copy-text", async (_event, text: string) => {
+    clipboard.writeText(text);
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:reconnect", async () => {
+    relay.forceReconnect(store.getConfig());
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:install-update", () => {
+    isQuitting = true;
+    updater.installNow();
+  });
+
+  ipcMain.handle("clipdrop:quit", () => {
+    isQuitting = true;
+    app.quit();
+  });
+}

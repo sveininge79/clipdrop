@@ -1,0 +1,190 @@
+import { app } from "electron";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export interface AppConfig {
+  roomId: string;
+  token: string;
+  deviceId: string;
+  deviceName: string;
+  relayUrl: string;
+  paused: boolean;
+  shareSnips: boolean;
+  autoStart: boolean;
+  autoResize1080p: boolean;
+  saveToFolder: boolean;
+  saveFolderPath: string;
+}
+
+export interface DropHistoryItem {
+  id: string;
+  filename: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  byteLength: number;
+  sha256: string;
+  fromDeviceName: string;
+  source: "mobile" | "desktop" | "shortcut";
+  createdAt: number;
+  savedPath?: string;
+  /** Local PNG path inside userData/history for instant one-click re-copy */
+  localFilePath: string;
+  /** Small JPEG/PNG data URL for crisp thumbnail rendering in the tray popover */
+  thumbnailDataUrl: string;
+}
+
+const DEFAULT_RELAY_URL = "http://127.0.0.1:8787";
+const MAX_HISTORY_ITEMS = 40;
+
+export class ClipDropStore {
+  private readonly userDataDir: string;
+  private readonly configPath: string;
+  private readonly historyIndexPath: string;
+  private readonly historyImagesDir: string;
+  private config: AppConfig;
+  private history: DropHistoryItem[];
+
+  constructor() {
+    this.userDataDir = app.getPath("userData");
+    this.configPath = path.join(this.userDataDir, "config.json");
+    this.historyIndexPath = path.join(this.userDataDir, "history.json");
+    this.historyImagesDir = path.join(this.userDataDir, "history-images");
+
+    fs.mkdirSync(this.userDataDir, { recursive: true });
+    fs.mkdirSync(this.historyImagesDir, { recursive: true });
+
+    this.config = this.loadOrCreateConfig();
+    this.history = this.loadHistory();
+  }
+
+  getConfig(): AppConfig {
+    return { ...this.config };
+  }
+
+  updateConfig(patch: Partial<AppConfig>): AppConfig {
+    this.config = {
+      ...this.config,
+      ...patch,
+    };
+    this.saveConfig();
+    return this.getConfig();
+  }
+
+  getHistory(): DropHistoryItem[] {
+    return [...this.history];
+  }
+
+  getHistoryImagesDir(): string {
+    return this.historyImagesDir;
+  }
+
+  addHistoryItem(item: DropHistoryItem): DropHistoryItem[] {
+    // Remove duplicate id if any
+    this.history = [item, ...this.history.filter((h) => h.id !== item.id)];
+
+    // Trim beyond MAX_HISTORY_ITEMS and delete evicted local cache files
+    if (this.history.length > MAX_HISTORY_ITEMS) {
+      const evicted = this.history.slice(MAX_HISTORY_ITEMS);
+      this.history = this.history.slice(0, MAX_HISTORY_ITEMS);
+      for (const old of evicted) {
+        try {
+          if (old.localFilePath && fs.existsSync(old.localFilePath)) {
+            fs.unlinkSync(old.localFilePath);
+          }
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+
+    this.saveHistory();
+    return this.getHistory();
+  }
+
+  clearHistory(): DropHistoryItem[] {
+    for (const item of this.history) {
+      try {
+        if (item.localFilePath && fs.existsSync(item.localFilePath)) {
+          fs.unlinkSync(item.localFilePath);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.history = [];
+    this.saveHistory();
+    return [];
+  }
+
+  findHistoryItem(id: string): DropHistoryItem | undefined {
+    return this.history.find((h) => h.id === id);
+  }
+
+  private loadOrCreateConfig(): AppConfig {
+    const defaultSaveDir = path.join(app.getPath("pictures"), "ClipDrop");
+    const defaults: AppConfig = {
+      roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
+      token: crypto.randomBytes(24).toString("base64url"),
+      deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
+      deviceName: sanitizeHostname(os.hostname()),
+      relayUrl: DEFAULT_RELAY_URL,
+      paused: false,
+      shareSnips: true,
+      autoStart: false,
+      autoResize1080p: true,
+      saveToFolder: false,
+      saveFolderPath: defaultSaveDir,
+    };
+
+    if (!fs.existsSync(this.configPath)) {
+      this.writeJsonAtomic(this.configPath, defaults);
+      return defaults;
+    }
+
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, "utf8")) as Partial<AppConfig>;
+      const merged: AppConfig = {
+        ...defaults,
+        ...raw,
+      };
+      this.writeJsonAtomic(this.configPath, merged);
+      return merged;
+    } catch {
+      this.writeJsonAtomic(this.configPath, defaults);
+      return defaults;
+    }
+  }
+
+  private saveConfig(): void {
+    this.writeJsonAtomic(this.configPath, this.config);
+  }
+
+  private loadHistory(): DropHistoryItem[] {
+    if (!fs.existsSync(this.historyIndexPath)) return [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.historyIndexPath, "utf8")) as DropHistoryItem[];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item) => item && typeof item.id === "string" && fs.existsSync(item.localFilePath));
+    } catch {
+      return [];
+    }
+  }
+
+  private saveHistory(): void {
+    this.writeJsonAtomic(this.historyIndexPath, this.history);
+  }
+
+  private writeJsonAtomic(filePath: string, data: unknown): void {
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+    fs.renameSync(tmpPath, filePath);
+  }
+}
+
+function sanitizeHostname(hostname: string): string {
+  const cleaned = hostname.replace(/\.local$/i, "").trim();
+  return (cleaned || "Windows PC").slice(0, 48);
+}

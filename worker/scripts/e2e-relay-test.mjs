@@ -1,0 +1,351 @@
+/**
+ * End-to-end verification script for ClipDrop Phase 1 Relay (`worker/`).
+ *
+ * Uses Node.js built-in WebSocket + fetch (zero external dependencies).
+ * Usage:
+ *   1. In one terminal: `cd worker && npm run dev`
+ *   2. In another:      `cd worker && npm run test:e2e`
+ *   (Optional: set RELAY_URL=http://127.0.0.1:8787)
+ */
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+
+const RELAY_URL = (process.env.RELAY_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
+const WS_URL = RELAY_URL.replace(/^http/, "ws");
+const MAX_CHUNK_BYTES = 512 * 1024;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function encodeChunkFrame(dropId, chunkIndex, totalChunks, payload) {
+  const idBytes = textEncoder.encode(dropId);
+  const headerLen = 5 + idBytes.byteLength + 4;
+  const frame = new Uint8Array(headerLen + payload.byteLength);
+  const view = new DataView(frame.buffer);
+  frame[0] = 0x43; // 'C'
+  frame[1] = 0x44; // 'D'
+  frame[2] = 1;
+  frame[3] = 1;
+  frame[4] = idBytes.byteLength;
+  frame.set(idBytes, 5);
+  const metaOffset = 5 + idBytes.byteLength;
+  view.setUint16(metaOffset, chunkIndex, false);
+  view.setUint16(metaOffset + 2, totalChunks, false);
+  frame.set(payload, headerLen);
+  return frame;
+}
+
+function decodeChunkFrame(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  assert.equal(bytes[0], 0x43);
+  assert.equal(bytes[1], 0x44);
+  const idLen = bytes[4];
+  const dropId = textDecoder.decode(bytes.subarray(5, 5 + idLen));
+  const view = new DataView(arrayBuffer);
+  const metaOffset = 5 + idLen;
+  const chunkIndex = view.getUint16(metaOffset, false);
+  const totalChunks = view.getUint16(metaOffset + 2, false);
+  const payload = bytes.subarray(5 + idLen + 4);
+  return { dropId, chunkIndex, totalChunks, payload };
+}
+
+function connectWs(roomId) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${WS_URL}/ws?room=${encodeURIComponent(roomId)}`);
+    ws.binaryType = "arraybuffer";
+    const queue = [];
+    const waiters = [];
+
+    ws.addEventListener("message", (event) => {
+      const item =
+        typeof event.data === "string"
+          ? { kind: "text", data: event.data }
+          : { kind: "binary", data: event.data };
+      if (waiters.length > 0) {
+        const next = waiters.shift();
+        next(item);
+      } else {
+        queue.push(item);
+      }
+    });
+
+    const nextMessage = (timeoutMs = 5000) =>
+      new Promise((res, rej) => {
+        if (queue.length > 0) {
+          res(queue.shift());
+          return;
+        }
+        const timer = setTimeout(() => {
+          const idx = waiters.indexOf(handler);
+          if (idx >= 0) waiters.splice(idx, 1);
+          rej(new Error(`Timed out waiting for WS message after ${timeoutMs}ms`));
+        }, timeoutMs);
+        const handler = (item) => {
+          clearTimeout(timer);
+          res(item);
+        };
+        waiters.push(handler);
+      });
+
+    const nextJsonMatching = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const msg = await nextMessage(Math.max(100, deadline - Date.now()));
+        if (msg.kind !== "text" || msg.data === "pong") continue;
+        const parsed = JSON.parse(msg.data);
+        if (predicate(parsed)) return parsed;
+      }
+      throw new Error("Timed out waiting for matching JSON message");
+    };
+
+    const receiveDrop = async (timeoutMs = 5000) => {
+      const start = await nextJsonMatching((m) => m.type === "drop:start", timeoutMs);
+      const chunks = new Array(start.totalChunks);
+      let gotEnd = false;
+      while (!gotEnd) {
+        const msg = await nextMessage(timeoutMs);
+        if (msg.kind === "binary") {
+          const frame = decodeChunkFrame(msg.data);
+          assert.equal(frame.dropId, start.dropId);
+          chunks[frame.chunkIndex] = new Uint8Array(frame.payload);
+        } else if (msg.data !== "pong") {
+          const parsed = JSON.parse(msg.data);
+          if (parsed.type === "drop:end" && parsed.dropId === start.dropId) {
+            gotEnd = true;
+          }
+        }
+      }
+      const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      return { meta: start, bytes: combined };
+    };
+
+    ws.addEventListener("open", () =>
+      resolve({ ws, nextMessage, nextJsonMatching, receiveDrop }),
+    );
+    ws.addEventListener("error", (err) => reject(err));
+  });
+}
+
+async function run() {
+  const roomId = `test_${crypto.randomBytes(8).toString("hex")}`;
+  const token = crypto.randomBytes(24).toString("hex");
+
+  console.log(`Testing ClipDrop Relay at ${RELAY_URL} (room=${roomId})`);
+
+  // 1. Health & Mobile PWA endpoints
+  const healthRes = await fetch(`${RELAY_URL}/health`);
+  assert.equal(healthRes.status, 200);
+  const health = await healthRes.json();
+  assert.equal(health.ok, true);
+
+  const pwaRes = await fetch(`${RELAY_URL}/`);
+  assert.equal(pwaRes.status, 200);
+  const pwaHtml = await pwaRes.text();
+  assert.ok(pwaHtml.includes("copyPairingHeaderBtn"), "PWA HTML should include Home Screen pairing handoff button");
+  assert.ok(pwaHtml.includes("copyScAuth"), "PWA HTML should include iOS Shortcut copy buttons");
+
+  const manifestRes = await fetch(`${RELAY_URL}/manifest.webmanifest`);
+  assert.equal(manifestRes.status, 200);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.short_name, "ClipDrop");
+
+  const iconRes = await fetch(`${RELAY_URL}/icon.svg`);
+  assert.equal(iconRes.status, 200);
+  console.log("  [1/8] GET /health + Mobile PWA (/, /manifest.webmanifest, /icon.svg) OK");
+
+  // 2. Desktop connects + initializes room auth + verifies Hibernation auto-ping/pong
+  const desktop = await connectWs(roomId);
+  desktop.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token,
+      deviceId: "pc-main-1",
+      deviceName: "Workstation-11",
+      role: "desktop",
+    }),
+  );
+  const authOk = await desktop.nextJsonMatching((m) => m.type === "auth:ok");
+  assert.equal(authOk.deviceId, "pc-main-1");
+
+  desktop.ws.send("ping");
+  let pongReceived = false;
+  for (let i = 0; i < 5; i++) {
+    const m = await desktop.nextMessage();
+    if (m.kind === "text" && m.data === "pong") {
+      pongReceived = true;
+      break;
+    }
+  }
+  assert.equal(pongReceived, true, "Expected Hibernation auto-response pong");
+  console.log("  [2/8] Desktop auth + auto ping/pong OK");
+
+  // 3. Invalid token rejected
+  const intruder = await connectWs(roomId);
+  intruder.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token: "wrong-token-0123456789abcdef",
+      deviceId: "bad-actor",
+      deviceName: "Intruder",
+      role: "mobile",
+    }),
+  );
+  const authErr = await intruder.nextJsonMatching((m) => m.type === "auth:error");
+  assert.equal(authErr.code, "UNAUTHORIZED");
+  console.log("  [3/8] Unauthorized token rejected OK");
+
+  // 4. Mobile connects and sees Desktop presence
+  const mobile = await connectWs(roomId);
+  mobile.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token,
+      deviceId: "iphone-16",
+      deviceName: "iPhone",
+      role: "mobile",
+    }),
+  );
+  const mobileAuth = await mobile.nextJsonMatching((m) => m.type === "auth:ok");
+  assert.ok(mobileAuth.devices.some((d) => d.deviceId === "pc-main-1"));
+  console.log("  [4/8] Mobile auth + presence OK");
+
+  // 5. Large 1.2 MiB multi-chunk Mobile -> Desktop drop + ACK
+  const largePayload = crypto.randomBytes(1_200_000);
+  const dropId = crypto.randomUUID();
+  const totalChunks = Math.ceil(largePayload.byteLength / MAX_CHUNK_BYTES);
+
+  const desktopDropPromise = desktop.receiveDrop();
+  mobile.ws.send(
+    JSON.stringify({
+      type: "drop:start",
+      dropId,
+      mimeType: "image/png",
+      byteLength: largePayload.byteLength,
+      totalChunks,
+      targetDeviceId: "pc-main-1",
+      source: "mobile",
+      filename: "camera-roll.png",
+    }),
+  );
+  for (let i = 0; i < totalChunks; i++) {
+    const chunk = largePayload.subarray(
+      i * MAX_CHUNK_BYTES,
+      Math.min((i + 1) * MAX_CHUNK_BYTES, largePayload.byteLength),
+    );
+    mobile.ws.send(encodeChunkFrame(dropId, i, totalChunks, chunk));
+  }
+  mobile.ws.send(JSON.stringify({ type: "drop:end", dropId }));
+
+  const received = await desktopDropPromise;
+  assert.equal(received.bytes.byteLength, largePayload.byteLength);
+  assert.equal(Buffer.compare(Buffer.from(received.bytes), largePayload), 0);
+
+  desktop.ws.send(JSON.stringify({ type: "drop:ack", dropId, status: "copied" }));
+  const status = await mobile.nextJsonMatching(
+    (m) => m.type === "drop:status" && m.dropId === dropId && m.status === "delivered",
+  );
+  assert.equal(status.deliveredTo[0].deviceId, "pc-main-1");
+  console.log("  [5/8] 1.2 MiB chunked Mobile -> Desktop relay + ACK OK");
+
+  // 6. iOS Shortcut POST /api/drop -> Desktop ACK -> 200 OK
+  const shortcutPayload = crypto.randomBytes(32_000);
+  const shortcutDropPromise = desktop.receiveDrop();
+  const httpDropPromise = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "Content-Type": "image/heic",
+      "X-Filename": "IMG_0001.HEIC",
+    },
+    body: shortcutPayload,
+  });
+
+  const shortcutReceived = await shortcutDropPromise;
+  assert.equal(Buffer.compare(Buffer.from(shortcutReceived.bytes), shortcutPayload), 0);
+  desktop.ws.send(
+    JSON.stringify({
+      type: "drop:ack",
+      dropId: shortcutReceived.meta.dropId,
+      status: "copied",
+    }),
+  );
+
+  const httpRes = await httpDropPromise;
+  assert.equal(httpRes.status, 200);
+  const httpBody = await httpRes.json();
+  assert.equal(httpBody.status, "delivered");
+  console.log("  [6/8] iOS Shortcut POST /api/drop -> ACK -> 200 OK");
+
+  // 7. 60s Offline Buffer: Desktop disconnects -> POST queues -> Desktop reconnects -> Flushed!
+  desktop.ws.close(1000, "Simulating Windows sleep");
+  await new Promise((r) => setTimeout(r, 150));
+
+  const queuedPayload = crypto.randomBytes(16_000);
+  const queuedRes = await fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "Content-Type": "image/png",
+    },
+    body: queuedPayload,
+  });
+  assert.equal(queuedRes.status, 202);
+  const queuedBody = await queuedRes.json();
+  assert.equal(queuedBody.status, "queued");
+
+  const desktopWoke = await connectWs(roomId);
+  const flushedPromise = desktopWoke.receiveDrop();
+  desktopWoke.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token,
+      deviceId: "pc-main-1",
+      deviceName: "Workstation-11",
+      role: "desktop",
+    }),
+  );
+  const flushed = await flushedPromise;
+  assert.equal(Buffer.compare(Buffer.from(flushed.bytes), queuedPayload), 0);
+  console.log("  [7/8] 60s offline buffer + wake reconnect flush OK");
+
+  // 8. Two-Way Sync: Desktop Win+Shift+S snip -> Mobile PWA live feed
+  const snipPayload = crypto.randomBytes(24_000);
+  const snipDropId = crypto.randomUUID();
+  const mobileSnipPromise = mobile.receiveDrop();
+  desktopWoke.ws.send(
+    JSON.stringify({
+      type: "drop:start",
+      dropId: snipDropId,
+      mimeType: "image/png",
+      byteLength: snipPayload.byteLength,
+      totalChunks: 1,
+      source: "desktop",
+      filename: "snip.png",
+    }),
+  );
+  desktopWoke.ws.send(encodeChunkFrame(snipDropId, 0, 1, snipPayload));
+  desktopWoke.ws.send(JSON.stringify({ type: "drop:end", dropId: snipDropId }));
+
+  const mobileSnip = await mobileSnipPromise;
+  assert.equal(Buffer.compare(Buffer.from(mobileSnip.bytes), snipPayload), 0);
+  assert.equal(mobileSnip.meta.source, "desktop");
+  console.log("  [8/8] Two-way sync (Desktop snip -> Mobile PWA feed) OK");
+
+  desktopWoke.ws.close();
+  mobile.ws.close();
+  console.log("\nAll Phase 1 relay checks passed!");
+}
+
+run().catch((err) => {
+  console.error("E2E test failed:", err);
+  process.exit(1);
+});

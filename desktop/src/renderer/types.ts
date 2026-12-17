@@ -1,0 +1,87 @@
+export type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
+
+export interface AppConfig {
+  roomId: string;
+  token: string;
+  deviceId: string;
+  deviceName: string;
+  relayUrl: string;
+  paused: boolean;
+  shareSnips: boolean;
+  autoStart: boolean;
+  autoResize1080p: boolean;
+  saveToFolder: boolean;
+  saveFolderPath: string;
+}
+
+export interface DeviceInfo {
+  deviceId: string;
+  deviceName: string;
+  role: "desktop" | "mobile";
+  paused: boolean;
+  shareSnips: boolean;
+  connectedAt: number;
+  lastSeenAt: number;
+}
+
+export interface DropHistoryItem {
+  id: string;
+  filename: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  byteLength: number;
+  sha256: string;
+  fromDeviceName: string;
+  source: "mobile" | "desktop" | "shortcut";
+  createdAt: number;
+  savedPath?: string;
+  localFilePath: string;
+  thumbnailDataUrl: string;
+}
+
+export interface PairingInfo {
+  pwaUrl: string;
+  pairingCode: string;
+  qrDataUrl: string;
+  shortcutEndpoint: string;
+}
+
+export interface UpdateState {
+  status: "idle" | "checking" | "available" | "downloaded" | "error";
+  version?: string;
+  message?: string;
+}
+
+export interface AppSnapshot {
+  config: AppConfig;
+  connectionState: ConnectionState;
+  connectionError?: string;
+  devices: DeviceInfo[];
+  lastActiveDesktopId: string | null;
+  history: DropHistoryItem[];
+  pairing: PairingInfo;
+  update: UpdateState;
+  appVersion: string;
+}
+
+export interface ClipDropApi {
+  getState: () => Promise<AppSnapshot>;
+  updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
+  joinRoom: (pairingInput: string) => Promise<AppSnapshot>;
+  createNewRoom: () => Promise<AppSnapshot>;
+  recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
+  clearHistory: () => Promise<AppSnapshot>;
+  pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
+  copyText: (text: string) => Promise<{ ok: boolean }>;
+  reconnect: () => Promise<{ ok: boolean }>;
+  installUpdate: () => Promise<void>;
+  quit: () => Promise<void>;
+  onStateChange: (listener: (snapshot: AppSnapshot) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    clipdrop: ClipDropApi;
+  }
+}
