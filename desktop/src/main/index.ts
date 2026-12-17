@@ -23,6 +23,7 @@ import {
   processLocalClipboardSnip,
   recopyHistoryItemToClipboard,
 } from "./image-pipeline";
+import { LocalLanServer } from "./local-server";
 import {
   generatePairingInfo,
   normalizeRelayUrl,
@@ -42,6 +43,7 @@ interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
   connectionError?: string;
+  localUrl: string;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -51,14 +53,33 @@ interface AppSnapshot {
   appVersion: string;
 }
 
+/** Deduplicates incoming drops by dropId across Local Wi-Fi + Cloudflare Relay (2-min TTL). */
+class DropIdDeduplicator {
+  private readonly seen = new Map<string, number>();
+  private readonly ttlMs = 120_000;
+
+  checkAndMark(dropId: string): boolean {
+    const now = Date.now();
+    for (const [id, exp] of this.seen) {
+      if (exp <= now) this.seen.delete(id);
+    }
+    if (this.seen.has(dropId)) return true;
+    this.seen.set(dropId, now + this.ttlMs);
+    return false;
+  }
+}
+
 let tray: Tray | null = null;
 let popoverWindow: BrowserWindow | null = null;
 let store: ClipDropStore;
 let relay: RelayClient;
+let localServer: LocalLanServer;
 let clipboardWatcher: ClipboardWatcher;
 let updater: ClipDropUpdater;
 const hashGuard = new ClipboardHashGuard();
+const dropDeduper = new DropIdDeduplicator();
 let lastTransferError: string | undefined;
+let lastProbedClipboardUrl = "";
 let isQuitting = false;
 
 const gotLock = app.requestSingleInstanceLock();
@@ -72,6 +93,15 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     store = new ClipDropStore();
     relay = new RelayClient(store.getConfig());
+    localServer = new LocalLanServer(store.getConfig(), async (meta, bytes) => {
+      return processIncomingDropUnified(meta, bytes, false);
+    });
+    localServer.on("presence", () => {
+      updateTrayVisuals();
+      void broadcastSnapshot();
+    });
+    await localServer.start();
+
     clipboardWatcher = new ClipboardWatcher(hashGuard, (snip) => {
       handleLocalClipboardSnip(snip);
     });
@@ -86,10 +116,17 @@ if (!gotLock) {
     wirePowerMonitor();
     registerIpcHandlers();
 
-    relay.start();
+    if (store.getConfig().relayUrl) {
+      relay.start();
+    }
     clipboardWatcher.start();
     updater.start();
     updateTrayVisuals();
+
+    // Open First-Run Setup Wizard automatically on brand-new installs
+    if (!store.getConfig().setupCompleted) {
+      setTimeout(() => showPopover(), 400);
+    }
 
     // Global shortcut to toggle ClipDrop Recent History popover from anywhere on Windows
     try {
@@ -113,6 +150,7 @@ if (!gotLock) {
     isQuitting = true;
     updater?.stop();
     clipboardWatcher?.stop();
+    localServer?.stop();
     relay?.stop();
   });
 }
@@ -261,18 +299,46 @@ function positionPopoverAboveTray(): void {
 function updateTrayVisuals(): void {
   if (!tray) return;
   const cfg = store.getConfig();
-  const { state, devices } = relay.getState();
+  const { state } = relay.getState();
+  const mergedDevices = getMergedDevices();
 
   if (cfg.paused) {
     tray.setImage(createTrayIcon("paused"));
     tray.setToolTip("ClipDrop — Sync Paused");
-  } else if (state === "connected") {
+  } else if (cfg.relayUrl && state === "connected") {
     tray.setImage(createTrayIcon("online"));
-    tray.setToolTip(`ClipDrop — Connected (${devices.length} device${devices.length === 1 ? "" : "s"})`);
+    tray.setToolTip(`ClipDrop — Hybrid Online (${mergedDevices.length} device${mergedDevices.length === 1 ? "" : "s"})`);
+  } else if (!cfg.relayUrl && localServer?.getLocalUrl()) {
+    tray.setImage(createTrayIcon("online"));
+    tray.setToolTip(`ClipDrop — Local Wi-Fi Ready (${mergedDevices.length} device${mergedDevices.length === 1 ? "" : "s"})`);
   } else {
     tray.setImage(createTrayIcon("offline"));
-    tray.setToolTip(`ClipDrop — ${state === "connecting" ? "Connecting…" : "Offline"}`);
+    tray.setToolTip(`ClipDrop — ${state === "connecting" ? "Connecting…" : "Local Wi-Fi Ready"}`);
   }
+}
+
+function getMergedDevices(): DeviceInfo[] {
+  const cfg = store.getConfig();
+  const byId = new Map<string, DeviceInfo>();
+  // Always include this PC
+  byId.set(cfg.deviceId, {
+    deviceId: cfg.deviceId,
+    deviceName: cfg.deviceName,
+    role: "desktop",
+    paused: cfg.paused,
+    shareSnips: cfg.shareSnips,
+    connectedAt: Date.now(),
+    lastSeenAt: Date.now(),
+  });
+  for (const d of relay.getState().devices) {
+    byId.set(d.deviceId, d);
+  }
+  for (const d of localServer?.getConnectedDevices() ?? []) {
+    if (!byId.has(d.deviceId)) {
+      byId.set(d.deviceId, d);
+    }
+  }
+  return Array.from(byId.values());
 }
 
 function wireRelayEvents(): void {
@@ -287,15 +353,25 @@ function wireRelayEvents(): void {
   });
 
   relay.on("drop", (meta: RelayedDropStartMessage, bytes: Buffer) => {
-    void handleIncomingDrop(meta, bytes);
+    void processIncomingDropUnified(meta, bytes, true);
   });
 }
 
-async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer): Promise<void> {
+async function processIncomingDropUnified(
+  meta: RelayedDropStartMessage,
+  bytes: Buffer,
+  fromCloudRelay: boolean,
+): Promise<{ ok: boolean; error?: string }> {
   const cfg = store.getConfig();
   if (cfg.paused) {
-    relay.sendAck(meta.dropId, "error", "Receiver is paused");
-    return;
+    if (fromCloudRelay) relay.sendAck(meta.dropId, "error", "Receiver is paused");
+    return { ok: false, error: "Receiver is paused" };
+  }
+
+  // Hybrid deduplication: never paste or notify twice if delivered over both Local Wi-Fi & Cloud Relay
+  if (dropDeduper.checkAndMark(meta.dropId)) {
+    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
+    return { ok: true };
   }
 
   try {
@@ -304,10 +380,10 @@ async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer):
       const historyItem = processIncomingTextDrop(bytes, meta, hashGuard);
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
-      relay.sendAck(meta.dropId, "copied");
+      if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
       showDropNotification(cfg, historyItem.fromDeviceName, true);
       void broadcastSnapshot();
-      return;
+      return { ok: true };
     }
 
     const result = await processIncomingDrop(
@@ -319,14 +395,16 @@ async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer):
     );
     lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
-    relay.sendAck(meta.dropId, "copied");
+    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
     showDropNotification(cfg, result.historyItem.fromDeviceName, false);
     void broadcastSnapshot();
+    return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to process drop";
     lastTransferError = `Incoming drop failed: ${message}`;
-    relay.sendAck(meta.dropId, "error", message);
+    if (fromCloudRelay) relay.sendAck(meta.dropId, "error", message);
     void broadcastSnapshot();
+    return { ok: false, error: message };
   }
 }
 
@@ -354,16 +432,18 @@ function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
     store.addHistoryItem(processed.historyItem);
 
     if (!cfg.paused && cfg.shareSnips) {
-      const sent = relay.sendDrop(processed.uploadPng, {
+      const dropMeta = {
         dropId: processed.dropId,
         mimeType: "image/png",
         sha256: processed.sha256,
         filename: processed.historyItem.filename,
         targetDeviceId: "all",
-        source: "desktop",
-      });
-      if (!sent) {
-        lastTransferError = "Captured snip locally, but relay is disconnected";
+        source: "desktop" as const,
+      };
+      const localCount = localServer.broadcastDropToLocalPhones(processed.uploadPng, dropMeta);
+      const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.uploadPng, dropMeta) : false;
+      if (cfg.relayUrl && !cloudSent && localCount === 0) {
+        lastTransferError = "Captured snip locally, but cloud relay is disconnected";
       }
     }
 
@@ -413,13 +493,15 @@ function applyAutoStart(enabled: boolean): void {
 async function buildSnapshot(): Promise<AppSnapshot> {
   const config = store.getConfig();
   const relayState = relay.getState();
-  const pairing = await generatePairingInfo(config);
+  const localUrl = localServer?.getLocalUrl() || "http://127.0.0.1:47821";
+  const pairing = await generatePairingInfo(config, localUrl);
   return {
     config,
     connectionState: relayState.state,
     connectionError: relayState.error,
+    localUrl,
     lastTransferError,
-    devices: relayState.devices,
+    devices: getMergedDevices(),
     lastActiveDesktopId: relayState.lastActiveDesktopId,
     history: store.getHistory(),
     pairing,
@@ -447,7 +529,8 @@ function registerIpcHandlers(): void {
     const sanitizedPatch: Partial<AppConfig> = { ...patch };
 
     if (typeof sanitizedPatch.relayUrl === "string") {
-      sanitizedPatch.relayUrl = normalizeRelayUrl(sanitizedPatch.relayUrl);
+      sanitizedPatch.relayUrl =
+        sanitizedPatch.relayUrl.trim() === "" ? "" : normalizeRelayUrl(sanitizedPatch.relayUrl);
     }
     if (typeof sanitizedPatch.deviceName === "string") {
       sanitizedPatch.deviceName = sanitizedPatch.deviceName.trim().slice(0, 48) || "Windows PC";
@@ -458,7 +541,12 @@ function registerIpcHandlers(): void {
       applyAutoStart(updated.autoStart);
     }
 
-    relay.updateConfig(updated);
+    localServer.updateConfig(updated);
+    if (updated.relayUrl) {
+      relay.updateConfig(updated);
+    } else {
+      relay.stop();
+    }
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
@@ -495,8 +583,10 @@ function registerIpcHandlers(): void {
       relayUrl: bundle.relayUrl,
       roomId: bundle.roomId,
       token: bundle.token,
+      setupCompleted: true,
     });
     lastTransferError = undefined;
+    localServer.updateConfig(updated);
     relay.forceReconnect(updated);
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
@@ -504,8 +594,12 @@ function registerIpcHandlers(): void {
     return snapshot;
   });
 
-  ipcMain.handle("clipdrop:generate-pin", async () => {
+  ipcMain.handle("clipdrop:generate-pin", async (_event, preferLocal?: boolean) => {
     const cfg = store.getConfig();
+    if (preferLocal || !cfg.relayUrl) {
+      const localPin = localServer.generateLocalPin();
+      return { ok: true, pin: localPin.pin, expiresAt: localPin.expiresAt, mode: "local" as const };
+    }
     const base = normalizeRelayUrl(cfg.relayUrl);
     const res = await fetch(`${base}/api/pin`, {
       method: "POST",
@@ -523,7 +617,58 @@ function registerIpcHandlers(): void {
     if (!res.ok || !data.ok || !data.pin || !data.expiresAt) {
       throw new Error(data.error || `Failed to generate PIN (HTTP ${res.status})`);
     }
-    return { ok: true, pin: data.pin, expiresAt: data.expiresAt };
+    return { ok: true, pin: data.pin, expiresAt: data.expiresAt, mode: "cloud" as const };
+  });
+
+  ipcMain.handle("clipdrop:verify-relay-url", async (_event, rawUrl: string) => {
+    const normalized = normalizeRelayUrl(rawUrl);
+    const ok = await verifyCloudflareRelayHealth(normalized);
+    if (!ok) {
+      return {
+        ok: false,
+        error: "Could not verify ClipDrop relay at that URL (expected /health -> clipdrop-relay)",
+      };
+    }
+    const updated = store.updateConfig({ relayUrl: normalized });
+    localServer.updateConfig(updated);
+    relay.forceReconnect(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return { ok: true, relayUrl: normalized, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:probe-clipboard-relay-url", async () => {
+    const text = clipboard.readText().trim();
+    if (!text || text === lastProbedClipboardUrl) {
+      return { found: false };
+    }
+    // Extract first https:// URL (e.g. https://clipdrop-relay.name.workers.dev)
+    const match = /https:\/\/[a-zA-Z0-9._-]+(?::\d+)?(?:\/[^\s]*)?/i.exec(text);
+    if (!match) return { found: false };
+    let candidate: string;
+    try {
+      const parsed = new URL(match[0]);
+      candidate = parsed.origin;
+    } catch {
+      return { found: false };
+    }
+    lastProbedClipboardUrl = text;
+    const ok = await verifyCloudflareRelayHealth(candidate);
+    if (!ok) return { found: false };
+
+    const updated = store.updateConfig({ relayUrl: candidate });
+    localServer.updateConfig(updated);
+    relay.forceReconnect(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return { found: true, relayUrl: candidate, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:reset-clipboard-probe", () => {
+    lastProbedClipboardUrl = clipboard.readText().trim();
+    return { ok: true };
   });
 
   ipcMain.handle("clipdrop:send-clipboard", async () => {
@@ -534,19 +679,26 @@ function registerIpcHandlers(): void {
         const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
         clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
         store.addHistoryItem(processed.historyItem);
-        const sent = relay.sendDrop(processed.uploadPng, {
+        const dropMeta = {
           dropId: processed.dropId,
           mimeType: "image/png",
           sha256: processed.sha256,
           filename: processed.historyItem.filename,
           targetDeviceId: "all",
-          source: "desktop",
-        });
-        lastTransferError = sent ? undefined : "Saved to History, but relay is offline";
+          source: "desktop" as const,
+        };
+        const localCount = localServer.broadcastDropToLocalPhones(processed.uploadPng, dropMeta);
+        const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.uploadPng, dropMeta) : false;
+        const sent = cloudSent || localCount > 0;
+        lastTransferError = sent
+          ? undefined
+          : cfg.relayUrl
+            ? "Saved to History, but cloud relay is offline"
+            : undefined;
         void broadcastSnapshot();
         return sent
           ? { ok: true, kind: "image" }
-          : { ok: false, error: "Saved to History, but relay is not connected" };
+          : { ok: true, kind: "image", note: "Saved to History (no phones connected yet)" };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to send clipboard image";
         lastTransferError = msg;
@@ -559,19 +711,24 @@ function registerIpcHandlers(): void {
     if (text.length > 0) {
       const processed = createLocalTextDrop(text, cfg);
       store.addHistoryItem(processed.historyItem);
-      const sent = relay.sendDrop(processed.utf8Buffer, {
+      const dropMeta = {
         dropId: processed.dropId,
         mimeType: "text/plain; charset=utf-8",
         sha256: processed.sha256,
         filename: "clip.txt",
         targetDeviceId: "all",
-        source: "desktop",
-      });
-      lastTransferError = sent ? undefined : "Saved to History, but relay is offline";
+        source: "desktop" as const,
+      };
+      const localCount = localServer.broadcastDropToLocalPhones(processed.utf8Buffer, dropMeta);
+      const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.utf8Buffer, dropMeta) : false;
+      const sent = cloudSent || localCount > 0;
+      lastTransferError = sent
+        ? undefined
+        : cfg.relayUrl
+          ? "Saved to History, but cloud relay is offline"
+          : undefined;
       void broadcastSnapshot();
-      return sent
-        ? { ok: true, kind: "text" }
-        : { ok: false, error: "Saved to History, but relay is not connected" };
+      return { ok: true, kind: "text" };
     }
 
     return { ok: false, error: "Clipboard has no image or text" };
@@ -656,4 +813,22 @@ function registerIpcHandlers(): void {
     isQuitting = true;
     app.quit();
   });
+}
+
+async function verifyCloudflareRelayHealth(baseUrl: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { ok?: boolean; service?: string };
+    return data.ok === true && data.service === "clipdrop-relay";
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -6,6 +6,7 @@ export interface AppConfig {
   deviceId: string;
   deviceName: string;
   relayUrl: string;
+  setupCompleted: boolean;
   paused: boolean;
   shareSnips: boolean;
   autoStart: boolean;
@@ -44,9 +45,14 @@ export interface DropHistoryItem {
 }
 
 export interface PairingInfo {
+  mode: "hybrid" | "local";
+  activeBaseUrl: string;
+  localBaseUrl: string;
   pwaUrl: string;
+  localPwaUrl: string;
   pairingCode: string;
   qrDataUrl: string;
+  localQrDataUrl: string;
   shortcutEndpoint: string;
 }
 
@@ -60,6 +66,7 @@ export interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
   connectionError?: string;
+  localUrl: string;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -73,7 +80,10 @@ export interface ClipDropApi {
   getState: () => Promise<AppSnapshot>;
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
   joinRoom: (pairingInput: string) => Promise<AppSnapshot>;
-  generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
+  generatePin: (preferLocal?: boolean) => Promise<{ ok: boolean; pin: string; expiresAt: number; mode?: "local" | "cloud" }>;
+  verifyRelayUrl: (rawUrl: string) => Promise<{ ok: boolean; relayUrl?: string; error?: string; snapshot?: AppSnapshot }>;
+  probeClipboardRelayUrl: () => Promise<{ found: boolean; relayUrl?: string; snapshot?: AppSnapshot }>;
+  resetClipboardProbe: () => Promise<{ ok: boolean }>;
   sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;

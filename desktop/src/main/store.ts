@@ -9,7 +9,10 @@ export interface AppConfig {
   token: string;
   deviceId: string;
   deviceName: string;
+  /** Optional Cloudflare Worker URL (empty string = Local Wi-Fi Only mode) */
   relayUrl: string;
+  /** False on brand-new installs to show the First-Run Setup Wizard */
+  setupCompleted: boolean;
   paused: boolean;
   shareSnips: boolean;
   autoStart: boolean;
@@ -39,7 +42,7 @@ export interface DropHistoryItem {
   thumbnailDataUrl: string;
 }
 
-const DEFAULT_RELAY_URL = "http://127.0.0.1:8787";
+const DEFAULT_RELAY_URL = "";
 const MAX_HISTORY_ITEMS = 40;
 
 export class ClipDropStore {
@@ -134,6 +137,7 @@ export class ClipDropStore {
       deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
       deviceName: sanitizeHostname(os.hostname()),
       relayUrl: DEFAULT_RELAY_URL,
+      setupCompleted: false,
       paused: false,
       shareSnips: true,
       autoStart: false,
@@ -150,9 +154,18 @@ export class ClipDropStore {
 
     try {
       const raw = JSON.parse(fs.readFileSync(this.configPath, "utf8")) as Partial<AppConfig>;
+      // Preserve existing installs: if a Cloudflare relay URL was already saved, skip the First-Run Wizard
+      const hasExistingRelay =
+        typeof raw.relayUrl === "string" &&
+        raw.relayUrl.trim().length > 0 &&
+        raw.relayUrl.trim() !== "http://127.0.0.1:8787";
       const merged: AppConfig = {
         ...defaults,
         ...raw,
+        relayUrl:
+          raw.relayUrl === "http://127.0.0.1:8787" ? "" : (raw.relayUrl ?? defaults.relayUrl),
+        setupCompleted:
+          typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : hasExistingRelay,
       };
       this.writeJsonAtomic(this.configPath, merged);
       return merged;

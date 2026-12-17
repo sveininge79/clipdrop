@@ -171,9 +171,17 @@ export class RelayClient extends EventEmitter {
     this.clearTimers();
     this.inFlight.clear();
 
+    const rawRelay = (this.config.relayUrl || "").trim();
+    if (!rawRelay) {
+      this.devices = [];
+      this.lastActiveDesktopId = null;
+      this.setState("disconnected");
+      return;
+    }
+
     let wsUrl: string;
     try {
-      const base = this.config.relayUrl.trim().replace(/\/+$/, "");
+      const base = rawRelay.replace(/\/+$/, "");
       const parsed = new URL(base);
       const wsProto = parsed.protocol === "http:" ? "ws:" : "wss:";
       const basePath = parsed.pathname.replace(/\/+$/, "");

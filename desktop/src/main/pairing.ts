@@ -8,9 +8,14 @@ export interface PairingBundle {
 }
 
 export interface PairingInfo {
+  mode: "hybrid" | "local";
+  activeBaseUrl: string;
+  localBaseUrl: string;
   pwaUrl: string;
+  localPwaUrl: string;
   pairingCode: string;
   qrDataUrl: string;
+  localQrDataUrl: string;
   shortcutEndpoint: string;
 }
 
@@ -97,23 +102,53 @@ function validateBundle(
   };
 }
 
-export async function generatePairingInfo(config: AppConfig): Promise<PairingInfo> {
-  const pwaUrl = buildPairingUrl(config);
-  const pairingCode = encodePairingCode(config);
-  const qrDataUrl = await QRCode.toDataURL(pwaUrl, {
+export async function generatePairingInfo(
+  config: AppConfig,
+  localUrl: string,
+): Promise<PairingInfo> {
+  const hasCloud = Boolean(config.relayUrl && config.relayUrl.trim().length > 0);
+  const localBaseUrl = normalizeRelayUrl(localUrl);
+  const activeBaseUrl = hasCloud ? normalizeRelayUrl(config.relayUrl) : localBaseUrl;
+
+  const pwaUrl = buildPairingUrl({
+    relayUrl: activeBaseUrl,
+    roomId: config.roomId,
+    token: config.token,
+  });
+  const localPwaUrl = buildPairingUrl({
+    relayUrl: localBaseUrl,
+    roomId: config.roomId,
+    token: config.token,
+  });
+  const pairingCode = encodePairingCode({
+    relayUrl: activeBaseUrl,
+    roomId: config.roomId,
+    token: config.token,
+  });
+
+  const qrOptions = {
     width: 220,
     margin: 2,
     color: {
       dark: "#f1f5f9",
       light: "#121722",
     },
-  });
+  };
 
-  const base = normalizeRelayUrl(config.relayUrl);
+  const [qrDataUrl, localQrDataUrl] = await Promise.all([
+    QRCode.toDataURL(pwaUrl, qrOptions),
+    hasCloud ? QRCode.toDataURL(localPwaUrl, qrOptions) : Promise.resolve(""),
+  ]);
+
   return {
+    mode: hasCloud ? "hybrid" : "local",
+    activeBaseUrl,
+    localBaseUrl,
     pwaUrl,
+    localPwaUrl,
     pairingCode,
     qrDataUrl,
-    shortcutEndpoint: `${base}/api/drop`,
+    localQrDataUrl: hasCloud ? localQrDataUrl : qrDataUrl,
+    shortcutEndpoint: `${activeBaseUrl}/api/drop`,
   };
 }

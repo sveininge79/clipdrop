@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { SetupWizard } from "./SetupWizard";
 import type { AppConfig, AppSnapshot, DropHistoryItem } from "./types";
 
 type Tab = "history" | "pair" | "settings";
@@ -6,6 +7,8 @@ type Tab = "history" | "pair" | "settings";
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [tab, setTab] = useState<Tab>("history");
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -110,7 +113,7 @@ export function App() {
     setPinError(null);
     setPinLoading(true);
     try {
-      const res = await window.clipdrop.generatePin();
+      const res = await window.clipdrop.generatePin(pairQrMode === "local");
       setPinState({ pin: res.pin, expiresAt: res.expiresAt });
       setNowTick(Date.now());
     } catch (err) {
@@ -147,24 +150,46 @@ export function App() {
     );
   }
 
+  if (!snapshot.config.setupCompleted || wizardOpen) {
+    return (
+      <SetupWizard
+        snapshot={snapshot}
+        onSnapshotUpdate={(next) => {
+          setSnapshot(next);
+          setDeviceNameDraft(next.config.deviceName);
+          setRelayUrlDraft(next.config.relayUrl);
+        }}
+        onDone={() => {
+          setWizardOpen(false);
+          setTab("history");
+        }}
+      />
+    );
+  }
+
   const { config, connectionState, connectionError, devices, history, pairing } = snapshot;
+  const hasCloud = Boolean(config.relayUrl && config.relayUrl.trim().length > 0);
   const statusLabel = config.paused
     ? "Paused"
-    : connectionState === "connected"
-      ? "Online"
-      : connectionState === "connecting"
-        ? "Connecting…"
-        : connectionState === "error"
-          ? "Error"
-          : "Offline";
+    : !hasCloud
+      ? "Local Wi-Fi"
+      : connectionState === "connected"
+        ? "Hybrid Online"
+        : connectionState === "connecting"
+          ? "Connecting…"
+          : connectionState === "error"
+            ? "Cloud Error (Wi-Fi OK)"
+            : "Local Wi-Fi";
 
   const statusTone = config.paused
     ? "amber"
-    : connectionState === "connected"
+    : !hasCloud
       ? "green"
-      : connectionState === "error"
-        ? "red"
-        : "slate";
+      : connectionState === "connected"
+        ? "green"
+        : connectionState === "error"
+          ? "red"
+          : "amber";
 
   return (
     <div className="shell">
@@ -495,9 +520,31 @@ export function App() {
             </div>
 
             <div className="qr-card">
-              <img src={pairing.qrDataUrl} alt="Pair iPhone QR Code" className="qr-img" />
+              {pairing.mode === "hybrid" && (
+                <div className="btn-row" style={{ marginBottom: 8 }}>
+                  <button
+                    className={`btn ${pairQrMode === "primary" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setPairQrMode("primary")}
+                  >
+                    Cloud QR (Anywhere)
+                  </button>
+                  <button
+                    className={`btn ${pairQrMode === "local" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setPairQrMode("local")}
+                  >
+                    Local Wi-Fi QR
+                  </button>
+                </div>
+              )}
+              <img
+                src={pairQrMode === "local" ? pairing.localQrDataUrl : pairing.qrDataUrl}
+                alt="Pair iPhone QR Code"
+                className="qr-img"
+              />
               <p className="qr-caption">
-                Or scan with your iPhone Camera to open the pre-paired ClipDrop PWA.
+                {pairQrMode === "local" || pairing.mode === "local"
+                  ? `Local Wi-Fi (${pairing.localBaseUrl}) — works instantly on the same Wi-Fi.`
+                  : "Or scan with your iPhone Camera to open the pre-paired Cloud PWA."}
               </p>
               <div className="btn-row">
                 <button
@@ -508,7 +555,12 @@ export function App() {
                 </button>
                 <button
                   className="btn btn-secondary"
-                  onClick={() => void handleCopyText(pairing.pwaUrl, "PWA link")}
+                  onClick={() =>
+                    void handleCopyText(
+                      pairQrMode === "local" ? pairing.localPwaUrl : pairing.pwaUrl,
+                      "PWA link",
+                    )
+                  }
                 >
                   Copy PWA Link
                 </button>
@@ -661,7 +713,7 @@ export function App() {
             </div>
 
             <div className="card">
-              <label className="field-label">Custom Relay URL (BYO Cloudflare Worker)</label>
+              <label className="field-label">Cloudflare Relay URL (Optional — Works Anywhere)</label>
               <div className="join-row">
                 <input
                   type="url"
@@ -675,17 +727,40 @@ export function App() {
                   onClick={() =>
                     void patchConfig(
                       { relayUrl: relayUrlDraft },
-                      "Relay URL updated — QR refreshed",
+                      relayUrlDraft.trim()
+                        ? "Relay URL updated — QR refreshed"
+                        : "Switched to Local Wi-Fi Only",
                     )
                   }
                 >
                   Apply
                 </button>
+                {config.relayUrl && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() =>
+                      void patchConfig({ relayUrl: "" }, "Removed Cloud Relay — Local Wi-Fi Only")
+                    }
+                    title="Remove Cloudflare Relay URL and use Local Wi-Fi Only"
+                  >
+                    Remove
+                  </button>
+                )}
               </div>
               <p className="muted" style={{ marginTop: 6 }}>
-                Updating this reconnects automatically and updates the pairing QR code.
+                Local Wi-Fi server is always active at <code>{snapshot.localUrl}</code>. Leave blank for Local Wi-Fi Only.
               </p>
               {settingsError && <div className="error-text">{settingsError}</div>}
+            </div>
+
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div className="toggle-title">First-Run Setup Wizard</div>
+                <div className="muted">Switch between Local Wi-Fi &amp; Free Cloudflare Relay</div>
+              </div>
+              <button className="btn btn-secondary" onClick={() => setWizardOpen(true)}>
+                Run Setup Wizard
+              </button>
             </div>
 
             <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
