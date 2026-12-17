@@ -3,6 +3,12 @@
  * Zero external CDN dependencies; works on restricted networks (HTTPS/WSS 443).
  */
 
+/**
+ * Paste your public iCloud Shortcut link here once you create the 1-URL ClipDrop Shortcut on your iPhone.
+ * Example: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef"
+ */
+export const ICLOUD_SHORTCUT_URL = "https://www.icloud.com/shortcuts/REPLACE_WITH_YOUR_SHORTCUT_ID";
+
 export const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
@@ -21,7 +27,7 @@ export const PWA_MANIFEST_JSON = JSON.stringify(
   {
     name: "ClipDrop",
     short_name: "ClipDrop",
-    description: "Send screenshots and photos straight to your Windows clipboard",
+    description: "Send screenshots, photos, and links straight to your Windows clipboard",
     start_url: "/",
     display: "standalone",
     background_color: "#0b0f17",
@@ -34,10 +40,97 @@ export const PWA_MANIFEST_JSON = JSON.stringify(
         purpose: "any maskable",
       },
     ],
+    share_target: {
+      action: "/share-target",
+      method: "POST",
+      enctype: "multipart/form-data",
+      params: {
+        title: "title",
+        text: "text",
+        url: "url",
+        files: [
+          {
+            name: "image",
+            accept: ["image/*"],
+          },
+        ],
+      },
+    },
   },
   null,
   2,
 );
+
+export const PWA_SW_JS = `const SHARE_CACHE = "clipdrop-share-v1";
+
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method === "POST" && url.pathname === "/share-target") {
+    event.respondWith(handleShareTarget(event.request));
+  }
+});
+
+async function handleShareTarget(request) {
+  try {
+    const formData = await request.formData();
+    const files = formData.getAll("image").filter((f) => f && typeof f !== "string" && f.size > 0);
+    const title = String(formData.get("title") || "").trim();
+    const text = String(formData.get("text") || "").trim();
+    const sharedUrl = String(formData.get("url") || "").trim();
+
+    const cache = await caches.open(SHARE_CACHE);
+    await cache.delete("/_share/meta");
+    await cache.delete("/_share/file");
+
+    if (files.length > 0) {
+      const file = files[0];
+      const buf = await file.arrayBuffer();
+      await cache.put(
+        "/_share/file",
+        new Response(buf, {
+          headers: { "Content-Type": file.type || "image/png" },
+        }),
+      );
+      await cache.put(
+        "/_share/meta",
+        new Response(
+          JSON.stringify({
+            kind: "image",
+            filename: file.name || "shared-image.png",
+            mimeType: file.type || "image/png",
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    } else {
+      const combinedText = sharedUrl || text || title;
+      if (combinedText) {
+        await cache.put(
+          "/_share/meta",
+          new Response(
+            JSON.stringify({
+              kind: "text",
+              text: combinedText,
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+    }
+  } catch {
+    // Redirect to app even if share parsing fails
+  }
+  return Response.redirect("/?shared=1", 303);
+}
+`;
 
 export const PWA_HTML = `<!doctype html>
 <html lang="en">
@@ -48,7 +141,7 @@ export const PWA_HTML = `<!doctype html>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ClipDrop" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <title>ClipDrop</title>
@@ -295,6 +388,17 @@ export const PWA_HTML = `<!doctype html>
       </div>
     </header>
 
+    <!-- Android Native Install Banner (shown when beforeinstallprompt fires) -->
+    <div id="androidInstallBanner" class="install-banner hidden">
+      <div class="install-banner-top">
+        <div>
+          <div style="font-weight:700; font-size:13.5px;">Install ClipDrop App</div>
+          <div class="muted" style="font-size:12px;">Appears automatically in your Android Share menu once installed</div>
+        </div>
+        <button id="androidInstallBtn" class="btn btn-sm btn-primary">Install App</button>
+      </div>
+    </div>
+
     <!-- iOS "Install on iPhone" Banner (auto-hidden when already standalone) -->
     <div id="iosInstallBanner" class="install-banner hidden">
       <div class="install-banner-top">
@@ -385,6 +489,31 @@ export const PWA_HTML = `<!doctype html>
 
       <!-- IOS SHORTCUT & HANDOFF TAB -->
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div id="iosShareCard" class="card">
+          <h2>iPhone Share Sheet Shortcut (1-URL Setup)</h2>
+          <p class="muted">
+            Share any photo, screenshot, or link straight from the iPhone Share Sheet with a single URL — no manual headers required:
+          </p>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+            <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%;">
+              1. Copy My Drop Link
+            </button>
+            <button id="addIphoneShortcutBtn" class="btn" style="width:100%;">
+              2. Add iPhone Shortcut ↗
+            </button>
+          </div>
+          <div class="copy-box" style="margin-top:10px;">
+            <code id="scSingleUrl"></code>
+          </div>
+        </div>
+
+        <div id="androidShareCard" class="card hidden">
+          <h2>Android System Share Menu</h2>
+          <p class="muted">
+            Once you tap <strong>Install ClipDrop App</strong> (over HTTPS / Cloudflare Relay), ClipDrop automatically appears in Android's native Share Sheet for photos, screenshots, and links.
+          </p>
+        </div>
+
         <div class="card">
           <h2>Add to Home Screen Handoff</h2>
           <p class="muted">
@@ -396,37 +525,24 @@ export const PWA_HTML = `<!doctype html>
         </div>
 
         <div class="card">
-          <h2>1-Tap iOS Shortcut Setup</h2>
-          <p class="muted">
-            Bind Back Tap, Action Button, or Share Sheet to send screenshots to your last active PC in one tap:
-          </p>
-
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">1. POST Endpoint URL</div>
+          <h2>Manual Shortcut / Webhook Details</h2>
+          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">POST Endpoint URL</div>
           <div class="copy-box">
             <code id="scUrl"></code>
             <button id="copyScUrl" class="btn btn-sm">Copy</button>
           </div>
 
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">2. Header: X-Room-Id</div>
+          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: X-Room-Id</div>
           <div class="copy-box">
             <code id="scRoom"></code>
             <button id="copyScRoom" class="btn btn-sm">Copy</button>
           </div>
 
-          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">3. Header: Authorization (Bearer Token)</div>
+          <div style="margin-top:10px; font-size:12px; font-weight:600; color:var(--muted);">Header: Authorization (Bearer Token)</div>
           <div class="copy-box">
             <code id="scAuth">Bearer ••••••••••••••••</code>
             <button id="copyScAuth" class="btn btn-sm">Copy</button>
           </div>
-
-          <ol class="steps">
-            <li>Open Apple <strong>Shortcuts</strong> → tap <strong>+</strong>.</li>
-            <li>Add <strong>Get Latest Screenshots</strong> (or accept <em>Images</em> from Share Sheet).</li>
-            <li>Add <strong>Get Contents of URL</strong> → paste the Endpoint URL → Method: <strong>POST</strong>.</li>
-            <li>Add Headers: <code>X-Room-Id</code> and <code>Authorization</code> using the copy buttons above.</li>
-            <li>Set Request Body to <strong>File</strong> → select the screenshot output.</li>
-            <li>Optional: Add <strong>Show Notification</strong> ("Sent to PC ✓").</li>
-          </ol>
         </div>
 
         <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
@@ -446,10 +562,13 @@ export const PWA_HTML = `<!doctype html>
     (() => {
       const STORAGE_KEY = "clipdrop_pwa_creds_v1";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
+      const SHARE_CACHE = "clipdrop-share-v1";
+      const ICLOUD_SHORTCUT_URL = "${ICLOUD_SHORTCUT_URL}";
       const enc = new TextEncoder();
       const dec = new TextDecoder();
 
       let creds = null; // { roomId, token, deviceId }
+      let deferredInstallPrompt = null;
       let ws = null;
       let reconnectAttempt = 0;
       let reconnectTimer = null;
@@ -580,14 +699,80 @@ export const PWA_HTML = `<!doctype html>
         return null;
       }
 
-      function setupIosInstallBanner() {
+      function setupPlatformInstallUI() {
         const isStandalone =
           window.navigator.standalone === true ||
           window.matchMedia("(display-mode: standalone)").matches;
         const ua = navigator.userAgent || "";
         const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        const isAndroid = /Android/i.test(ua);
+
         if (!isStandalone && isIos) {
           $("iosInstallBanner").classList.remove("hidden");
+        }
+        if (isAndroid) {
+          $("androidShareCard").classList.remove("hidden");
+          $("iosShareCard").classList.add("hidden");
+        }
+
+        window.addEventListener("beforeinstallprompt", (e) => {
+          e.preventDefault();
+          deferredInstallPrompt = e;
+          if (!isStandalone) {
+            $("androidInstallBanner").classList.remove("hidden");
+          }
+        });
+
+        window.addEventListener("appinstalled", () => {
+          deferredInstallPrompt = null;
+          $("androidInstallBanner").classList.add("hidden");
+          showToast("ClipDrop installed — now in your Share menu ✓");
+        });
+      }
+
+      function buildSingleDropUrl() {
+        if (!creds) return "";
+        return (
+          location.origin +
+          "/api/drop?room=" +
+          encodeURIComponent(creds.roomId) +
+          "&token=" +
+          encodeURIComponent(creds.token)
+        );
+      }
+
+      async function processPendingAndroidShare() {
+        const params = new URLSearchParams(location.search);
+        if (params.get("shared") !== "1") return;
+        history.replaceState(null, "", location.pathname);
+        if (!creds) {
+          showToast("Pair ClipDrop first to receive shared items");
+          return;
+        }
+        if (!("caches" in window)) return;
+        try {
+          const cache = await caches.open(SHARE_CACHE);
+          const metaRes = await cache.match("/_share/meta");
+          if (!metaRes) return;
+          const meta = await metaRes.json();
+          await cache.delete("/_share/meta");
+
+          if (meta.kind === "image") {
+            const fileRes = await cache.match("/_share/file");
+            await cache.delete("/_share/file");
+            if (!fileRes) return;
+            const blob = await fileRes.blob();
+            const file = new File([blob], meta.filename || "shared-image.png", {
+              type: meta.mimeType || blob.type || "image/png",
+            });
+            await sendFiles([file]);
+            showToast("Sent to PC! ✓");
+          } else if (meta.kind === "text" && meta.text) {
+            await sendTextDrop(meta.text);
+            showToast("Sent to PC! ✓");
+          }
+        } catch {
+          showToast("Could not read shared item");
         }
       }
 
@@ -612,6 +797,7 @@ export const PWA_HTML = `<!doctype html>
         $("installGuideCopyRow").classList.remove("hidden");
         $("scUrl").textContent = location.origin + "/api/drop";
         $("scRoom").textContent = creds.roomId;
+        $("scSingleUrl").textContent = location.origin + "/api/drop?room=" + creds.roomId + "&token=••••••••";
         renderTargets();
       }
 
@@ -1162,6 +1348,21 @@ export const PWA_HTML = `<!doctype html>
       $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyPairingCardBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
+      $("copySingleDropLinkBtn").addEventListener("click", () => copyText(buildSingleDropUrl(), "Drop link"));
+      $("addIphoneShortcutBtn").addEventListener("click", () => {
+        if (!ICLOUD_SHORTCUT_URL || ICLOUD_SHORTCUT_URL.includes("REPLACE_WITH_YOUR_SHORTCUT_ID")) {
+          showToast("Copy your Drop Link above, then paste your iCloud Shortcut URL in worker/src/pwa.ts");
+          return;
+        }
+        window.open(ICLOUD_SHORTCUT_URL, "_blank", "noopener,noreferrer");
+      });
+      $("androidInstallBtn").addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        $("androidInstallBanner").classList.add("hidden");
+      });
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
@@ -1227,11 +1428,19 @@ export const PWA_HTML = `<!doctype html>
         }
       });
 
+      // Register Service Worker for Android Share Target
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+
       // Boot
-      setupIosInstallBanner();
+      setupPlatformInstallUI();
       creds = loadInitialCreds();
       renderViews();
-      if (creds) connectWs();
+      if (creds) {
+        connectWs();
+        void processPendingAndroidShare();
+      }
     })();
   </script>
 </body>

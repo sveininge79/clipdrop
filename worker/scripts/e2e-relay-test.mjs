@@ -416,7 +416,37 @@ async function run() {
   assert.equal(textRes.status, 200);
   const textBody = await textRes.json();
   assert.equal(textBody.status, "delivered");
-  console.log("  [10/10] Two-way text/link sync (JSON POST /api/drop -> ACK) OK");
+  console.log("  [10/11] Two-way text/link sync (JSON POST /api/drop -> ACK) OK");
+
+  // 11. Single-URL query auth (?room=...&token=...) + Android share_target manifest + /sw.js
+  const manifestJsonRes = await fetch(`${RELAY_URL}/manifest.json`);
+  assert.equal(manifestJsonRes.status, 200);
+  const manifestJson = await manifestJsonRes.json();
+  assert.equal(manifestJson.share_target.action, "/share-target");
+  assert.equal(manifestJson.share_target.method, "POST");
+
+  const swRes = await fetch(`${RELAY_URL}/sw.js`);
+  assert.equal(swRes.status, 200);
+  const swText = await swRes.text();
+  assert.ok(swText.includes("/share-target"), "sw.js should handle /share-target");
+
+  const singleUrlDropPromise = desktopWoke.receiveDrop();
+  const singleUrlResPromise = fetch(
+    `${RELAY_URL}/api/drop?room=${encodeURIComponent(roomId)}&token=${encodeURIComponent(token)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "Single-URL Shortcut test!",
+    },
+  );
+  const singleUrlDrop = await singleUrlDropPromise;
+  assert.equal(new TextDecoder().decode(singleUrlDrop.bytes), "Single-URL Shortcut test!");
+  desktopWoke.ws.send(
+    JSON.stringify({ type: "drop:ack", dropId: singleUrlDrop.meta.dropId, status: "copied" }),
+  );
+  const singleUrlRes = await singleUrlResPromise;
+  assert.equal(singleUrlRes.status, 200);
+  console.log("  [11/11] Single-URL ?room=&token= auth + Android share_target + /sw.js OK");
 
   desktopWoke.ws.close();
   mobile2.ws.close();

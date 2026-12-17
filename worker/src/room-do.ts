@@ -1172,9 +1172,14 @@ export class RoomDO extends DurableObject<Env> {
 
 function extractBearerToken(request: Request): string | null {
   const auth = request.headers.get("Authorization");
-  if (!auth) return null;
-  const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
-  return match ? match[1].trim() : null;
+  if (auth) {
+    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    if (match) return match[1].trim();
+  }
+  // Fallback: single-URL auth (?token=...) for 1-tap iOS Shortcuts without manual headers
+  const url = new URL(request.url);
+  const queryToken = url.searchParams.get("token")?.trim();
+  return queryToken || null;
 }
 
 async function parseIncomingPayload(

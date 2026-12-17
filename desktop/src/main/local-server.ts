@@ -479,12 +479,16 @@ export class LocalLanServer extends EventEmitter {
   }
 
   private isAuthorizedRequest(req: http.IncomingMessage): boolean {
+    const url = new URL(req.url || "/", "http://localhost");
     const auth = String(req.headers.authorization || "").trim();
     const match = /^Bearer\s+(.+)$/i.exec(auth);
-    if (!match) return false;
-    const roomId = String(req.headers["x-room-id"] || "").trim();
+    const token = match ? match[1].trim() : (url.searchParams.get("token") || "").trim();
+    if (!token) return false;
+
+    const roomId =
+      String(req.headers["x-room-id"] || "").trim() || (url.searchParams.get("room") || "").trim();
     if (roomId && roomId !== this.config.roomId) return false;
-    return timingSafeEqualStr(match[1].trim(), this.config.token);
+    return timingSafeEqualStr(token, this.config.token);
   }
 
   private pruneExpiredPins(): void {

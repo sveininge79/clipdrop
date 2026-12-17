@@ -1,5 +1,5 @@
 import { isValidRoomId, isValidToken } from "./protocol";
-import { PWA_HTML, PWA_ICON_SVG, PWA_MANIFEST_JSON } from "./pwa";
+import { PWA_HTML, PWA_ICON_SVG, PWA_MANIFEST_JSON, PWA_SW_JS } from "./pwa";
 export { RoomDO } from "./room-do";
 
 const PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 unambiguous chars
@@ -178,12 +178,26 @@ export default {
       });
     }
 
-    if (request.method === "GET" && url.pathname === "/manifest.webmanifest") {
+    if (
+      request.method === "GET" &&
+      (url.pathname === "/manifest.webmanifest" || url.pathname === "/manifest.json")
+    ) {
       return new Response(PWA_MANIFEST_JSON, {
         status: 200,
         headers: {
           "Content-Type": "application/manifest+json; charset=utf-8",
           "Cache-Control": "public, max-age=3600",
+        },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/sw.js") {
+      return new Response(PWA_SW_JS, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-cache",
+          "Service-Worker-Allowed": "/",
         },
       });
     }

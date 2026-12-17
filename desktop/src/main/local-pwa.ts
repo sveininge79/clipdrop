@@ -251,6 +251,11 @@ export const LOCAL_PWA_HTML = `<!doctype html>
 
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
         <div class="card">
+          <h2>1-URL Local Shortcut Link</h2>
+          <p class="muted">No manual headers needed — paste this single URL into an iOS Shortcut:</p>
+          <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%; margin-top:8px;">1. Copy My Drop Link</button>
+        </div>
+        <div class="card">
           <h2>Local iOS Shortcut Endpoint</h2>
           <div style="margin-top:8px; font-size:12px; font-weight:600; color:var(--muted);">1. POST Endpoint URL</div>
           <div class="copy-box"><code id="scUrl"></code><button id="copyScUrl" class="btn btn-sm">Copy</button></div>
@@ -747,6 +752,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
 
       $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
+      $("copySingleDropLinkBtn").addEventListener("click", () => creds && copyText(location.origin + "/api/drop?room=" + encodeURIComponent(creds.roomId) + "&token=" + encodeURIComponent(creds.token), "Drop link"));
       $("copyScUrl").addEventListener("click", () => copyText(location.origin + "/api/drop", "Endpoint URL"));
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
