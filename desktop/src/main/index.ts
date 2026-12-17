@@ -32,7 +32,7 @@ import {
   parsePairingInput,
   type PairingInfo,
 } from "./pairing";
-import type { DeviceInfo, RelayedDropStartMessage } from "./protocol";
+import type { DeviceInfo, RelayedDropStartMessage, RtcSignalMessage } from "./protocol";
 import { RelayClient, type ConnectionState } from "./relay-client";
 import { ClipDropStore, type AppConfig, type DropHistoryItem } from "./store";
 import { createTrayIcon } from "./tray-icon";
@@ -46,6 +46,7 @@ interface AppSnapshot {
   connectionState: ConnectionState;
   connectionError?: string;
   localUrl: string;
+  lanPeerCount: number;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -81,6 +82,7 @@ let clipboardWatcher: ClipboardWatcher;
 let updater: ClipDropUpdater;
 const hashGuard = new ClipboardHashGuard();
 const dropDeduper = new DropIdDeduplicator();
+const activeLanPeers = new Set<string>();
 let lastTransferError: string | undefined;
 let relayVersion: string | undefined;
 let lastProbedClipboardUrl = "";
@@ -356,8 +358,15 @@ function wireRelayEvents(): void {
       void refreshRelayVersion(store.getConfig().relayUrl);
     } else if (state !== "connected") {
       relayVersion = undefined;
+      activeLanPeers.clear();
     }
     void broadcastSnapshot();
+  });
+
+  relay.on("rtc-signal", (msg: RtcSignalMessage) => {
+    if (popoverWindow && !popoverWindow.isDestroyed()) {
+      popoverWindow.webContents.send("clipdrop:rtc-signal", msg);
+    }
   });
 
   relay.on("presence", () => {
@@ -530,6 +539,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     connectionState: relayState.state,
     connectionError: relayState.error,
     localUrl,
+    lanPeerCount: activeLanPeers.size,
     lastTransferError,
     devices: getMergedDevices(),
     lastActiveDesktopId: relayState.lastActiveDesktopId,
@@ -896,6 +906,26 @@ function registerIpcHandlers(): void {
     isQuitting = true;
     updater.installNow();
   });
+
+  ipcMain.handle("clipdrop:send-rtc-signal", (_event, msg: RtcSignalMessage) => {
+    relay.sendRtcSignal(msg);
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:set-lan-peer-status", (_event, peerId: string, open: boolean) => {
+    if (open) activeLanPeers.add(peerId);
+    else activeLanPeers.delete(peerId);
+    updateTrayVisuals();
+    void broadcastSnapshot();
+    return { ok: true };
+  });
+
+  ipcMain.handle(
+    "clipdrop:deliver-lan-drop",
+    async (_event, meta: RelayedDropStartMessage, rawBytes: Uint8Array) => {
+      return processIncomingDropUnified(meta, Buffer.from(rawBytes), false);
+    },
+  );
 
   ipcMain.handle("clipdrop:quit", () => {
     isQuitting = true;

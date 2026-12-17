@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ImageLightbox } from "./ImageLightbox";
+import { DesktopRtcManager } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
 import type { AppConfig, AppSnapshot, DropHistoryItem } from "./types";
 
@@ -13,6 +14,19 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ item: DropHistoryItem; dataUrl: string } | null>(null);
+  const rtcRef = useRef<DesktopRtcManager | null>(null);
+
+  useEffect(() => {
+    const rtc = new DesktopRtcManager();
+    rtcRef.current = rtc;
+    const unsubRtc = window.clipdrop.onRtcSignal((msg) => {
+      void rtc.handleSignal(msg);
+    });
+    return () => {
+      unsubRtc();
+      rtc.closeAll();
+    };
+  }, []);
 
   // Pair tab state
   const [joinInput, setJoinInput] = useState("");
@@ -51,6 +65,7 @@ export function App() {
 
     const unsubscribe = window.clipdrop.onStateChange((next) => {
       setSnapshot(next);
+      rtcRef.current?.setDeviceName(next.config.deviceName);
     });
     return () => {
       active = false;
@@ -186,21 +201,24 @@ export function App() {
 
   const { config, connectionState, connectionError, devices, history, pairing } = snapshot;
   const hasCloud = Boolean(config.relayUrl && config.relayUrl.trim().length > 0);
+  const lanActive = snapshot.lanPeerCount > 0;
   const statusLabel = config.paused
     ? "Paused"
     : !hasCloud
-      ? "Local Wi-Fi"
-      : connectionState === "connected"
-        ? "Hybrid Online"
-        : connectionState === "connecting"
-          ? "Connecting…"
-          : connectionState === "error"
-            ? "Cloud Error (Wi-Fi OK)"
-            : "Local Wi-Fi";
+      ? "Local LAN (Full Res)"
+      : lanActive
+        ? "Local LAN (Full Res)"
+        : connectionState === "connected"
+          ? "Cloud (5G)"
+          : connectionState === "connecting"
+            ? "Connecting…"
+            : connectionState === "error"
+              ? "Cloud Error (LAN OK)"
+              : "Local LAN";
 
   const statusTone = config.paused
     ? "amber"
-    : !hasCloud
+    : !hasCloud || lanActive
       ? "green"
       : connectionState === "connected"
         ? "green"

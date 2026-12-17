@@ -205,6 +205,7 @@ export const PWA_HTML = `<!doctype html>
     }
     .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .pill-green { background: rgba(52, 211, 153, 0.15); color: var(--green); }
+    .pill-blue { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
     .pill-amber { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
     .pill-red { background: rgba(248, 113, 113, 0.15); color: var(--red); }
     .pill-slate { background: rgba(139, 152, 178, 0.15); color: var(--muted); }
@@ -416,10 +417,14 @@ export const PWA_HTML = `<!doctype html>
         <div class="logo">C</div>
         <div>
           <h1>ClipDrop <span style="font-size:11px; font-weight:600; color:var(--muted); margin-left:4px;">v${APP_VERSION}</span></h1>
-          <div class="status-row">
+          <div class="status-row" style="flex-wrap:wrap;">
             <span id="statusPill" class="pill pill-slate">
               <span class="pill-dot"></span>
               <span id="statusText">Not Paired</span>
+            </span>
+            <span id="transportBadge" class="pill pill-blue hidden">
+              <span class="pill-dot"></span>
+              <span id="transportText">Cloud (5G)</span>
             </span>
           </div>
         </div>
@@ -501,9 +506,15 @@ export const PWA_HTML = `<!doctype html>
           <div class="muted">Supports batch camera-roll uploads • Instant Ctrl+V on Windows</div>
         </label>
 
-        <button id="smartPasteBtn" class="btn btn-primary" style="width:100%; padding:13px 14px; font-size:14.5px;">
-          📋 Paste &amp; Send (Image or Text)
-        </button>
+        <div style="display:flex; gap:8px;">
+          <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:13px 12px; font-size:14px;">
+            📋 Paste &amp; Send
+          </button>
+          <label class="btn" style="flex:1; padding:13px 10px; font-size:14px; text-align:center; cursor:pointer;">
+            <input id="anyFileInput" type="file" multiple class="hidden" />
+            📄 Files
+          </label>
+        </div>
 
         <div class="card">
           <h2>Send Text or Link</h2>
@@ -676,6 +687,10 @@ export const PWA_HTML = `<!doctype html>
       const uploads = new Map();
       const feedItems = [];
       const inFlight = new Map();
+      // WebRTC Local LAN P2P peers: desktopDeviceId -> { pc, dc, open, timer, pendingAcks }
+      const lanPeers = new Map();
+      const RTC_CHUNK_SIZE = 64 * 1024;
+      const RTC_LAN_TIMEOUT_MS = 2200;
 
       const $ = (id) => document.getElementById(id);
 
@@ -924,6 +939,211 @@ export const PWA_HTML = `<!doctype html>
         renderTargets();
       }
 
+      function updateTransportBadge() {
+        const badge = $("transportBadge");
+        const txt = $("transportText");
+        if (!creds || !ws || ws.readyState !== WebSocket.OPEN) {
+          badge.classList.add("hidden");
+          return;
+        }
+        badge.classList.remove("hidden");
+        const activeLanCount = getActiveLanPeersForTarget().length;
+        if (activeLanCount > 0) {
+          badge.className = "pill pill-green";
+          txt.textContent = "Local LAN (Full Res)";
+        } else {
+          badge.className = "pill pill-blue";
+          txt.textContent = "Cloud (5G)";
+        }
+      }
+
+      function getActiveLanPeersForTarget() {
+        const openPeers = [];
+        for (const [peerId, peer] of lanPeers) {
+          if (peer.open && peer.dc && peer.dc.readyState === "open") {
+            if (selectedTarget === "all" || selectedTarget === peerId) {
+              openPeers.push({ peerId, peer });
+            }
+          }
+        }
+        return openPeers;
+      }
+
+      function closeLanPeer(peerId) {
+        const peer = lanPeers.get(peerId);
+        if (!peer) return;
+        clearTimeout(peer.timer);
+        try { if (peer.dc) peer.dc.close(); } catch {}
+        try { if (peer.pc) peer.pc.close(); } catch {}
+        for (const [, waiter] of peer.pendingAcks) {
+          waiter.reject(new Error("LAN channel closed"));
+        }
+        peer.pendingAcks.clear();
+        lanPeers.delete(peerId);
+        updateTransportBadge();
+      }
+
+      function closeAllLanPeers() {
+        for (const peerId of Array.from(lanPeers.keys())) {
+          closeLanPeer(peerId);
+        }
+      }
+
+      async function tryLanPeer(desktopId) {
+        if (typeof RTCPeerConnection === "undefined") return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const existing = lanPeers.get(desktopId);
+        if (existing && (existing.open || existing.connecting)) return;
+
+        closeLanPeer(desktopId);
+        const pc = new RTCPeerConnection({ iceServers: [] }); // Host ICE candidates only = direct LAN
+        const dc = pc.createDataChannel("clipdrop-lan", { ordered: true });
+        dc.binaryType = "arraybuffer";
+
+        const peer = {
+          pc,
+          dc,
+          open: false,
+          connecting: true,
+          pendingAcks: new Map(),
+          timer: setTimeout(() => {
+            if (!peer.open) {
+              closeLanPeer(desktopId);
+            }
+          }, RTC_LAN_TIMEOUT_MS),
+        };
+        lanPeers.set(desktopId, peer);
+
+        pc.onicecandidate = (ev) => {
+          if (!ev.candidate || !ws || ws.readyState !== WebSocket.OPEN) return;
+          // Only relay local host candidates for direct LAN peering
+          if (ev.candidate.candidate && !ev.candidate.candidate.includes(" typ host")) return;
+          ws.send(JSON.stringify({
+            type: "rtc-ice",
+            targetDeviceId: desktopId,
+            candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate,
+          }));
+        };
+
+        pc.oniceconnectionstatechange = () => {
+          const st = pc.iceConnectionState;
+          if (st === "disconnected" || st === "failed" || st === "closed") {
+            closeLanPeer(desktopId);
+          }
+        };
+
+        dc.onopen = () => {
+          peer.open = true;
+          peer.connecting = false;
+          clearTimeout(peer.timer);
+          updateTransportBadge();
+        };
+
+        dc.onclose = () => {
+          closeLanPeer(desktopId);
+        };
+
+        dc.onmessage = (ev) => {
+          if (typeof ev.data !== "string") return;
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch { return; }
+          if (msg.type === "drop:ack" && msg.dropId) {
+            const waiter = peer.pendingAcks.get(msg.dropId);
+            if (waiter) {
+              peer.pendingAcks.delete(msg.dropId);
+              waiter.resolve(msg);
+            }
+          }
+        };
+
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: "rtc-offer",
+              targetDeviceId: desktopId,
+              sdp: offer.sdp,
+            }));
+          }
+        } catch {
+          closeLanPeer(desktopId);
+        }
+      }
+
+      function attemptLanPeeringForOnlinePcs() {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const onlineDesktopIds = new Set(
+          devices.filter((d) => d.role === "desktop" && !d.paused).map((d) => d.deviceId),
+        );
+        // Prune peers that went offline
+        for (const peerId of Array.from(lanPeers.keys())) {
+          if (!onlineDesktopIds.has(peerId)) closeLanPeer(peerId);
+        }
+        for (const desktopId of onlineDesktopIds) {
+          void tryLanPeer(desktopId);
+        }
+        updateTransportBadge();
+      }
+
+      async function handleIncomingRtcSignal(msg) {
+        const fromId = msg.fromDeviceId;
+        if (!fromId) return;
+        const peer = lanPeers.get(fromId);
+        if (!peer) return;
+        try {
+          if (msg.type === "rtc-answer" && msg.sdp) {
+            await peer.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+          } else if (msg.type === "rtc-ice" && msg.candidate) {
+            await peer.pc.addIceCandidate(msg.candidate);
+          }
+        } catch {
+          // Ignore stale ICE/SDP errors
+        }
+      }
+
+      async function sendViaLanPeer(peer, dropId, meta, rawBytes) {
+        const dc = peer.dc;
+        if (!dc || dc.readyState !== "open") throw new Error("LAN channel not open");
+        const totalChunks = Math.max(1, Math.ceil(rawBytes.byteLength / RTC_CHUNK_SIZE));
+        const ackPromise = new Promise((resolve, reject) => {
+          const t = setTimeout(() => {
+            peer.pendingAcks.delete(dropId);
+            reject(new Error("LAN ACK timeout"));
+          }, 15000);
+          peer.pendingAcks.set(dropId, {
+            resolve: (v) => { clearTimeout(t); resolve(v); },
+            reject: (e) => { clearTimeout(t); reject(e); },
+          });
+        });
+
+        dc.send(JSON.stringify({
+          type: "drop:start",
+          dropId,
+          mimeType: meta.mimeType,
+          byteLength: rawBytes.byteLength,
+          totalChunks,
+          filename: meta.filename,
+          source: "mobile",
+          fromDeviceId: creds.deviceId,
+          fromDeviceName: "iPhone",
+          createdAt: Date.now(),
+        }));
+
+        for (let offset = 0; offset < rawBytes.byteLength; offset += RTC_CHUNK_SIZE) {
+          // Simple backpressure so large 50MB+ original files never overflow WebRTC buffer
+          while (dc.bufferedAmount > 4 * 1024 * 1024) {
+            await new Promise((r) => setTimeout(r, 15));
+            if (dc.readyState !== "open") throw new Error("LAN channel closed");
+          }
+          const slice = rawBytes.subarray(offset, Math.min(offset + RTC_CHUNK_SIZE, rawBytes.byteLength));
+          dc.send(slice);
+        }
+
+        dc.send(JSON.stringify({ type: "drop:end", dropId }));
+        return await ackPromise;
+      }
+
       function renderTargets() {
         const container = $("targetPills");
         const pcs = devices.filter((d) => d.role === "desktop");
@@ -936,14 +1156,14 @@ export const PWA_HTML = `<!doctype html>
         const allBtn = document.createElement("button");
         allBtn.className = "target-pill" + (selectedTarget === "all" ? " selected" : "");
         allBtn.textContent = "All Online PCs (" + pcs.filter((p) => !p.paused).length + ")";
-        allBtn.onclick = () => { selectedTarget = "all"; renderTargets(); };
+        allBtn.onclick = () => { selectedTarget = "all"; renderTargets(); updateTransportBadge(); };
         container.appendChild(allBtn);
 
         for (const pc of pcs) {
           const btn = document.createElement("button");
           btn.className = "target-pill" + (selectedTarget === pc.deviceId ? " selected" : "") + (pc.paused ? " paused" : "");
           btn.textContent = "💻 " + pc.deviceName + (pc.paused ? " (Paused)" : "");
-          btn.onclick = () => { selectedTarget = pc.deviceId; renderTargets(); };
+          btn.onclick = () => { selectedTarget = pc.deviceId; renderTargets(); updateTransportBadge(); };
           container.appendChild(btn);
         }
 
@@ -1286,6 +1506,7 @@ export const PWA_HTML = `<!doctype html>
             devices = msg.devices || [];
             setStatus("green", "Connected");
             renderTargets();
+            attemptLanPeeringForOnlinePcs();
             clearInterval(pingTimer);
             pingTimer = setInterval(() => {
               if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
@@ -1296,6 +1517,9 @@ export const PWA_HTML = `<!doctype html>
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
             renderTargets();
+            attemptLanPeeringForOnlinePcs();
+          } else if (msg.type === "rtc-answer" || msg.type === "rtc-ice") {
+            void handleIncomingRtcSignal(msg);
           } else if (msg.type === "drop:start") {
             inFlight.set(msg.dropId, {
               meta: msg,
@@ -1366,6 +1590,7 @@ export const PWA_HTML = `<!doctype html>
           if (ws !== socket) return;
           ws = null;
           clearInterval(pingTimer);
+          updateTransportBadge();
           if (ev.code === 4003 || ev.code === 4001) {
             setStatus("red", "Unauthorized");
             return;
@@ -1397,17 +1622,59 @@ export const PWA_HTML = `<!doctype html>
         for (let idx = 0; idx < valid.length; idx++) {
           const file = valid[idx];
           const localId = randomId("up");
-          const previewUrl = URL.createObjectURL(file);
+          const isImg = (file.type || "").startsWith("image/");
+          const previewUrl = isImg ? URL.createObjectURL(file) : "";
           uploads.set(localId, {
-            filename: file.name || "photo.png",
+            filename: file.name || "file",
             size: file.size,
             previewUrl,
             tone: "slate",
-            statusText: "Uploading…",
+            statusText: "Sending…",
             errorDetail: "",
           });
           renderUploads();
 
+          // 1. Prefer direct WebRTC Local LAN DataChannel when open (Full Original Resolution, zero Cloud limits)
+          const activeLan = getActiveLanPeersForTarget();
+          if (activeLan.length > 0) {
+            try {
+              const rawBytes = new Uint8Array(await file.arrayBuffer());
+              const ackNames = [];
+              for (const { peer } of activeLan) {
+                const ack = await sendViaLanPeer(
+                  peer,
+                  localId,
+                  { mimeType: file.type || "application/octet-stream", filename: file.name || "file" },
+                  rawBytes,
+                );
+                if (ack && ack.status === "error") throw new Error(ack.error || "PC rejected drop");
+                if (ack && ack.deviceName) ackNames.push(ack.deviceName);
+              }
+              const u = uploads.get(localId);
+              if (u) {
+                u.tone = "green";
+                u.statusText = ackNames.length ? "LAN → " + ackNames.join(", ") + " ✓" : "Copied (LAN) ✓";
+                renderUploads();
+                void saveHistoryRecord({
+                  id: localId,
+                  bucket: "upload",
+                  kind: isImg ? "image" : "text",
+                  filename: u.filename,
+                  size: u.size,
+                  tone: u.tone,
+                  statusText: u.statusText,
+                  errorDetail: "",
+                  createdAt: Date.now(),
+                  blob: isImg ? file : null,
+                });
+              }
+              continue;
+            } catch {
+              // Fall through seamlessly to Cloudflare 5G Relay
+            }
+          }
+
+          // 2. Fallback: Cloudflare Relay HTTPS POST /api/drop (works on 5G & restricted networks)
           try {
             const headers = {
               Authorization: "Bearer " + creds.token,
@@ -1766,6 +2033,11 @@ export const PWA_HTML = `<!doctype html>
         e.target.value = "";
         void sendFiles(picked);
       });
+      $("anyFileInput").addEventListener("change", (e) => {
+        const picked = Array.from(e.target.files || []);
+        e.target.value = "";
+        void sendFiles(picked);
+      });
 
       const dz = $("dropZone");
       dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
@@ -1777,12 +2049,24 @@ export const PWA_HTML = `<!doctype html>
       });
 
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && creds && (!ws || ws.readyState !== WebSocket.OPEN)) {
-          connectWs();
+        if (document.visibilityState === "visible" && creds) {
+          if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+          else attemptLanPeeringForOnlinePcs();
+        }
+      });
+
+      window.addEventListener("online", () => {
+        if (creds) {
+          if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+          else {
+            closeAllLanPeers();
+            attemptLanPeeringForOnlinePcs();
+          }
         }
       });
 
       window.addEventListener("pagehide", () => {
+        closeAllLanPeers();
         if (ws) {
           try { ws.close(1000, "pagehide"); } catch {}
           ws = null;

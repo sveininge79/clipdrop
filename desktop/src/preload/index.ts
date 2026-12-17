@@ -24,6 +24,10 @@ export interface ClipDropBridge {
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
   installUpdate: () => Promise<void>;
+  sendRtcSignal: (msg: unknown) => Promise<{ ok: boolean }>;
+  setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
+  deliverLanDrop: (meta: unknown, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+  onRtcSignal: (listener: (msg: unknown) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: unknown) => void) => () => void;
 }
@@ -52,6 +56,18 @@ const api: ClipDropBridge = {
   copyText: (text) => ipcRenderer.invoke("clipdrop:copy-text", text),
   reconnect: () => ipcRenderer.invoke("clipdrop:reconnect"),
   installUpdate: () => ipcRenderer.invoke("clipdrop:install-update"),
+  sendRtcSignal: (msg) => ipcRenderer.invoke("clipdrop:send-rtc-signal", msg),
+  setLanPeerStatus: (peerId, open) => ipcRenderer.invoke("clipdrop:set-lan-peer-status", peerId, open),
+  deliverLanDrop: (meta, bytes) => ipcRenderer.invoke("clipdrop:deliver-lan-drop", meta, bytes),
+  onRtcSignal: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, msg: unknown) => {
+      listener(msg);
+    };
+    ipcRenderer.on("clipdrop:rtc-signal", handler);
+    return () => {
+      ipcRenderer.removeListener("clipdrop:rtc-signal", handler);
+    };
+  },
   quit: () => ipcRenderer.invoke("clipdrop:quit"),
   onStateChange: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown) => {

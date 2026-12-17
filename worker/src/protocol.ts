@@ -81,12 +81,36 @@ export interface DropAckMessage {
   error?: string;
 }
 
+export interface RtcOfferMessage {
+  type: "rtc-offer";
+  targetDeviceId: string;
+  sdp: string;
+  fromDeviceId?: string;
+}
+
+export interface RtcAnswerMessage {
+  type: "rtc-answer";
+  targetDeviceId: string;
+  sdp: string;
+  fromDeviceId?: string;
+}
+
+export interface RtcIceMessage {
+  type: "rtc-ice";
+  targetDeviceId: string;
+  candidate: unknown;
+  fromDeviceId?: string;
+}
+
+export type RtcSignalMessage = RtcOfferMessage | RtcAnswerMessage | RtcIceMessage;
+
 export type ClientControlMessage =
   | AuthMessage
   | DeviceUpdateMessage
   | DropStartMessage
   | DropEndMessage
-  | DropAckMessage;
+  | DropAckMessage
+  | RtcSignalMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> Client JSON Control Messages
@@ -141,7 +165,8 @@ export type ServerControlMessage =
   | RelayedDropStartMessage
   | DropEndMessage
   | DropStatusMessage
-  | ErrorMessage;
+  | ErrorMessage
+  | RtcSignalMessage;
 
 // ---------------------------------------------------------------------------
 // Binary Chunk Frame Encoding / Decoding

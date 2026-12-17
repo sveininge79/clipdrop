@@ -66,11 +66,20 @@ export interface UpdateState {
   message?: string;
 }
 
+export interface RtcSignalMessage {
+  type: "rtc-offer" | "rtc-answer" | "rtc-ice";
+  targetDeviceId: string;
+  sdp?: string;
+  candidate?: unknown;
+  fromDeviceId?: string;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
   connectionError?: string;
   localUrl: string;
+  lanPeerCount: number;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -105,6 +114,10 @@ export interface ClipDropApi {
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
   installUpdate: () => Promise<void>;
+  sendRtcSignal: (msg: RtcSignalMessage) => Promise<{ ok: boolean }>;
+  setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
+  deliverLanDrop: (meta: Record<string, unknown>, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+  onRtcSignal: (listener: (msg: RtcSignalMessage) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: AppSnapshot) => void) => () => void;
 }

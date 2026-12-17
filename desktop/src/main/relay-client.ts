@@ -9,6 +9,7 @@ import {
   type DeviceInfo,
   type DropStartMessage,
   type RelayedDropStartMessage,
+  type RtcSignalMessage,
   type ServerControlMessage,
 } from "./protocol";
 import type { AppConfig } from "./store";
@@ -132,6 +133,10 @@ export class RelayClient extends EventEmitter {
       status,
       error,
     });
+  }
+
+  sendRtcSignal(msg: RtcSignalMessage): void {
+    this.sendJson(msg);
   }
 
   sendDrop(
@@ -366,6 +371,12 @@ export class RelayClient extends EventEmitter {
         this.emit("drop", entry.meta, combined);
         break;
       }
+
+      case "rtc-offer":
+      case "rtc-answer":
+      case "rtc-ice":
+        this.emit("rtc-signal", msg);
+        break;
 
       case "error":
       case "drop:status":

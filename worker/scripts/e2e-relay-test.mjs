@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.7");
+  assert.equal(health.version, "0.1.8");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -447,7 +447,44 @@ async function run() {
   );
   const singleUrlRes = await singleUrlResPromise;
   assert.equal(singleUrlRes.status, 200);
-  console.log("  [11/11] Single-URL ?room=&token= auth + Android share_target + /sw.js OK");
+  console.log("  [11/12] Single-URL ?room=&token= auth + Android share_target + /sw.js OK");
+
+  // 12. WebRTC LAN signaling relay (rtc-offer, rtc-answer, rtc-ice)
+  const offerPromise = desktopWoke.nextJsonMatching((m) => m.type === "rtc-offer");
+  mobile2.ws.send(
+    JSON.stringify({
+      type: "rtc-offer",
+      targetDeviceId: "pc-main-1",
+      sdp: "v=0\r\nfake-offer-sdp",
+    }),
+  );
+  const receivedOffer = await offerPromise;
+  assert.equal(receivedOffer.fromDeviceId, "iphone-16");
+  assert.equal(receivedOffer.sdp, "v=0\r\nfake-offer-sdp");
+
+  const answerPromise = mobile2.nextJsonMatching((m) => m.type === "rtc-answer");
+  desktopWoke.ws.send(
+    JSON.stringify({
+      type: "rtc-answer",
+      targetDeviceId: "iphone-16",
+      sdp: "v=0\r\nfake-answer-sdp",
+    }),
+  );
+  const receivedAnswer = await answerPromise;
+  assert.equal(receivedAnswer.fromDeviceId, "pc-main-1");
+  assert.equal(receivedAnswer.sdp, "v=0\r\nfake-answer-sdp");
+
+  const icePromise = desktopWoke.nextJsonMatching((m) => m.type === "rtc-ice");
+  mobile2.ws.send(
+    JSON.stringify({
+      type: "rtc-ice",
+      targetDeviceId: "pc-main-1",
+      candidate: { candidate: "candidate:1 1 udp 2122260223 192.168.1.50 54321 typ host" },
+    }),
+  );
+  const receivedIce = await icePromise;
+  assert.equal(receivedIce.fromDeviceId, "iphone-16");
+  console.log("  [12/12] WebRTC LAN signaling (rtc-offer, rtc-answer, rtc-ice) OK");
 
   desktopWoke.ws.close();
   mobile2.ws.close();

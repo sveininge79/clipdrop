@@ -437,9 +437,9 @@ function ensureUniquePath(filePath: string): string {
   if (!fs.existsSync(filePath)) return filePath;
   const ext = path.extname(filePath);
   const base = filePath.slice(0, -ext.length);
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${base}_${i}${ext}`;
+  for (let i = 1; i < 1000; i++) {
+    const candidate = `${base} (${i})${ext}`;
     if (!fs.existsSync(candidate)) return candidate;
   }
-  return `${base}_${Date.now()}${ext}`;
+  return `${base} (${Date.now()})${ext}`;
 }

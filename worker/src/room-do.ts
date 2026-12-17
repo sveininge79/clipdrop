@@ -20,6 +20,7 @@ import {
   type DropAckMessage,
   type DropStartMessage,
   type RelayedDropStartMessage,
+  type RtcSignalMessage,
   type ServerControlMessage,
 } from "./protocol";
 
@@ -297,6 +298,11 @@ export class RoomDO extends DurableObject<Env> {
         break;
       case "drop:ack":
         this.handleDropAck(att, msg);
+        break;
+      case "rtc-offer":
+      case "rtc-answer":
+      case "rtc-ice":
+        this.handleRtcSignal(att, msg);
         break;
       default:
         this.sendJson(ws, {
@@ -786,6 +792,21 @@ export class RoomDO extends DurableObject<Env> {
   // -------------------------------------------------------------------------
   // Delivery ACKs
   // -------------------------------------------------------------------------
+
+  private handleRtcSignal(att: SocketAttachment, msg: RtcSignalMessage): void {
+    if (!msg.targetDeviceId) return;
+    const forwarded: RtcSignalMessage = {
+      ...msg,
+      fromDeviceId: att.deviceId,
+    };
+    for (const peerWs of this.ctx.getWebSockets()) {
+      if (peerWs.readyState !== 1) continue;
+      const peerAtt = this.getAttachment(peerWs);
+      if (peerAtt?.authenticated && peerAtt.deviceId === msg.targetDeviceId) {
+        this.sendJson(peerWs, forwarded);
+      }
+    }
+  }
 
   private handleDropAck(att: SocketAttachment, msg: DropAckMessage): void {
     const delivery = this.activeDeliveries.get(msg.dropId);
