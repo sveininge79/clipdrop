@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import http from "node:http";
 import os from "node:os";
 import WebSocket, { WebSocketServer } from "ws";
-import { LOCAL_PWA_HTML, LOCAL_PWA_ICON_SVG, LOCAL_PWA_MANIFEST_JSON } from "./local-pwa";
+import { LOCAL_PWA_ICON_SVG, LOCAL_PWA_MANIFEST_JSON, renderLocalPwaHtml } from "./local-pwa";
 import {
   MAX_CHUNK_BYTES,
   MAX_DROP_BYTES,
@@ -55,6 +55,7 @@ const CORS_HEADERS: Record<string, string> = {
 export class LocalLanServer extends EventEmitter {
   private config: AppConfig;
   private readonly onIncomingDrop: LocalDropHandler;
+  private readonly appVersion: string;
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private port: number | null = null;
@@ -62,10 +63,11 @@ export class LocalLanServer extends EventEmitter {
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler) {
+  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.5") {
     super();
     this.config = initialConfig;
     this.onIncomingDrop = onIncomingDrop;
+    this.appVersion = appVersion;
   }
 
   updateConfig(next: AppConfig): void {
@@ -221,6 +223,7 @@ export class LocalLanServer extends EventEmitter {
         ok: true,
         service: "clipdrop-local",
         mode: "lan",
+        version: this.appVersion,
         deviceName: this.config.deviceName,
       });
       return;
@@ -231,7 +234,7 @@ export class LocalLanServer extends EventEmitter {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      res.end(LOCAL_PWA_HTML);
+      res.end(renderLocalPwaHtml(this.appVersion));
       return;
     }
 

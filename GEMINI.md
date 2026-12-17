@@ -93,3 +93,4 @@ Use a single GitHub repository with two strictly separated top-level directories
 - **Always plan before coding.** Confirm architecture and key trade-offs before implementing each phase.
 - **Minimal dependencies & clean Windows packaging.** Prefer Electron built-ins, standard Web APIs, and lightweight pure-JS/WASM libraries over heavy native C++ addons that complicate `electron-builder` NSIS packaging.
 - **Security by default.** Never log room tokens or image payloads; treat `token` as a bearer secret and keep pairing credentials out of server logs (e.g., prefer URL hash fragments `#...` for QR pairing links so tokens are not logged by intermediate proxies).
+- **Version Sync & Auto-Bump on Release.** Always keep `desktop/package.json`, `worker/package.json`, and `worker/src/version.ts` on the exact same semantic version, and bump the patch version (e.g. `0.1.5` → `0.1.6`) on every release.

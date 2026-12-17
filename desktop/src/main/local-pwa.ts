@@ -40,6 +40,10 @@ export const LOCAL_PWA_MANIFEST_JSON = JSON.stringify(
   2,
 );
 
+export function renderLocalPwaHtml(version: string): string {
+  return LOCAL_PWA_HTML.replace("__APP_VERSION__", version);
+}
+
 export const LOCAL_PWA_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -163,7 +167,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
       <div class="brand">
         <div class="logo">C</div>
         <div>
-          <h1>ClipDrop</h1>
+          <h1>ClipDrop <span style="font-size:11px; font-weight:600; color:var(--muted); margin-left:4px;">v__APP_VERSION__</span></h1>
           <div class="status-row">
             <span id="statusPill" class="pill pill-slate"><span class="pill-dot"></span><span id="statusText">Not Paired</span></span>
             <span class="pill pill-blue">Local Wi-Fi</span>

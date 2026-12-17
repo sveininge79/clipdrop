@@ -1,5 +1,6 @@
 import { isValidRoomId, isValidToken } from "./protocol";
 import { PWA_HTML, PWA_ICON_SVG, PWA_MANIFEST_JSON, PWA_SW_JS } from "./pwa";
+import { APP_VERSION } from "./version";
 export { RoomDO } from "./room-do";
 
 const PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 unambiguous chars
@@ -48,6 +49,7 @@ export default {
         Response.json({
           ok: true,
           service: "clipdrop-relay",
+          version: APP_VERSION,
         }),
       );
     }

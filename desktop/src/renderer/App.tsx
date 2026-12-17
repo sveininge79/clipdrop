@@ -783,6 +783,19 @@ export function App() {
               </code>
             </div>
 
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div className="toggle-title">Version</div>
+                <div className="muted">
+                  Desktop v{snapshot.appVersion}
+                  {hasCloud
+                    ? ` • Relay ${snapshot.relayVersion ? `v${snapshot.relayVersion}` : "connected"}`
+                    : " • Local Wi-Fi"}
+                </div>
+              </div>
+              <span className="pill pill-slate">v{snapshot.appVersion}</span>
+            </div>
+
             <div className="footer-actions">
               <button
                 className="btn btn-secondary"
@@ -801,6 +814,26 @@ export function App() {
           </div>
         )}
       </main>
+
+      <footer
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: "6px 14px",
+          background: "#101520",
+          borderTop: "1px solid #252f44",
+          fontSize: 11,
+          color: "#8b98b2",
+        }}
+      >
+        <span>ClipDrop v{snapshot.appVersion}</span>
+        <span>
+          {hasCloud
+            ? `Relay ${snapshot.relayVersion ? `v${snapshot.relayVersion}` : connectionState}`
+            : "Local Wi-Fi"}
+        </span>
+      </footer>
 
       {toast && <div className="toast">{toast}</div>}
     </div>

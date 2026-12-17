@@ -74,9 +74,11 @@ export interface AppSnapshot {
   pairing: PairingInfo;
   update: UpdateState;
   appVersion: string;
+  relayVersion?: string;
 }
 
 export interface ClipDropApi {
+  getVersion: () => Promise<string>;
   getState: () => Promise<AppSnapshot>;
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
   joinRoom: (pairingInput: string) => Promise<AppSnapshot>;

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 export interface ClipDropBridge {
+  getVersion: () => Promise<string>;
   getState: () => Promise<unknown>;
   updateConfig: (patch: Record<string, unknown>) => Promise<unknown>;
   joinRoom: (pairingInput: string) => Promise<unknown>;
@@ -23,6 +24,7 @@ export interface ClipDropBridge {
 }
 
 const api: ClipDropBridge = {
+  getVersion: () => ipcRenderer.invoke("clipdrop:get-version"),
   getState: () => ipcRenderer.invoke("clipdrop:get-state"),
   updateConfig: (patch) => ipcRenderer.invoke("clipdrop:update-config", patch),
   joinRoom: (pairingInput) => ipcRenderer.invoke("clipdrop:join-room", pairingInput),

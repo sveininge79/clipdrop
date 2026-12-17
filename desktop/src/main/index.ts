@@ -51,6 +51,7 @@ interface AppSnapshot {
   pairing: PairingInfo;
   update: UpdateState;
   appVersion: string;
+  relayVersion?: string;
 }
 
 /** Deduplicates incoming drops by dropId across Local Wi-Fi + Cloudflare Relay (2-min TTL). */
@@ -79,6 +80,7 @@ let updater: ClipDropUpdater;
 const hashGuard = new ClipboardHashGuard();
 const dropDeduper = new DropIdDeduplicator();
 let lastTransferError: string | undefined;
+let relayVersion: string | undefined;
 let lastProbedClipboardUrl = "";
 let isQuitting = false;
 
@@ -93,9 +95,13 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     store = new ClipDropStore();
     relay = new RelayClient(store.getConfig());
-    localServer = new LocalLanServer(store.getConfig(), async (meta, bytes) => {
-      return processIncomingDropUnified(meta, bytes, false);
-    });
+    localServer = new LocalLanServer(
+      store.getConfig(),
+      async (meta, bytes) => {
+        return processIncomingDropUnified(meta, bytes, false);
+      },
+      app.getVersion(),
+    );
     localServer.on("presence", () => {
       updateTrayVisuals();
       void broadcastSnapshot();
@@ -342,8 +348,13 @@ function getMergedDevices(): DeviceInfo[] {
 }
 
 function wireRelayEvents(): void {
-  relay.on("state", () => {
+  relay.on("state", (state: ConnectionState) => {
     updateTrayVisuals();
+    if (state === "connected" && store.getConfig().relayUrl) {
+      void refreshRelayVersion(store.getConfig().relayUrl);
+    } else if (state !== "connected") {
+      relayVersion = undefined;
+    }
     void broadcastSnapshot();
   });
 
@@ -507,6 +518,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     pairing,
     update: updater ? updater.getState() : { status: "idle" },
     appVersion: app.getVersion(),
+    relayVersion,
   };
 }
 
@@ -521,6 +533,8 @@ async function broadcastSnapshot(): Promise<void> {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle("clipdrop:get-version", () => app.getVersion());
+
   ipcMain.handle("clipdrop:get-state", async () => {
     return buildSnapshot();
   });
@@ -824,11 +838,38 @@ async function verifyCloudflareRelayHealth(baseUrl: string): Promise<boolean> {
       signal: controller.signal,
     });
     if (!res.ok) return false;
-    const data = (await res.json()) as { ok?: boolean; service?: string };
-    return data.ok === true && data.service === "clipdrop-relay";
+    const data = (await res.json()) as { ok?: boolean; service?: string; version?: string };
+    if (data.ok === true && data.service === "clipdrop-relay") {
+      if (typeof data.version === "string" && data.version) {
+        relayVersion = data.version;
+      }
+      return true;
+    }
+    return false;
   } catch {
     return false;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function refreshRelayVersion(rawUrl: string): Promise<void> {
+  try {
+    const base = normalizeRelayUrl(rawUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(`${base}/health`, { method: "GET", signal: controller.signal });
+      if (!res.ok) return;
+      const data = (await res.json()) as { version?: string };
+      if (typeof data.version === "string" && data.version && data.version !== relayVersion) {
+        relayVersion = data.version;
+        void broadcastSnapshot();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // ignore
   }
 }

@@ -3,6 +3,8 @@
  * Zero external CDN dependencies; works on restricted networks (HTTPS/WSS 443).
  */
 
+import { APP_VERSION } from "./version";
+
 /**
  * Paste your public iCloud Shortcut link here once you create the 1-URL ClipDrop Shortcut on your iPhone.
  * Example: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef"
@@ -374,7 +376,7 @@ export const PWA_HTML = `<!doctype html>
       <div class="brand">
         <div class="logo">C</div>
         <div>
-          <h1>ClipDrop</h1>
+          <h1>ClipDrop <span style="font-size:11px; font-weight:600; color:var(--muted); margin-left:4px;">v${APP_VERSION}</span></h1>
           <div class="status-row">
             <span id="statusPill" class="pill pill-slate">
               <span class="pill-dot"></span>
