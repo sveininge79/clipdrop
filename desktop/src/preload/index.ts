@@ -5,7 +5,8 @@ export interface ClipDropBridge {
   updateConfig: (patch: Record<string, unknown>) => Promise<unknown>;
   joinRoom: (pairingInput: string) => Promise<unknown>;
   generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
-  sendClipboard: () => Promise<{ ok: boolean; error?: string }>;
+  sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
+  openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -24,6 +25,7 @@ const api: ClipDropBridge = {
   joinRoom: (pairingInput) => ipcRenderer.invoke("clipdrop:join-room", pairingInput),
   generatePin: () => ipcRenderer.invoke("clipdrop:generate-pin"),
   sendClipboard: () => ipcRenderer.invoke("clipdrop:send-clipboard"),
+  openExternal: (url) => ipcRenderer.invoke("clipdrop:open-external", url),
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),

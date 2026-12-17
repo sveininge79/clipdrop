@@ -356,6 +356,17 @@ export const PWA_HTML = `<!doctype html>
           <div class="muted">Supports batch camera-roll uploads • Instant Ctrl+V on Windows</div>
         </label>
 
+        <div class="card">
+          <h2>Send Text or Link</h2>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <textarea id="textDropInput" class="input" rows="2" placeholder="Paste a URL or text snippet to send to your PC…" style="resize:vertical; font-family:inherit;"></textarea>
+            <div style="display:flex; gap:8px;">
+              <button id="pasteAndSendBtn" class="btn btn-primary" style="flex:1;">Paste &amp; Send</button>
+              <button id="sendTextBtn" class="btn" style="flex:1;">Send Text</button>
+            </div>
+          </div>
+        </div>
+
         <div id="uploadsCard" class="card hidden">
           <h2>Recent Transfers</h2>
           <div id="uploadsList" class="list"></div>
@@ -648,8 +659,16 @@ export const PWA_HTML = `<!doctype html>
         for (const u of entries) {
           const row = document.createElement("div");
           row.className = "item";
-          const img = document.createElement("img");
-          img.src = u.previewUrl;
+          if (u.previewUrl) {
+            const img = document.createElement("img");
+            img.src = u.previewUrl;
+            row.appendChild(img);
+          } else {
+            const iconBox = document.createElement("div");
+            iconBox.style.cssText = "width:54px;height:54px;border-radius:8px;background:#0d1320;border:1px solid var(--border);display:grid;place-items:center;font-size:22px;flex-shrink:0;";
+            iconBox.textContent = u.isUrl ? "🔗" : "📝";
+            row.appendChild(iconBox);
+          }
           const body = document.createElement("div");
           body.className = "item-body";
           const title = document.createElement("div");
@@ -657,7 +676,7 @@ export const PWA_HTML = `<!doctype html>
           title.textContent = u.filename;
           const sub = document.createElement("div");
           sub.className = "item-sub";
-          sub.textContent = Math.max(1, Math.round(u.size / 1024)) + " KB";
+          sub.textContent = u.subtitle || (Math.max(1, Math.round(u.size / 1024)) + " KB");
           body.append(title, sub);
           if (u.errorDetail) {
             const errEl = document.createElement("div");
@@ -669,8 +688,17 @@ export const PWA_HTML = `<!doctype html>
           const badge = document.createElement("span");
           badge.className = "pill pill-" + u.tone;
           badge.textContent = u.statusText;
-          row.append(img, body, badge);
+          row.append(body, badge);
           list.appendChild(row);
+        }
+      }
+
+      function isHttpUrl(str) {
+        try {
+          const u = new URL((str || "").trim());
+          return u.protocol === "https:" || u.protocol === "http:";
+        } catch {
+          return false;
         }
       }
 
@@ -682,6 +710,47 @@ export const PWA_HTML = `<!doctype html>
         for (const item of feedItems) {
           const card = document.createElement("div");
           card.className = "feed-card";
+
+          if (item.kind === "text") {
+            const textBox = document.createElement("div");
+            textBox.style.cssText = "padding:12px 14px; background:#0b101b; font-size:13.5px; line-height:1.45; word-break:break-word; max-height:180px; overflow-y:auto; white-space:pre-wrap; border-bottom:1px solid var(--border);";
+            textBox.textContent = item.textContent;
+            card.appendChild(textBox);
+
+            const footer = document.createElement("div");
+            footer.className = "feed-footer";
+            const info = document.createElement("div");
+            info.innerHTML =
+              '<div style="font-weight:600; font-size:13.5px;">💻 ' +
+              escapeHtml(item.fromDeviceName) +
+              '</div><div class="muted" style="font-size:12px;">' +
+              new Date(item.createdAt).toLocaleTimeString() +
+              "</div>";
+
+            const actions = document.createElement("div");
+            actions.style.cssText = "display:flex; gap:6px;";
+            if (isHttpUrl(item.textContent)) {
+              const openLink = document.createElement("a");
+              openLink.href = item.textContent.trim();
+              openLink.target = "_blank";
+              openLink.rel = "noopener noreferrer";
+              openLink.className = "btn btn-sm";
+              openLink.style.textDecoration = "none";
+              openLink.textContent = "Open Link";
+              actions.appendChild(openLink);
+            }
+            const copyBtn = document.createElement("button");
+            copyBtn.className = "btn btn-sm btn-primary";
+            copyBtn.textContent = "Copy";
+            copyBtn.onclick = () => copyText(item.textContent, "Text");
+            actions.appendChild(copyBtn);
+
+            footer.append(info, actions);
+            card.appendChild(footer);
+            list.appendChild(card);
+            continue;
+          }
+
           const img = document.createElement("img");
           img.src = item.url;
           const footer = document.createElement("div");
@@ -811,10 +880,30 @@ export const PWA_HTML = `<!doctype html>
             const entry = inFlight.get(msg.dropId);
             inFlight.delete(msg.dropId);
             if (!entry || entry.received !== entry.chunks.length) return;
+            const mime = (entry.meta.mimeType || "image/png").toLowerCase();
+            if (mime.startsWith("text/")) {
+              const totalLen = entry.chunks.reduce((s, c) => s + c.byteLength, 0);
+              const combined = new Uint8Array(totalLen);
+              let off = 0;
+              for (const c of entry.chunks) { combined.set(c, off); off += c.byteLength; }
+              const textContent = dec.decode(combined);
+              feedItems.unshift({
+                id: entry.meta.dropId,
+                kind: "text",
+                textContent,
+                fromDeviceName: entry.meta.fromDeviceName || "Windows PC",
+                createdAt: entry.meta.createdAt || Date.now(),
+              });
+              if (feedItems.length > 25) feedItems.pop();
+              renderFeed();
+              showToast("New text from " + (entry.meta.fromDeviceName || "PC"));
+              return;
+            }
             const blob = new Blob(entry.chunks, { type: entry.meta.mimeType || "image/png" });
             const url = URL.createObjectURL(blob);
             feedItems.unshift({
               id: entry.meta.dropId,
+              kind: "image",
               fromDeviceName: entry.meta.fromDeviceName || "Windows PC",
               filename: entry.meta.filename || "snip.png",
               mimeType: entry.meta.mimeType || "image/png",
@@ -824,7 +913,7 @@ export const PWA_HTML = `<!doctype html>
             });
             if (feedItems.length > 25) {
               const removed = feedItems.pop();
-              if (removed) URL.revokeObjectURL(removed.url);
+              if (removed && removed.url) URL.revokeObjectURL(removed.url);
             }
             renderFeed();
             showToast("New snip from " + (entry.meta.fromDeviceName || "PC"));
@@ -935,6 +1024,73 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
+      async function sendTextDrop(rawText) {
+        const text = (rawText || "").trim();
+        if (!text) {
+          showToast("Enter or paste text first");
+          return;
+        }
+        if (!creds) {
+          showToast("Pair your iPhone first");
+          return;
+        }
+        const localId = randomId("txt");
+        const isUrl = isHttpUrl(text);
+        uploads.set(localId, {
+          filename: text.length > 60 ? text.slice(0, 60) + "…" : text,
+          size: text.length,
+          subtitle: isUrl ? "Link" : text.length + " chars",
+          isUrl,
+          previewUrl: "",
+          tone: "slate",
+          statusText: "Sending…",
+          errorDetail: "",
+        });
+        renderUploads();
+
+        try {
+          const res = await fetch("/api/drop", {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+              "X-Target-Device": selectedTarget,
+              "X-Source": "mobile",
+              "X-Device-Id": creds.deviceId,
+              "X-Device-Name": "iPhone",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ text }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch {}
+          const u = uploads.get(localId);
+          if (!u) return;
+
+          if (res.ok && data && data.status === "delivered") {
+            const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
+            u.tone = "green";
+            u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+          } else if (res.status === 202 && data && data.status === "queued") {
+            u.tone = "amber";
+            u.statusText = "Queued (60s)";
+          } else {
+            u.tone = "red";
+            u.statusText = "Failed";
+            u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+          }
+          renderUploads();
+        } catch (err) {
+          const u = uploads.get(localId);
+          if (u) {
+            u.tone = "red";
+            u.statusText = "Failed";
+            u.errorDetail = err && err.message ? err.message : "Network error";
+            renderUploads();
+          }
+        }
+      }
+
       // Wire UI events
       document.querySelectorAll(".tab").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1016,6 +1172,30 @@ export const PWA_HTML = `<!doctype html>
         if (ws) { try { ws.close(1000, "Unpaired"); } catch {} ws = null; }
         renderViews();
         showToast("Unpaired");
+      });
+
+      $("sendTextBtn").addEventListener("click", () => {
+        const val = $("textDropInput").value;
+        if (!val.trim()) {
+          showToast("Type or paste text first");
+          return;
+        }
+        $("textDropInput").value = "";
+        void sendTextDrop(val);
+      });
+
+      $("pasteAndSendBtn").addEventListener("click", async () => {
+        try {
+          const clipText = await navigator.clipboard.readText();
+          if (!clipText || !clipText.trim()) {
+            showToast("Clipboard has no text");
+            return;
+          }
+          void sendTextDrop(clipText);
+        } catch {
+          showToast("Tap inside the box and paste (iOS clipboard prompt)");
+          $("textDropInput").focus();
+        }
       });
 
       // Snapshot FileList BEFORE resetting input.value (fixes iOS Safari FileList invalidation!)

@@ -1,20 +1,25 @@
 import {
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   app,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   powerMonitor,
   screen,
+  shell,
 } from "electron";
 import crypto from "node:crypto";
 import path from "node:path";
 import { ClipboardWatcher, type CapturedClipboardSnip } from "./clipboard-watcher";
 import {
   ClipboardHashGuard,
+  createLocalTextDrop,
   processIncomingDrop,
+  processIncomingTextDrop,
   processLocalClipboardSnip,
   recopyHistoryItemToClipboard,
 } from "./image-pipeline";
@@ -85,6 +90,19 @@ if (!gotLock) {
     clipboardWatcher.start();
     updater.start();
     updateTrayVisuals();
+
+    // Global shortcut to toggle ClipDrop Recent History popover from anywhere on Windows
+    try {
+      globalShortcut.register("CommandOrControl+Shift+Alt+V", () => {
+        togglePopover();
+      });
+    } catch {
+      // Ignore if OS shortcut registration is unavailable
+    }
+  });
+
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
   });
 
   app.on("window-all-closed", () => {
@@ -281,6 +299,17 @@ async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer):
   }
 
   try {
+    const isText = (meta.mimeType || "").toLowerCase().startsWith("text/");
+    if (isText) {
+      const historyItem = processIncomingTextDrop(bytes, meta, hashGuard);
+      lastTransferError = undefined;
+      store.addHistoryItem(historyItem);
+      relay.sendAck(meta.dropId, "copied");
+      showDropNotification(cfg, historyItem.fromDeviceName, true);
+      void broadcastSnapshot();
+      return;
+    }
+
     const result = await processIncomingDrop(
       bytes,
       meta,
@@ -291,12 +320,29 @@ async function handleIncomingDrop(meta: RelayedDropStartMessage, bytes: Buffer):
     lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
     relay.sendAck(meta.dropId, "copied");
+    showDropNotification(cfg, result.historyItem.fromDeviceName, false);
     void broadcastSnapshot();
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to process image";
+    const message = err instanceof Error ? err.message : "Failed to process drop";
     lastTransferError = `Incoming drop failed: ${message}`;
     relay.sendAck(meta.dropId, "error", message);
     void broadcastSnapshot();
+  }
+}
+
+function showDropNotification(cfg: AppConfig, fromDeviceName: string, isText: boolean): void {
+  if (!cfg.notifications) return;
+  if (!Notification.isSupported()) return;
+  try {
+    new Notification({
+      title: "ClipDrop",
+      body: isText
+        ? `Text copied from ${fromDeviceName} — ready to Ctrl+V`
+        : `Image copied from ${fromDeviceName} — ready to Ctrl+V`,
+      silent: true,
+    }).show();
+  } catch {
+    // Ignore OS notification failures
   }
 }
 
@@ -481,33 +527,66 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:send-clipboard", async () => {
-    const img = clipboard.readImage();
-    if (img.isEmpty()) {
-      return { ok: false, error: "No image currently on Windows clipboard" };
-    }
     const cfg = store.getConfig();
-    try {
-      const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
-      clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
+    const img = clipboard.readImage();
+    if (!img.isEmpty()) {
+      try {
+        const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
+        clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
+        store.addHistoryItem(processed.historyItem);
+        const sent = relay.sendDrop(processed.uploadPng, {
+          dropId: processed.dropId,
+          mimeType: "image/png",
+          sha256: processed.sha256,
+          filename: processed.historyItem.filename,
+          targetDeviceId: "all",
+          source: "desktop",
+        });
+        lastTransferError = sent ? undefined : "Saved to History, but relay is offline";
+        void broadcastSnapshot();
+        return sent
+          ? { ok: true, kind: "image" }
+          : { ok: false, error: "Saved to History, but relay is not connected" };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to send clipboard image";
+        lastTransferError = msg;
+        void broadcastSnapshot();
+        return { ok: false, error: msg };
+      }
+    }
+
+    const text = clipboard.readText().trim();
+    if (text.length > 0) {
+      const processed = createLocalTextDrop(text, cfg);
       store.addHistoryItem(processed.historyItem);
-      const sent = relay.sendDrop(processed.uploadPng, {
+      const sent = relay.sendDrop(processed.utf8Buffer, {
         dropId: processed.dropId,
-        mimeType: "image/png",
+        mimeType: "text/plain; charset=utf-8",
         sha256: processed.sha256,
-        filename: processed.historyItem.filename,
+        filename: "clip.txt",
         targetDeviceId: "all",
         source: "desktop",
       });
       lastTransferError = sent ? undefined : "Saved to History, but relay is offline";
       void broadcastSnapshot();
       return sent
-        ? { ok: true }
+        ? { ok: true, kind: "text" }
         : { ok: false, error: "Saved to History, but relay is not connected" };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to send clipboard";
-      lastTransferError = msg;
-      void broadcastSnapshot();
-      return { ok: false, error: msg };
+    }
+
+    return { ok: false, error: "Clipboard has no image or text" };
+  });
+
+  ipcMain.handle("clipdrop:open-external", async (_event, rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return { ok: false, error: "Only http/https URLs can be opened" };
+      }
+      await shell.openExternal(parsed.toString());
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Invalid URL" };
     }
   });
 

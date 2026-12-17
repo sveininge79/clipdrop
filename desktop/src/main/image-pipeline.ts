@@ -137,6 +137,7 @@ export async function processIncomingDrop(
 
   const historyItem: DropHistoryItem = {
     id: meta.dropId,
+    kind: "image",
     filename: meta.filename || `clipdrop-${new Date(meta.createdAt).toISOString().slice(11, 19).replace(/:/g, "")}.png`,
     mimeType: "image/png",
     width: finalSize.width,
@@ -157,11 +158,75 @@ export async function processIncomingDrop(
   };
 }
 
+export function processIncomingTextDrop(
+  rawBytes: Buffer,
+  meta: RelayedDropStartMessage,
+  hashGuard: ClipboardHashGuard,
+): DropHistoryItem {
+  const textContent = rawBytes.toString("utf8");
+  const sha256 = sha256Buffer(rawBytes);
+  hashGuard.remember(sha256);
+  clipboard.writeText(textContent);
+
+  return {
+    id: meta.dropId,
+    kind: "text",
+    textContent,
+    filename: meta.filename || "clip.txt",
+    mimeType: "text/plain; charset=utf-8",
+    width: 0,
+    height: 0,
+    byteLength: rawBytes.byteLength,
+    sha256,
+    fromDeviceName: meta.fromDeviceName || "iPhone",
+    source: meta.source,
+    createdAt: meta.createdAt || Date.now(),
+    localFilePath: "",
+    thumbnailDataUrl: "",
+  };
+}
+
+export function createLocalTextDrop(
+  textContent: string,
+  config: AppConfig,
+): { dropId: string; utf8Buffer: Buffer; sha256: string; historyItem: DropHistoryItem } {
+  const utf8Buffer = Buffer.from(textContent, "utf8");
+  const sha256 = sha256Buffer(utf8Buffer);
+  const dropId = crypto.randomUUID();
+  const createdAt = Date.now();
+
+  const historyItem: DropHistoryItem = {
+    id: dropId,
+    kind: "text",
+    textContent,
+    filename: "clip.txt",
+    mimeType: "text/plain; charset=utf-8",
+    width: 0,
+    height: 0,
+    byteLength: utf8Buffer.byteLength,
+    sha256,
+    fromDeviceName: config.deviceName,
+    source: "desktop",
+    createdAt,
+    localFilePath: "",
+    thumbnailDataUrl: "",
+  };
+
+  return { dropId, utf8Buffer, sha256, historyItem };
+}
+
 export function recopyHistoryItemToClipboard(
   item: DropHistoryItem,
   hashGuard: ClipboardHashGuard,
 ): boolean {
-  if (!fs.existsSync(item.localFilePath)) return false;
+  if (item.kind === "text") {
+    if (typeof item.textContent !== "string") return false;
+    hashGuard.remember(sha256Buffer(Buffer.from(item.textContent, "utf8")));
+    clipboard.writeText(item.textContent);
+    return true;
+  }
+
+  if (!item.localFilePath || !fs.existsSync(item.localFilePath)) return false;
   const pngBuffer = fs.readFileSync(item.localFilePath);
   const img = nativeImage.createFromBuffer(pngBuffer);
   if (img.isEmpty()) return false;
@@ -215,6 +280,7 @@ export function processLocalClipboardSnip(
 
   const historyItem: DropHistoryItem = {
     id: dropId,
+    kind: "image",
     filename,
     mimeType: "image/png",
     width: finalSize.width,

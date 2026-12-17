@@ -385,7 +385,38 @@ async function run() {
   const mobile2Auth = await mobile2.nextJsonMatching((m) => m.type === "auth:ok");
   const mobileCount = mobile2Auth.devices.filter((d) => d.deviceId === "iphone-16").length;
   assert.equal(mobileCount, 1, "Expected exactly 1 entry for duplicate mobile deviceId");
-  console.log("  [9/9] 6-char pairing PIN (one-time) + duplicate deviceId eviction OK");
+  console.log("  [9/10] 6-char pairing PIN (one-time) + duplicate deviceId eviction OK");
+
+  // 10. Two-way text/link sync via POST /api/drop (JSON { text }) -> Desktop ACK
+  const linkText = "https://developers.cloudflare.com/durable-objects/";
+  const desktopTextPromise = desktopWoke.receiveDrop();
+  const textHttpPromise = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "X-Source": "mobile",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: linkText }),
+  });
+
+  const receivedText = await desktopTextPromise;
+  assert.ok(receivedText.meta.mimeType.startsWith("text/plain"));
+  assert.equal(new TextDecoder().decode(receivedText.bytes), linkText);
+  desktopWoke.ws.send(
+    JSON.stringify({
+      type: "drop:ack",
+      dropId: receivedText.meta.dropId,
+      status: "copied",
+    }),
+  );
+
+  const textRes = await textHttpPromise;
+  assert.equal(textRes.status, 200);
+  const textBody = await textRes.json();
+  assert.equal(textBody.status, "delivered");
+  console.log("  [10/10] Two-way text/link sync (JSON POST /api/drop -> ACK) OK");
 
   desktopWoke.ws.close();
   mobile2.ws.close();

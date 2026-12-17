@@ -14,12 +14,15 @@ export interface AppConfig {
   shareSnips: boolean;
   autoStart: boolean;
   autoResize1080p: boolean;
+  notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
 }
 
 export interface DropHistoryItem {
   id: string;
+  kind?: "image" | "text";
+  textContent?: string;
   filename: string;
   mimeType: string;
   width: number;
@@ -135,6 +138,7 @@ export class ClipDropStore {
       shareSnips: true,
       autoStart: false,
       autoResize1080p: true,
+      notifications: true,
       saveToFolder: false,
       saveFolderPath: defaultSaveDir,
     };
@@ -167,7 +171,12 @@ export class ClipDropStore {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.historyIndexPath, "utf8")) as DropHistoryItem[];
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item) => item && typeof item.id === "string" && fs.existsSync(item.localFilePath));
+      return parsed.filter(
+        (item) =>
+          item &&
+          typeof item.id === "string" &&
+          (item.kind === "text" || (item.localFilePath && fs.existsSync(item.localFilePath))),
+      );
     } catch {
       return [];
     }

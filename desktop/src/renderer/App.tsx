@@ -123,9 +123,19 @@ export function App() {
   const handleSendClipboard = async () => {
     const res = await window.clipdrop.sendClipboard();
     if (res.ok) {
-      showToast("Clipboard image sent ✓");
+      showToast(res.kind === "text" ? "Clipboard text sent ✓" : "Clipboard image sent ✓");
     } else {
-      showToast(res.error || "No image on clipboard");
+      showToast(res.error || "Clipboard is empty");
+    }
+  };
+
+  const isHttpUrl = (value?: string): boolean => {
+    if (!value) return false;
+    try {
+      const u = new URL(value.trim());
+      return u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+      return false;
     }
   };
 
@@ -340,25 +350,93 @@ export function App() {
                   </button>
                 </div>
                 <div className="history-grid">
-                  {history.map((item) => (
-                    <button
-                      key={item.id}
-                      className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
-                      onClick={() => void handleRecopy(item)}
-                      title={`${item.filename} (${item.width}×${item.height})`}
-                    >
-                      <img src={item.thumbnailDataUrl} alt={item.filename} />
-                      <div className="thumb-meta">
-                        <span className="thumb-from">
-                          {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
-                          {item.fromDeviceName}
-                        </span>
-                        <span className="thumb-dim">
-                          {copiedId === item.id ? "Copied ✓" : `${item.width}×${item.height}`}
-                        </span>
+                  {history.map((item) => {
+                    const isText = item.kind === "text";
+                    const isLink = isText && isHttpUrl(item.textContent);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
+                        onClick={() => void handleRecopy(item)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void handleRecopy(item);
+                          }
+                        }}
+                        title={
+                          isText
+                            ? item.textContent || "Text drop"
+                            : `${item.filename} (${item.width}×${item.height})`
+                        }
+                      >
+                        {isText ? (
+                          <div
+                            style={{
+                              height: 108,
+                              padding: "10px 10px 8px",
+                              background: "#0b101b",
+                              color: isLink ? "#7dd3fc" : "#dbe4f3",
+                              fontSize: 11.5,
+                              lineHeight: 1.4,
+                              overflow: "hidden",
+                              wordBreak: "break-word",
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "-webkit-box",
+                                WebkitLineClamp: 4,
+                                WebkitBoxOrient: "vertical",
+                                overflow: "hidden",
+                              }}
+                            >
+                              {item.textContent}
+                            </div>
+                            {isLink && (
+                              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                                <button
+                                  className="link-btn"
+                                  style={{ fontSize: 11, padding: "1px 4px" }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (item.textContent) {
+                                      void window.clipdrop.openExternal(item.textContent);
+                                    }
+                                  }}
+                                  title="Open link in browser"
+                                >
+                                  Open ↗
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <img src={item.thumbnailDataUrl} alt={item.filename} />
+                        )}
+                        <div className="thumb-meta">
+                          <span className="thumb-from">
+                            {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
+                            {item.fromDeviceName}
+                          </span>
+                          <span className="thumb-dim">
+                            {copiedId === item.id
+                              ? "Copied ✓"
+                              : isText
+                                ? isLink
+                                  ? "Link"
+                                  : "Text"
+                                : `${item.width}×${item.height}`}
+                          </span>
+                        </div>
                       </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -527,6 +605,18 @@ export function App() {
 
               <label className="toggle-row">
                 <div>
+                  <div className="toggle-title">Windows Notifications</div>
+                  <div className="muted">Show toast when an image or text lands on clipboard</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.notifications}
+                  onChange={(e) => void patchConfig({ notifications: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
                   <div className="toggle-title">Auto-resize (1080p max width)</div>
                   <div className="muted">Faster Ctrl+V into AI chats and IDEs</div>
                 </div>
@@ -596,6 +686,26 @@ export function App() {
                 Updating this reconnects automatically and updates the pairing QR code.
               </p>
               {settingsError && <div className="error-text">{settingsError}</div>}
+            </div>
+
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div className="toggle-title">Global Hotkey</div>
+                <div className="muted">Toggle Recent History from anywhere on Windows</div>
+              </div>
+              <code
+                style={{
+                  background: "#0c1018",
+                  border: "1px solid #252f44",
+                  borderRadius: 6,
+                  padding: "4px 8px",
+                  fontSize: 11,
+                  color: "#7dd3fc",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Ctrl+Shift+Alt+V
+              </code>
             </div>
 
             <div className="footer-actions">

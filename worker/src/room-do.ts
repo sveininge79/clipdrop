@@ -849,7 +849,7 @@ export class RoomDO extends DurableObject<Env> {
       return Response.json({ ok: false, error: "Unauthorized" }, { status: 403 });
     }
 
-    const parsed = await parseIncomingImage(request);
+    const parsed = await parseIncomingPayload(request);
     if (!parsed.ok) {
       return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
     }
@@ -1177,13 +1177,54 @@ function extractBearerToken(request: Request): string | null {
   return match ? match[1].trim() : null;
 }
 
-async function parseIncomingImage(
+async function parseIncomingPayload(
   request: Request,
 ): Promise<
   | { ok: true; bytes: Uint8Array; mimeType: string; filename?: string }
   | { ok: false; status: number; error: string }
 > {
   const contentType = request.headers.get("Content-Type")?.toLowerCase() || "";
+
+  // JSON text/link drop: { text: "..." }
+  if (contentType.includes("application/json")) {
+    let body: { text?: unknown };
+    try {
+      body = (await request.json()) as { text?: unknown };
+    } catch {
+      return { ok: false, status: 400, error: "Invalid JSON body" };
+    }
+    if (typeof body.text !== "string" || body.text.trim().length === 0) {
+      return { ok: false, status: 400, error: "JSON body must include non-empty 'text' string" };
+    }
+    const bytes = new TextEncoder().encode(body.text);
+    if (bytes.byteLength > MAX_DROP_BYTES) {
+      return { ok: false, status: 413, error: `Text exceeds ${MAX_DROP_BYTES} bytes` };
+    }
+    return {
+      ok: true,
+      bytes,
+      mimeType: "text/plain; charset=utf-8",
+      filename: request.headers.get("X-Filename") || "clip.txt",
+    };
+  }
+
+  // Plain text / link drop
+  if (contentType.startsWith("text/plain")) {
+    const text = await request.text();
+    if (text.trim().length === 0) {
+      return { ok: false, status: 400, error: "Empty text body" };
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.byteLength > MAX_DROP_BYTES) {
+      return { ok: false, status: 413, error: `Text exceeds ${MAX_DROP_BYTES} bytes` };
+    }
+    return {
+      ok: true,
+      bytes,
+      mimeType: "text/plain; charset=utf-8",
+      filename: request.headers.get("X-Filename") || "clip.txt",
+    };
+  }
 
   if (contentType.includes("multipart/form-data")) {
     let formData: FormData;

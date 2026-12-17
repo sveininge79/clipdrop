@@ -10,6 +10,7 @@ export interface AppConfig {
   shareSnips: boolean;
   autoStart: boolean;
   autoResize1080p: boolean;
+  notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
 }
@@ -26,6 +27,8 @@ export interface DeviceInfo {
 
 export interface DropHistoryItem {
   id: string;
+  kind?: "image" | "text";
+  textContent?: string;
   filename: string;
   mimeType: string;
   width: number;
@@ -71,7 +74,8 @@ export interface ClipDropApi {
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
   joinRoom: (pairingInput: string) => Promise<AppSnapshot>;
   generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
-  sendClipboard: () => Promise<{ ok: boolean; error?: string }>;
+  sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
+  openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
