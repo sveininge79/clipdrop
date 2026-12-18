@@ -144,14 +144,17 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.20");
+  assert.equal(health.version, "0.1.21");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
   const pwaHtml = await pwaRes.text();
-  assert.ok(pwaHtml.includes("copyPairingHeaderBtn"), "PWA HTML should include Home Screen pairing handoff button");
+  assert.ok(pwaHtml.includes("copyPairingSettingsBtn"), "PWA HTML should include Settings Copy Pairing Code button");
+  assert.ok(pwaHtml.includes("copyPairingLinkSettingsBtn"), "PWA HTML should include Settings Copy Pairing Link button");
+  assert.ok(pwaHtml.includes("settingsBackBtn"), "PWA HTML should include full-view Settings Back button");
+  assert.ok(!pwaHtml.includes("copyPairingHeaderBtn"), "PWA header should no longer include Copy Code button");
   assert.ok(pwaHtml.includes("copyScAuth"), "PWA HTML should include iOS Shortcut copy buttons");
 
   const manifestRes = await fetch(`${RELAY_URL}/manifest.webmanifest`);

@@ -236,10 +236,10 @@ export const PWA_HTML = `<!doctype html>
     .app {
       max-width: 520px;
       margin: 0 auto;
-      padding: 14px 16px 32px;
+      padding: 12px 14px 28px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     .header {
       display: flex;
@@ -247,25 +247,37 @@ export const PWA_HTML = `<!doctype html>
       justify-content: space-between;
       gap: 10px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+    .brand-meta { min-width: 0; flex: 1; }
     .logo-img {
-      width: 36px; height: 36px; border-radius: 10px;
-      display: block; object-fit: cover;
+      width: 34px; height: 34px; border-radius: 9px;
+      display: block; object-fit: cover; flex-shrink: 0;
       box-shadow: 0 2px 10px rgba(56, 189, 248, 0.28);
     }
-    .brand h1 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
-    .status-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .brand h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; line-height: 1.2; }
+    .status-row {
+      display: flex; align-items: center; gap: 6px; margin-top: 3px;
+      flex-wrap: nowrap; min-width: 0;
+    }
     .pill {
       display: inline-flex; align-items: center; gap: 5px;
       font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      white-space: nowrap; flex-shrink: 0;
     }
-    .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .pill-truncate {
+      flex-shrink: 1; min-width: 0; max-width: 150px;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
     .pill-green { background: rgba(52, 211, 153, 0.15); color: var(--green); }
     .pill-blue { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
     .pill-amber { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
     .pill-red { background: rgba(248, 113, 113, 0.15); color: var(--red); }
     .pill-slate { background: rgba(139, 152, 178, 0.15); color: var(--muted); }
-    .header-actions { display: flex; gap: 6px; }
+    .header-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .icon-svg {
+      display: inline-block; vertical-align: -2px; flex-shrink: 0;
+    }
     .btn {
       border: 1px solid var(--border);
       background: var(--surface-2);
@@ -275,6 +287,10 @@ export const PWA_HTML = `<!doctype html>
       font-size: 13.5px;
       font-weight: 600;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
     }
     .btn:active { transform: scale(0.98); }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -282,6 +298,21 @@ export const PWA_HTML = `<!doctype html>
       background: var(--accent-strong);
       border-color: var(--accent-strong);
       color: #04131c;
+    }
+    .btn-outline {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+    .btn-outline:hover { color: var(--text); border-color: #3a4a6b; }
+    .btn-icon {
+      width: 36px; height: 36px; padding: 0; border-radius: 10px;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .btn-icon.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
     }
     .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
     .btn-danger {
@@ -293,9 +324,21 @@ export const PWA_HTML = `<!doctype html>
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 14px;
+      padding: 12px 14px;
     }
-    .card h2 { margin: 0 0 8px; font-size: 14.5px; font-weight: 600; }
+    .card h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+    .settings-view {
+      display: flex; flex-direction: column; gap: 12px;
+      min-height: calc(100vh - 110px);
+    }
+    .settings-topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .settings-section-title {
+      display: inline-flex; align-items: center; gap: 7px;
+      font-weight: 600; font-size: 13.5px; color: var(--text);
+    }
     .muted { color: var(--muted); font-size: 13px; line-height: 1.45; }
     .install-banner {
       display: flex;
@@ -371,13 +414,18 @@ export const PWA_HTML = `<!doctype html>
     .diag-fail { background: rgba(248, 113, 113, 0.18); color: var(--red); }
     .drop-zone {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 8px; padding: 28px 18px; border: 2px dashed #2e3d5c; border-radius: 16px;
+      gap: 5px; padding: 16px 14px; border: 2px dashed #2e3d5c; border-radius: 14px;
       background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), rgba(99, 102, 241, 0.04));
       text-align: center; cursor: pointer;
     }
     .drop-zone.dragover { border-color: var(--accent); background: rgba(56, 189, 248, 0.12); }
-    .drop-icon { font-size: 32px; }
-    .drop-title { font-size: 16px; font-weight: 700; }
+    .drop-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: rgba(56, 189, 248, 0.12); color: var(--accent);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .drop-title { font-size: 14.5px; font-weight: 700; }
+    .drop-sub { font-size: 12px; color: var(--muted); line-height: 1.3; }
     .list { display: flex; flex-direction: column; gap: 10px; }
     .item {
       display: flex; align-items: center; gap: 12px;
@@ -567,66 +615,99 @@ export const PWA_HTML = `<!doctype html>
     <header class="header">
       <div class="brand">
         <img src="/icon-192.png" alt="ClipDrop" class="logo-img" />
-        <div>
+        <div class="brand-meta">
           <h1>ClipDrop <span style="font-size:11px; font-weight:600; color:var(--muted); margin-left:4px;">v${APP_VERSION}</span></h1>
-          <div class="status-row" style="flex-wrap:wrap;">
-            <span id="statusPill" class="pill pill-slate">
+          <div class="status-row">
+            <span id="statusPill" class="pill pill-slate" title="Tap to check or retry Local Wi-Fi P2P">
               <span class="pill-dot"></span>
               <span id="statusText">Not Paired</span>
             </span>
-            <span id="transportBadge" class="pill pill-blue hidden">
-              <span class="pill-dot"></span>
-              <span id="transportText">Cloud (5G)</span>
-            </span>
-            <span id="selfDeviceBadge" class="pill pill-slate" style="cursor:pointer;" title="Tap to rename this device"></span>
+            <span id="selfDeviceBadge" class="pill pill-slate pill-truncate" style="cursor:pointer;" title="Tap to open Settings &amp; rename this device"></span>
           </div>
         </div>
       </div>
-      <div class="header-actions" style="display:flex; align-items:center; gap:6px;">
-        <button id="copyPairingHeaderBtn" class="btn btn-sm hidden" title="Copy pairing code">Copy Code</button>
-        <button id="deviceSettingsBtn" class="btn btn-sm" title="Device name &amp; settings" aria-label="Device Settings" style="padding:7px 9px;">⚙️</button>
+      <div class="header-actions">
+        <button id="deviceSettingsBtn" class="btn btn-icon" type="button" title="Settings" aria-label="Settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
       </div>
     </header>
 
-    <!-- Collapsible Device Settings Panel -->
-    <section id="deviceSettingsPanel" class="card hidden">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <div style="display:flex; align-items:center; gap:7px;">
-          <span id="deviceSettingsIcon" style="display:inline-flex; align-items:center;">📱</span>
-          <h2 style="margin:0;">Device Settings</h2>
+    <!-- Dedicated Full-View Settings Overlay (hides main page underneath) -->
+    <section id="deviceSettingsPanel" class="settings-view hidden" aria-label="Settings">
+      <div class="settings-topbar">
+        <button id="settingsBackBtn" class="btn btn-sm btn-outline" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          Back
+        </button>
+        <div style="display:flex; align-items:center; gap:7px; font-weight:700; font-size:15px;">
+          <span id="deviceSettingsIcon" style="display:inline-flex; align-items:center; color:var(--accent);"></span>
+          <span>Settings</span>
         </div>
-        <button id="closeDeviceSettingsBtn" class="btn btn-sm" type="button">Done</button>
-      </div>
-      <div class="muted" style="font-size:12px; margin-bottom:6px;">This Device's Name</div>
-      <div style="display:flex; gap:8px;">
-        <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, Svein's iPhone" autocomplete="off" />
-        <button id="saveDeviceNameBtn" class="btn btn-primary" type="button" style="white-space:nowrap;">Save</button>
-      </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px;">
-        <span id="detectedDeviceHint" class="muted" style="font-size:12px;">Detected: Mobile Device</span>
-        <button id="resetDeviceNameBtn" class="btn btn-sm" type="button" style="padding:4px 8px; font-size:11.5px;">Reset Default</button>
+        <button id="closeDeviceSettingsBtn" class="btn btn-sm btn-primary" type="button">Done</button>
       </div>
 
-      <div class="settings-divider"></div>
+      <!-- Device Name -->
+      <div class="card">
+        <div class="settings-section-title" style="margin-bottom:8px;">This Device's Name</div>
+        <div style="display:flex; gap:8px;">
+          <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, Svein's iPhone" autocomplete="off" />
+          <button id="saveDeviceNameBtn" class="btn btn-primary" type="button" style="white-space:nowrap;">Save</button>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px;">
+          <span id="detectedDeviceHint" class="muted" style="font-size:12px;">Detected: Mobile Device</span>
+          <button id="resetDeviceNameBtn" class="btn btn-sm btn-outline" type="button" style="padding:4px 8px; font-size:11.5px;">Reset Default</button>
+        </div>
+      </div>
+
+      <!-- Pairing & Room -->
+      <div id="settingsPairingSection" class="card hidden">
+        <div class="settings-section-title" style="margin-bottom:6px;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          Pairing &amp; Room
+        </div>
+        <div class="muted" style="font-size:12px; margin-bottom:10px;">
+          Copy your room credentials to pair another device or restore after adding to Home Screen.
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="copyPairingSettingsBtn" class="btn btn-sm btn-primary" type="button" style="flex:1;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Copy Pairing Code
+          </button>
+          <button id="copyPairingLinkSettingsBtn" class="btn btn-sm" type="button" style="flex:1;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            Copy Pairing Link
+          </button>
+        </div>
+      </div>
 
       <!-- Zero-Config iOS / iPadOS / Android Web Push Notifications -->
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-        <div>
-          <div style="font-weight:600; font-size:13.5px;">🔔 Push Notifications</div>
-          <div id="pushStatusHint" class="muted" style="font-size:12px;">Get notified on your lock screen when drops arrive while asleep</div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div>
+            <div class="settings-section-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              Push Notifications
+            </div>
+            <div id="pushStatusHint" class="muted" style="font-size:12px; margin-top:2px;">Get notified on your lock screen when drops arrive while asleep</div>
+          </div>
+          <button id="pushToggleBtn" class="btn btn-sm btn-primary" type="button" style="white-space:nowrap;">Enable</button>
         </div>
-        <button id="pushToggleBtn" class="btn btn-sm btn-primary" type="button" style="white-space:nowrap;">Enable</button>
+        <div id="iosPushHomeScreenHint" class="muted hidden" style="margin-top:8px; font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:7px 9px;">
+          Add ClipDrop to your Home Screen first to enable iOS Push Notifications.
+        </div>
       </div>
-      <div id="iosPushHomeScreenHint" class="muted hidden" style="margin-top:8px; font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:7px 9px;">
-        Add ClipDrop to your Home Screen first to enable iOS Push Notifications.
-      </div>
-
-      <div class="settings-divider"></div>
 
       <!-- System Health Diagnostics -->
-      <div>
+      <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div style="font-weight:600; font-size:13.5px;">🩺 System Health</div>
+          <div class="settings-section-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            System Health
+          </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button id="runSystemCheckBtn" class="btn btn-sm btn-primary" type="button">Run System Check</button>
             <button id="sendTestPushBtn" class="btn btn-sm" type="button">Send Test Push</button>
@@ -634,15 +715,16 @@ export const PWA_HTML = `<!doctype html>
         </div>
         <div id="diagResultsList" class="diag-list hidden"></div>
         <div id="diagReportActions" class="hidden" style="margin-top:8px; display:flex; justify-content:flex-end;">
-          <button id="copyDiagReportBtn" class="btn btn-sm" type="button">Copy Diagnostic Report</button>
+          <button id="copyDiagReportBtn" class="btn btn-sm btn-outline" type="button">Copy Diagnostic Report</button>
         </div>
       </div>
 
-      <div class="settings-divider"></div>
-
       <!-- Known Devices List (Forget old/stale devices) -->
-      <div>
-        <div style="font-weight:600; font-size:13px; margin-bottom:6px;">Known Devices in Room</div>
+      <div class="card">
+        <div class="settings-section-title" style="margin-bottom:8px;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          Known Devices in Room
+        </div>
         <div id="knownDevicesList" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
     </section>
@@ -718,28 +800,38 @@ export const PWA_HTML = `<!doctype html>
 
           <label id="dropZone" class="drop-zone">
             <input id="fileInput" type="file" accept="image/*" multiple class="hidden" />
-            <div class="drop-icon">📸</div>
+            <div class="drop-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </div>
             <div class="drop-title">Tap to Send Photos or Screenshots</div>
-            <div class="muted">Send between iPhone, iPad, Android &amp; Windows • Batch uploads supported</div>
+            <div class="drop-sub">Photos, screenshots, or batch uploads</div>
           </label>
 
           <div style="display:flex; gap:8px;">
-            <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:13px 12px; font-size:14px;">
-              📋 Paste &amp; Send
+            <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:11px 12px; font-size:13.5px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+              Paste &amp; Send
             </button>
-            <label class="btn" style="flex:1; padding:13px 10px; font-size:14px; text-align:center; cursor:pointer;">
+            <label class="btn" style="flex:1; padding:11px 10px; font-size:13.5px; cursor:pointer;">
               <input id="anyFileInput" type="file" multiple class="hidden" />
-              📄 Files
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              Files
             </label>
           </div>
 
           <div class="card">
             <h2>Send Text or Link</h2>
             <div style="display:flex; flex-direction:column; gap:8px;">
-              <textarea id="textDropInput" class="input" rows="2" placeholder="Paste a URL or text snippet to send to your devices…" style="resize:vertical; font-family:inherit;"></textarea>
+              <textarea id="textDropInput" class="input" rows="2" placeholder="Paste a URL or text snippet to send to your devices…" style="resize:vertical; font-family:inherit; padding:9px 11px;"></textarea>
               <div style="display:flex; gap:8px;">
-                <button id="pasteAndSendBtn" class="btn btn-primary" style="flex:1;">Paste &amp; Send</button>
-                <button id="sendTextBtn" class="btn" style="flex:1;">Send Text</button>
+                <button id="pasteIntoTextBtn" class="btn btn-outline" type="button" style="flex:0 0 auto; padding:9px 12px;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+                  Paste
+                </button>
+                <button id="sendTextBtn" class="btn btn-primary" type="button" style="flex:1; padding:9px 14px;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  Send Text
+                </button>
               </div>
             </div>
           </div>
@@ -786,7 +878,9 @@ export const PWA_HTML = `<!doctype html>
             </div>
           </div>
           <div id="historyEmpty" class="card" style="text-align:center; padding:32px 16px;">
-            <div style="font-size:30px; margin-bottom:6px;">🗂️</div>
+            <div style="color:var(--muted); margin-bottom:8px; display:inline-flex;" aria-hidden="true">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            </div>
             <div id="historyEmptyTitle" style="font-weight:600; margin-bottom:4px;">No Drops Yet</div>
             <div id="historyEmptySub" class="muted">Photos, files, text, and Windows <strong>Win+Shift+S</strong> snips sent between your devices will appear here automatically.</div>
           </div>
@@ -930,6 +1024,12 @@ export const PWA_HTML = `<!doctype html>
       let devices = [];
       let selectedTarget = "all";
       let historyFilter = "all"; // "all" | "received" | "sent"
+      let activeTab = "send";
+      let settingsOpen = false;
+      let iosBannerEligible = false;
+      let androidBannerEligible = false;
+      let connState = "unpaired"; // "unpaired" | "connecting" | "connected" | "reconnecting" | "error"
+      let connErrorLabel = "";
       const uploads = new Map();
       const historyItems = [];
       const inFlight = new Map();
@@ -975,7 +1075,15 @@ export const PWA_HTML = `<!doctype html>
         return prefix + "_" + Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
       }
 
-      const TABLET_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+      const TABLET_ICON_SVG = '<svg class="icon-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+      const PHONE_ICON_SVG = '<svg class="icon-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+      const DESKTOP_ICON_SVG = '<svg class="icon-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+      const BELL_ICON_SVG = '<svg class="icon-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+      const LINK_ICON_SVG = '<svg class="icon-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+      const TEXT_ICON_SVG = '<svg class="icon-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
+      const IMAGE_ICON_SVG = '<svg class="icon-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
+      const FILE_ICON_SVG = '<svg class="icon-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+      const LOADER_ICON_SVG = '<svg class="icon-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
 
       function detectPlatform() {
         const ua = navigator.userAgent || "";
@@ -1002,7 +1110,7 @@ export const PWA_HTML = `<!doctype html>
       }
 
       function getDeviceIconHtml(name) {
-        return isTabletName(name) ? TABLET_ICON_SVG : "📱";
+        return isTabletName(name) ? TABLET_ICON_SVG : PHONE_ICON_SVG;
       }
 
       function getDeviceName() {
@@ -1024,7 +1132,11 @@ export const PWA_HTML = `<!doctype html>
         const detected = detectDefaultDeviceName();
         const badge = $("selfDeviceBadge");
         if (badge) {
-          badge.innerHTML = getDeviceIconHtml(name) + " " + escapeHtml(name);
+          badge.innerHTML =
+            getDeviceIconHtml(name) +
+            '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
+            escapeHtml(name) +
+            "</span>";
         }
         const iconEl = $("deviceSettingsIcon");
         if (iconEl) iconEl.innerHTML = getDeviceIconHtml(name);
@@ -1075,6 +1187,17 @@ export const PWA_HTML = `<!doctype html>
           i: creds.roomId,
           t: creds.token,
         }));
+      }
+
+      function buildPairingLink() {
+        if (!creds) return "";
+        return (
+          location.origin +
+          "/#room=" +
+          encodeURIComponent(creds.roomId) +
+          "&token=" +
+          encodeURIComponent(creds.token)
+        );
       }
 
       function parsePairingString(raw) {
@@ -1149,6 +1272,11 @@ export const PWA_HTML = `<!doctype html>
         $("lightboxImg").classList.remove("zoomed");
       }
 
+      function syncInstallBannersVisibility() {
+        $("iosInstallBanner").classList.toggle("hidden", settingsOpen || !iosBannerEligible);
+        $("androidInstallBanner").classList.toggle("hidden", settingsOpen || !androidBannerEligible);
+      }
+
       function setupPlatformInstallUI() {
         const isStandalone =
           window.navigator.standalone === true ||
@@ -1158,7 +1286,8 @@ export const PWA_HTML = `<!doctype html>
         const isAndroid = /Android/i.test(ua);
 
         if (!isStandalone && isIos) {
-          $("iosInstallBanner").classList.remove("hidden");
+          iosBannerEligible = true;
+          syncInstallBannersVisibility();
         }
         selectOsTab(isAndroid ? "android" : "ios");
 
@@ -1170,14 +1299,16 @@ export const PWA_HTML = `<!doctype html>
           e.preventDefault();
           deferredInstallPrompt = e;
           if (!isStandalone) {
-            $("androidInstallBanner").classList.remove("hidden");
+            androidBannerEligible = true;
+            syncInstallBannersVisibility();
             $("androidInstallCardBtn").classList.remove("hidden");
           }
         });
 
         window.addEventListener("appinstalled", () => {
           deferredInstallPrompt = null;
-          $("androidInstallBanner").classList.add("hidden");
+          androidBannerEligible = false;
+          syncInstallBannersVisibility();
           $("androidInstallCardBtn").classList.add("hidden");
           showToast("ClipDrop installed — now in your Share menu ✓");
         });
@@ -1229,47 +1360,102 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
-      function setStatus(tone, text) {
+      function renderStatusPill() {
         const pill = $("statusPill");
-        pill.className = "pill pill-" + tone;
-        $("statusText").textContent = text;
+        const txt = $("statusText");
+        if (!pill || !txt) return;
+        if (!creds || connState === "unpaired") {
+          pill.className = "pill pill-slate";
+          pill.style.cursor = "default";
+          txt.textContent = "Not Paired";
+          return;
+        }
+        if (connState === "connected" && ws && ws.readyState === WebSocket.OPEN) {
+          const activeLanCount = getActiveLanPeersForTarget().length;
+          pill.className = "pill pill-green";
+          pill.style.cursor = "pointer";
+          txt.textContent = activeLanCount > 0 ? "Local Wi-Fi" : "Cloud (5G)";
+          return;
+        }
+        if (connState === "reconnecting") {
+          pill.className = "pill pill-amber";
+          pill.style.cursor = "default";
+          txt.textContent = "Reconnecting…";
+          return;
+        }
+        if (connState === "error") {
+          pill.className = "pill pill-red";
+          pill.style.cursor = "default";
+          txt.textContent = connErrorLabel || "Disconnected";
+          return;
+        }
+        pill.className = "pill pill-slate";
+        pill.style.cursor = "default";
+        txt.textContent = "Connecting…";
+      }
+
+      function setStatus(tone, text) {
+        if (tone === "green") {
+          connState = "connected";
+          connErrorLabel = "";
+        } else if (tone === "amber") {
+          connState = "reconnecting";
+          connErrorLabel = "";
+        } else if (tone === "red") {
+          connState = "error";
+          connErrorLabel = text || "Error";
+        } else if (text === "Not Paired") {
+          connState = "unpaired";
+          connErrorLabel = "";
+        } else {
+          connState = "connecting";
+          connErrorLabel = "";
+        }
+        renderStatusPill();
+      }
+
+      function setSettingsOpen(open, focusNameInput) {
+        settingsOpen = Boolean(open);
+        $("deviceSettingsPanel").classList.toggle("hidden", !settingsOpen);
+        $("deviceSettingsBtn").classList.toggle("active", settingsOpen);
+        $("settingsPairingSection").classList.toggle("hidden", !creds);
+        if (settingsOpen) {
+          $("pairedView").classList.add("hidden");
+          $("unpairedView").classList.add("hidden");
+          syncInstallBannersVisibility();
+          $("deviceNameInput").value = getDeviceName();
+          window.scrollTo(0, 0);
+          if (focusNameInput) {
+            $("deviceNameInput").focus();
+          }
+        } else {
+          renderViews();
+          syncInstallBannersVisibility();
+          if (creds) switchToTab(activeTab);
+        }
       }
 
       function renderViews() {
+        $("settingsPairingSection").classList.toggle("hidden", !creds);
         if (!creds) {
-          $("unpairedView").classList.remove("hidden");
           $("pairedView").classList.add("hidden");
-          $("copyPairingHeaderBtn").classList.add("hidden");
+          $("unpairedView").classList.toggle("hidden", settingsOpen);
           $("installGuideCopyRow").classList.add("hidden");
           setStatus("slate", "Not Paired");
           return;
         }
         $("unpairedView").classList.add("hidden");
-        $("pairedView").classList.remove("hidden");
-        $("copyPairingHeaderBtn").classList.remove("hidden");
+        $("pairedView").classList.toggle("hidden", settingsOpen);
         $("installGuideCopyRow").classList.remove("hidden");
         $("scUrl").textContent = location.origin + "/api/drop";
         $("scRoom").textContent = creds.roomId;
         $("scSingleUrl").textContent = location.origin + "/api/drop?room=" + creds.roomId + "&token=••••••••";
         renderTargets();
+        renderStatusPill();
       }
 
       function updateTransportBadge() {
-        const badge = $("transportBadge");
-        const txt = $("transportText");
-        if (!creds || !ws || ws.readyState !== WebSocket.OPEN) {
-          badge.classList.add("hidden");
-          return;
-        }
-        badge.classList.remove("hidden");
-        const activeLanCount = getActiveLanPeersForTarget().length;
-        if (activeLanCount > 0) {
-          badge.className = "pill pill-green";
-          txt.textContent = "Local LAN (Full Res)";
-        } else {
-          badge.className = "pill pill-blue";
-          txt.textContent = "Cloud (5G)";
-        }
+        renderStatusPill();
       }
 
       function getActiveLanPeersForTarget() {
@@ -1532,13 +1718,13 @@ export const PWA_HTML = `<!doctype html>
 
           const left = document.createElement("div");
           left.style.cssText = "display:flex; align-items:center; gap:7px; min-width:0;";
-          const iconHtml = dev.role === "desktop" ? "💻" : getDeviceIconHtml(dev.deviceName);
+          const iconHtml = dev.role === "desktop" ? DESKTOP_ICON_SVG : getDeviceIconHtml(dev.deviceName);
           left.innerHTML =
             '<span class="status-dot ' + (isOnline ? "status-dot-online" : "status-dot-asleep") + '"></span>' +
-            '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;">' +
+            '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; display:inline-flex; align-items:center; gap:5px;">' +
             iconHtml + " " + escapeHtml(dev.deviceName) +
-            '</span><span class="muted" style="font-size:11.5px;">' +
-            (isOnline ? "Online" : "Asleep") + (dev.hasPushSubscription ? " 🔔" : "") +
+            '</span><span class="muted" style="font-size:11.5px; display:inline-flex; align-items:center; gap:4px;">' +
+            (isOnline ? "Online" : "Asleep") + (dev.hasPushSubscription ? " " + BELL_ICON_SVG : "") +
             "</span>";
 
           const forgetBtn = document.createElement("button");
@@ -1606,8 +1792,8 @@ export const PWA_HTML = `<!doctype html>
             (isPaused ? " paused" : "") +
             (!isOnline ? " asleep" : "");
           const dotHtml = '<span class="status-dot ' + (isOnline ? "status-dot-online" : "status-dot-asleep") + '"></span>';
-          const iconHtml = dev.role === "desktop" ? "💻" : getDeviceIconHtml(dev.deviceName);
-          const suffix = isPaused ? " (Paused)" : !isOnline ? " (Asleep)" + (dev.hasPushSubscription ? " 🔔" : "") : "";
+          const iconHtml = dev.role === "desktop" ? DESKTOP_ICON_SVG : getDeviceIconHtml(dev.deviceName);
+          const suffix = isPaused ? " (Paused)" : !isOnline ? " (Asleep)" + (dev.hasPushSubscription ? " " + BELL_ICON_SVG : "") : "";
           btn.innerHTML = dotHtml + " " + iconHtml + " " + escapeHtml(dev.deviceName) + suffix;
           btn.onclick = () => { selectedTarget = dev.deviceId; renderTargets(); updateTransportBadge(); };
           container.appendChild(btn);
@@ -1650,8 +1836,8 @@ export const PWA_HTML = `<!doctype html>
             row.appendChild(img);
           } else {
             const iconBox = document.createElement("div");
-            iconBox.style.cssText = "width:54px;height:54px;border-radius:8px;background:#0d1320;border:1px solid var(--border);display:grid;place-items:center;font-size:22px;flex-shrink:0;";
-            iconBox.textContent = u.isUrl ? "🔗" : "📝";
+            iconBox.style.cssText = "width:54px;height:54px;border-radius:8px;background:#0d1320;border:1px solid var(--border);display:grid;place-items:center;color:var(--accent);flex-shrink:0;";
+            iconBox.innerHTML = u.isUrl ? LINK_ICON_SVG : TEXT_ICON_SVG;
             row.appendChild(iconBox);
           }
           const body = document.createElement("div");
@@ -2229,7 +2415,7 @@ export const PWA_HTML = `<!doctype html>
           card.className = "feed-card";
 
           const senderIcon =
-            item.fromRole === "desktop" ? "💻" : getDeviceIconHtml(item.fromDeviceName);
+            item.fromRole === "desktop" ? DESKTOP_ICON_SVG : getDeviceIconHtml(item.fromDeviceName);
           const dirBadge =
             item.direction === "sent"
               ? '<span class="pill pill-' + escapeHtml(item.tone || "green") + '" style="font-size:10.5px; padding:1px 6px;">' + escapeHtml(item.statusText || "Sent") + "</span>"
@@ -2287,7 +2473,7 @@ export const PWA_HTML = `<!doctype html>
             const fileTile = document.createElement("div");
             fileTile.style.cssText = "height:140px; padding:14px; background:#0b101b; border-bottom:1px solid var(--border); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; text-align:center;";
             fileTile.innerHTML =
-              '<div style="font-size:28px;">' + (item.loadingBlob ? "⏳" : item.kind === "image" ? "🖼️" : "📄") + "</div>" +
+              '<div style="color:var(--muted); display:inline-flex;">' + (item.loadingBlob ? LOADER_ICON_SVG : item.kind === "image" ? IMAGE_ICON_SVG : FILE_ICON_SVG) + "</div>" +
               '<div style="font-size:12.5px; font-weight:600; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.filename) + "</div>" +
               '<div class="muted" style="font-size:11.5px;">' + (item.loadingBlob ? "Loading preview…" : Math.max(1, Math.round((item.size || 0) / 1024)) + " KB") + "</div>";
             card.appendChild(fileTile);
@@ -2842,14 +3028,15 @@ export const PWA_HTML = `<!doctype html>
       }
 
       function switchToTab(target) {
-        const isShortcut = target === "shortcut";
-        document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+        activeTab = target || "send";
+        const isShortcut = activeTab === "shortcut";
+        document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
         $("dashboardLayout").classList.toggle("hidden", isShortcut);
         $("dashboardLayout").classList.toggle("workspace-active", !isShortcut);
         $("tab-shortcut").classList.toggle("hidden", !isShortcut);
         if (!isShortcut) {
-          $("tab-send").classList.toggle("hidden", target !== "send");
-          $("tab-history").classList.toggle("hidden", target !== "history");
+          $("tab-send").classList.toggle("hidden", activeTab !== "send");
+          $("tab-history").classList.toggle("hidden", activeTab !== "history");
         }
       }
 
@@ -2936,31 +3123,24 @@ export const PWA_HTML = `<!doctype html>
       }
 
       $("deviceSettingsBtn").addEventListener("click", () => {
-        const panel = $("deviceSettingsPanel");
-        const nowHidden = panel.classList.toggle("hidden");
-        if (!nowHidden) {
-          $("deviceNameInput").value = getDeviceName();
-          $("deviceNameInput").focus();
-        }
+        setSettingsOpen(!settingsOpen, false);
       });
       $("selfDeviceBadge").addEventListener("click", () => {
-        const panel = $("deviceSettingsPanel");
-        panel.classList.remove("hidden");
-        $("deviceNameInput").value = getDeviceName();
-        $("deviceNameInput").focus();
+        setSettingsOpen(true, true);
+      });
+      $("settingsBackBtn").addEventListener("click", () => {
+        setSettingsOpen(false, false);
       });
       $("closeDeviceSettingsBtn").addEventListener("click", () => {
-        $("deviceSettingsPanel").classList.add("hidden");
+        setSettingsOpen(false, false);
       });
       $("saveDeviceNameBtn").addEventListener("click", () => {
         applyDeviceRename($("deviceNameInput").value);
-        $("deviceSettingsPanel").classList.add("hidden");
       });
       $("deviceNameInput").addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
           applyDeviceRename($("deviceNameInput").value);
-          $("deviceSettingsPanel").classList.add("hidden");
         }
       });
       $("resetDeviceNameBtn").addEventListener("click", () => {
@@ -2970,7 +3150,8 @@ export const PWA_HTML = `<!doctype html>
         applyDeviceRename(def);
       });
 
-      $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
+      $("copyPairingSettingsBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
+      $("copyPairingLinkSettingsBtn").addEventListener("click", () => copyText(buildPairingLink(), "Pairing link"));
       $("copyPairingCardBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copySingleDropLinkBtn").addEventListener("click", () => copyText(buildSingleDropUrl(), "Drop link"));
@@ -2986,7 +3167,8 @@ export const PWA_HTML = `<!doctype html>
         deferredInstallPrompt.prompt();
         await deferredInstallPrompt.userChoice;
         deferredInstallPrompt = null;
-        $("androidInstallBanner").classList.add("hidden");
+        androidBannerEligible = false;
+        syncInstallBannersVisibility();
         $("androidInstallCardBtn").classList.add("hidden");
       }
 
@@ -3014,15 +3196,15 @@ export const PWA_HTML = `<!doctype html>
       $("copyScRoom").addEventListener("click", () => creds && copyText(creds.roomId, "X-Room-Id"));
       $("copyScAuth").addEventListener("click", () => creds && copyText("Bearer " + creds.token, "Authorization header"));
 
-      $("transportBadge").style.cursor = "pointer";
-      $("transportBadge").addEventListener("click", () => {
+      $("statusPill").addEventListener("click", () => {
+        if (!creds || connState !== "connected" || !ws || ws.readyState !== WebSocket.OPEN) return;
         if (getActiveLanPeersForTarget().length > 0) {
-          showToast("Local LAN P2P active (Full Res) ✓");
+          showToast("Local Wi-Fi P2P active (Full Res) ✓");
           return;
         }
         closeAllLanPeers();
         attemptLanPeeringForOnlinePcs();
-        showToast("Retrying LAN P2P… (" + lastRtcStep + ")");
+        showToast("Retrying Local Wi-Fi P2P… (" + lastRtcStep + ")");
       });
 
       $("clearUploadsHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
@@ -3111,8 +3293,31 @@ export const PWA_HTML = `<!doctype html>
         void smartPasteAndSend();
       });
 
-      $("pasteAndSendBtn").addEventListener("click", () => {
-        void smartPasteAndSend();
+      $("pasteIntoTextBtn").addEventListener("click", async () => {
+        const input = $("textDropInput");
+        if (!window.isSecureContext || !navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
+          showToast("Tap inside the box to paste text");
+          input.focus();
+          return;
+        }
+        try {
+          const clipText = await navigator.clipboard.readText();
+          if (!clipText || !clipText.trim()) {
+            showToast("Clipboard has no text");
+            input.focus();
+            return;
+          }
+          input.value = clipText;
+          input.focus();
+          showToast("Pasted into text box");
+        } catch (err) {
+          if (err && err.name === "NotAllowedError") {
+            showToast("Tap Paste when prompted, or paste directly in the box");
+          } else {
+            showToast("Tap inside the box to paste text");
+          }
+          input.focus();
+        }
       });
 
       // Snapshot FileList BEFORE resetting input.value (fixes iOS Safari FileList invalidation!)
@@ -3647,7 +3852,9 @@ export const PWA_HTML = `<!doctype html>
         navigator.serviceWorker.register("/sw.js").catch(() => {});
         navigator.serviceWorker.addEventListener("message", (event) => {
           if (event.data && event.data.type === "open_history") {
-            switchToTab("history");
+            activeTab = "history";
+            if (settingsOpen) setSettingsOpen(false, false);
+            else switchToTab("history");
           }
         });
       }
