@@ -57,6 +57,7 @@ export default {
           ok: true,
           service: "clipdrop-relay",
           version: APP_VERSION,
+          timestamp: Date.now(),
         }),
       );
     }
@@ -119,10 +120,11 @@ export default {
       return withCors(await stub.fetch(request));
     }
 
-    // Authenticated Web Push VAPID public key, Push subscription, & Forget Device endpoints
+    // Authenticated Web Push VAPID public key, Push subscription, Test Push, & Forget Device endpoints
     if (
       (request.method === "GET" && url.pathname === "/api/push/vapid-public-key") ||
       (request.method === "POST" && url.pathname === "/api/push/subscribe") ||
+      (request.method === "POST" && url.pathname === "/api/push/test") ||
       (request.method === "POST" && url.pathname === "/api/devices/forget")
     ) {
       const roomId =

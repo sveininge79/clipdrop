@@ -355,6 +355,20 @@ export const PWA_HTML = `<!doctype html>
       padding: 7px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
       font-size: 13px;
     }
+    .diag-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .diag-row {
+      display: flex; align-items: flex-start; gap: 8px;
+      padding: 7px 9px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 12px; line-height: 1.35;
+    }
+    .diag-badge {
+      width: 19px; height: 19px; border-radius: 999px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; margin-top: 1px;
+    }
+    .diag-pass { background: rgba(52, 211, 153, 0.18); color: var(--green); }
+    .diag-warn { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
+    .diag-fail { background: rgba(248, 113, 113, 0.18); color: var(--red); }
     .drop-zone {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 8px; padding: 28px 18px; border: 2px dashed #2e3d5c; border-radius: 16px;
@@ -605,6 +619,23 @@ export const PWA_HTML = `<!doctype html>
       </div>
       <div id="iosPushHomeScreenHint" class="muted hidden" style="margin-top:8px; font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:7px 9px;">
         Add ClipDrop to your Home Screen first to enable iOS Push Notifications.
+      </div>
+
+      <div class="settings-divider"></div>
+
+      <!-- System Health Diagnostics -->
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="font-weight:600; font-size:13.5px;">🩺 System Health</div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="runSystemCheckBtn" class="btn btn-sm btn-primary" type="button">Run System Check</button>
+            <button id="sendTestPushBtn" class="btn btn-sm" type="button">Send Test Push</button>
+          </div>
+        </div>
+        <div id="diagResultsList" class="diag-list hidden"></div>
+        <div id="diagReportActions" class="hidden" style="margin-top:8px; display:flex; justify-content:flex-end;">
+          <button id="copyDiagReportBtn" class="btn btn-sm" type="button">Copy Diagnostic Report</button>
+        </div>
       </div>
 
       <div class="settings-divider"></div>
@@ -908,6 +939,8 @@ export const PWA_HTML = `<!doctype html>
       const RTC_LAN_TIMEOUT_MS = 8000;
       const RTC_CONFIG = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
       let lastRtcStep = "idle";
+      let diagPingWaiter = null;
+      let lastDiagChecks = [];
 
       const $ = (id) => document.getElementById(id);
 
@@ -2280,6 +2313,12 @@ export const PWA_HTML = `<!doctype html>
             attemptLanPeeringForOnlinePcs();
           } else if (msg.type === "history_sync") {
             syncRoomHistoryFromServer(msg.items || []);
+          } else if (msg.type === "diag:pong") {
+            if (diagPingWaiter) {
+              const resolve = diagPingWaiter;
+              diagPingWaiter = null;
+              resolve(msg);
+            }
           } else if (msg.type === "rtc-answer" || msg.type === "rtc-ice") {
             void handleIncomingRtcSignal(msg);
           } else if (msg.type === "drop:start") {
@@ -3199,6 +3238,278 @@ export const PWA_HTML = `<!doctype html>
 
       $("pushToggleBtn").addEventListener("click", () => {
         void togglePushNotifications();
+      });
+
+      // System Health Diagnostics (Relay, WS/SQLite diag:ping, IndexedDB, Web Push, Test Push)
+      function renderDiagChecks(checks) {
+        lastDiagChecks = checks;
+        const box = $("diagResultsList");
+        const actions = $("diagReportActions");
+        if (!box) return;
+        box.classList.remove("hidden");
+        if (actions) actions.classList.remove("hidden");
+        box.innerHTML = "";
+        for (const c of checks) {
+          const row = document.createElement("div");
+          row.className = "diag-row";
+          const symbol = c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕";
+          row.innerHTML =
+            '<span class="diag-badge diag-' + c.status + '">' + symbol + "</span>" +
+            '<div style="flex:1; min-width:0;">' +
+            '<div style="font-weight:600; color:var(--text);">' + escapeHtml(c.name) +
+            (c.latencyMs !== undefined ? ' <span class="muted" style="font-weight:500;">(' + c.latencyMs + " ms)</span>" : "") +
+            "</div>" +
+            '<div class="muted" style="font-size:11.5px; word-break:break-word;">' + escapeHtml(c.detail) + "</div>" +
+            "</div>";
+          box.appendChild(row);
+        }
+      }
+
+      function sendWsDiagPing(timeoutMs) {
+        return new Promise((resolve, reject) => {
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            reject(new Error("WebSocket not connected"));
+            return;
+          }
+          const ts = Date.now();
+          const timer = setTimeout(() => {
+            diagPingWaiter = null;
+            reject(new Error("Timed out waiting for diag:pong"));
+          }, timeoutMs || 4500);
+          diagPingWaiter = (pong) => {
+            clearTimeout(timer);
+            resolve({ ...pong, rttMs: Math.max(1, Date.now() - ts) });
+          };
+          ws.send(JSON.stringify({ type: "diag:ping", ts }));
+        });
+      }
+
+      async function runPwaSystemCheck() {
+        const btn = $("runSystemCheckBtn");
+        if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+        const checks = [];
+
+        // 1. Cloudflare Relay GET /health
+        try {
+          const t0 = performance.now();
+          const res = await fetch("/health", { cache: "no-store" });
+          const rttMs = Math.max(1, Math.round(performance.now() - t0));
+          const data = await res.json();
+          if (res.ok && data && data.ok) {
+            const verMatch = data.version === "${APP_VERSION}";
+            checks.push({
+              name: "Cloudflare Relay",
+              status: verMatch ? "pass" : "warn",
+              latencyMs: rttMs,
+              detail: verMatch
+                ? "Reachable • Worker v" + data.version + " matches PWA"
+                : "Reachable • Worker v" + (data.version || "?") + " (PWA v${APP_VERSION} — reload to sync)",
+            });
+          } else {
+            checks.push({ name: "Cloudflare Relay", status: "fail", latencyMs: rttMs, detail: "HTTP " + res.status });
+          }
+        } catch (err) {
+          checks.push({
+            name: "Cloudflare Relay",
+            status: "fail",
+            detail: err && err.message ? err.message : "Could not reach /health",
+          });
+        }
+
+        // 2. Room WebSocket & SQLite (diag:ping -> diag:pong)
+        if (!creds) {
+          checks.push({ name: "Room WebSocket & SQLite", status: "warn", detail: "Device not paired to a room yet" });
+        } else {
+          try {
+            const pong = await sendWsDiagPing(4500);
+            checks.push({
+              name: "Room WebSocket & SQLite",
+              status: "pass",
+              latencyMs: pong.rttMs,
+              detail:
+                "Live DO • " +
+                pong.historyCount + " cached drops • " +
+                pong.knownDevicesCount + " known devices • VAPID " +
+                (pong.vapidReady ? "ready" : "on-demand"),
+            });
+          } catch (err) {
+            checks.push({
+              name: "Room WebSocket & SQLite",
+              status: "fail",
+              detail: err && err.message ? err.message : "WebSocket ping failed",
+            });
+          }
+        }
+
+        // 3. Local IndexedDB Read/Write Check
+        try {
+          const t0 = performance.now();
+          const db = await openHistoryDb();
+          if (!db) throw new Error("IndexedDB unavailable");
+          const sentinelId = "__clipdrop_diag__";
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
+            const store = tx.objectStore(HISTORY_STORE_NAME);
+            store.put({ id: sentinelId, createdAt: 0, kind: "diag" });
+            const getReq = store.get(sentinelId);
+            getReq.onsuccess = () => {
+              if (!getReq.result || getReq.result.id !== sentinelId) {
+                reject(new Error("Read-back mismatch"));
+              }
+              store.delete(sentinelId);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction error"));
+          });
+          const rttMs = Math.max(1, Math.round(performance.now() - t0));
+          checks.push({
+            name: "Local IndexedDB",
+            status: "pass",
+            latencyMs: rttMs,
+            detail: "Read/write OK • " + historyItems.length + " items loaded locally",
+          });
+        } catch (err) {
+          checks.push({
+            name: "Local IndexedDB",
+            status: "fail",
+            detail: err && err.message ? err.message : "IndexedDB read/write failed",
+          });
+        }
+
+        // 4. Web Push Readiness
+        try {
+          const isStandalone =
+            window.navigator.standalone === true ||
+            window.matchMedia("(display-mode: standalone)").matches;
+          const ua = navigator.userAgent || "";
+          const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+          const hasSw = "serviceWorker" in navigator;
+          const hasPush = "PushManager" in window && typeof Notification !== "undefined";
+          const perm = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
+          let swActive = false;
+          let hasSub = false;
+          if (hasSw) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            swActive = Boolean(reg && reg.active);
+            if (reg && hasPush) {
+              const sub = await reg.pushManager.getSubscription();
+              hasSub = Boolean(sub);
+            }
+          }
+
+          if (isIos && !isStandalone) {
+            checks.push({
+              name: "Web Push Readiness",
+              status: "warn",
+              detail: "Open from Home Screen icon to enable iOS Web Push (SW " + (swActive ? "active" : "inactive") + ")",
+            });
+          } else if (!hasSw || !hasPush) {
+            checks.push({
+              name: "Web Push Readiness",
+              status: "fail",
+              detail: "Push API not supported in this browser",
+            });
+          } else if (perm === "granted" && swActive && hasSub) {
+            checks.push({
+              name: "Web Push Readiness",
+              status: "pass",
+              detail: "Ready • SW active • Permission granted • Subscription saved",
+            });
+          } else {
+            checks.push({
+              name: "Web Push Readiness",
+              status: "warn",
+              detail:
+                "SW " + (swActive ? "active" : "pending") +
+                " • Permission: " + perm +
+                " • Subscribed: " + (hasSub ? "yes" : "no"),
+            });
+          }
+        } catch (err) {
+          checks.push({
+            name: "Web Push Readiness",
+            status: "fail",
+            detail: err && err.message ? err.message : "Push check error",
+          });
+        }
+
+        renderDiagChecks(checks);
+        if (btn) { btn.disabled = false; btn.textContent = "Run System Check"; }
+      }
+
+      async function sendTestPushCheck() {
+        if (!creds) {
+          showToast("Pair this device first");
+          return;
+        }
+        const btn = $("sendTestPushBtn");
+        if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
+        try {
+          const t0 = performance.now();
+          const res = await fetch("/api/push/test", {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ deviceId: creds.deviceId }),
+          });
+          const rttMs = Math.max(1, Math.round(performance.now() - t0));
+          const data = await res.json().catch(() => ({}));
+          const pushRow = {
+            name: "Test Push Delivery",
+            status: res.ok && data.ok ? "pass" : "fail",
+            latencyMs: rttMs,
+            detail: res.ok && data.ok
+              ? "Accepted by push service (HTTP " + data.status + ") ✓"
+              : (data && data.error) || ("Push failed (HTTP " + res.status + ")"),
+          };
+          const merged = lastDiagChecks.filter((c) => c.name !== "Test Push Delivery");
+          merged.push(pushRow);
+          renderDiagChecks(merged);
+          showToast(pushRow.status === "pass" ? "Test push sent ✓" : pushRow.detail);
+          if (data && data.expired) {
+            updatePushToggleUi("off", data.error);
+          }
+        } catch (err) {
+          const msg = err && err.message ? err.message : "Test push network error";
+          showToast(msg);
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = "Send Test Push"; }
+        }
+      }
+
+      function buildRedactedDiagReport() {
+        const isStandalone =
+          window.navigator.standalone === true ||
+          window.matchMedia("(display-mode: standalone)").matches;
+        const lines = [
+          "ClipDrop Mobile PWA Diagnostic Report",
+          "Version: v${APP_VERSION}",
+          "Platform: " + detectPlatform() + " (Standalone: " + (isStandalone ? "yes" : "no") + ")",
+          "Device: " + getDeviceName(),
+          "Relay URL: [REDACTED]",
+          "Room / Token: [REDACTED]",
+          "Timestamp: " + new Date().toISOString(),
+          "---",
+        ];
+        for (const c of lastDiagChecks) {
+          const tag = c.status === "pass" ? "[PASS]" : c.status === "warn" ? "[WARN]" : "[FAIL]";
+          const lat = c.latencyMs !== undefined ? " (" + c.latencyMs + " ms)" : "";
+          lines.push(tag + " " + c.name + lat + ": " + c.detail);
+        }
+        return lines.join("\\n");
+      }
+
+      $("runSystemCheckBtn").addEventListener("click", () => {
+        void runPwaSystemCheck();
+      });
+      $("sendTestPushBtn").addEventListener("click", () => {
+        void sendTestPushCheck();
+      });
+      $("copyDiagReportBtn").addEventListener("click", () => {
+        void copyText(buildRedactedDiagReport(), "Redacted diagnostic report");
       });
 
       // Register Service Worker for Web Push + Android Share Target

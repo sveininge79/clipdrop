@@ -151,6 +151,10 @@ export class RoomDO extends DurableObject<Env> {
       return this.handlePushSubscribe(request);
     }
 
+    if (request.method === "POST" && url.pathname === "/api/push/test") {
+      return this.handlePushTest(request);
+    }
+
     if (request.method === "POST" && url.pathname === "/api/devices/forget") {
       return this.handleForgetDeviceHttp(request);
     }
@@ -365,6 +369,9 @@ export class RoomDO extends DurableObject<Env> {
         break;
       case "history:clear":
         this.handleHistoryClear();
+        break;
+      case "diag:ping":
+        this.handleDiagPing(ws, typeof msg.ts === "number" ? msg.ts : Date.now());
         break;
       default:
         this.sendJson(ws, {
@@ -1533,6 +1540,120 @@ export class RoomDO extends DurableObject<Env> {
 
     this.broadcastPresence();
     return Response.json({ ok: true, subscribed: Boolean(subJson) });
+  }
+
+  private handleDiagPing(ws: WebSocket, ts: number): void {
+    let historyCount = 0;
+    let knownDevicesCount = 0;
+    try {
+      historyCount =
+        this.ctx.storage.sql
+          .exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM room_history`)
+          .toArray()[0]?.cnt ?? 0;
+      knownDevicesCount =
+        this.ctx.storage.sql
+          .exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM known_devices`)
+          .toArray()[0]?.cnt ?? 0;
+    } catch {
+      // ignore
+    }
+    const vapidReady = Boolean(this.getMeta("vapid_keys_json"));
+    this.sendJson(ws, {
+      type: "diag:pong",
+      ts,
+      serverTs: Date.now(),
+      historyCount,
+      knownDevicesCount,
+      vapidReady,
+    });
+  }
+
+  private async handlePushTest(request: Request): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+
+    let bodyDeviceId = "";
+    try {
+      const body = (await request.json()) as { deviceId?: string };
+      bodyDeviceId = (body.deviceId || "").trim();
+    } catch {
+      // Allow X-Device-Id fallback when body is empty
+    }
+    const deviceId = bodyDeviceId || (request.headers.get("X-Device-Id") || "").trim();
+    if (!deviceId || !DEVICE_ID_RE.test(deviceId)) {
+      return Response.json({ ok: false, status: 400, error: "Valid deviceId required" }, { status: 400 });
+    }
+
+    const row = this.ctx.storage.sql
+      .exec<{ name: string; push_subscription_json: string | null }>(
+        `SELECT name, push_subscription_json FROM known_devices WHERE device_id = ?`,
+        deviceId,
+      )
+      .toArray()[0];
+
+    if (!row || !row.push_subscription_json) {
+      return Response.json(
+        {
+          ok: false,
+          status: 404,
+          error: "No saved push subscription for this device — enable Push Notifications first",
+        },
+        { status: 404 },
+      );
+    }
+
+    let sub: WebPushSubscription;
+    try {
+      const parsed = JSON.parse(row.push_subscription_json);
+      if (!isValidPushSubscription(parsed)) {
+        return Response.json(
+          { ok: false, status: 400, error: "Saved push subscription is invalid — re-enable Push" },
+          { status: 400 },
+        );
+      }
+      sub = parsed;
+    } catch {
+      return Response.json(
+        { ok: false, status: 400, error: "Saved push subscription is corrupted — re-enable Push" },
+        { status: 400 },
+      );
+    }
+
+    const vapid = await this.getOrCreateVapidKeys();
+    const res = await sendWebPush(
+      sub,
+      {
+        title: "ClipDrop System Check ✓",
+        body: "Push notifications are working!",
+        dropId: `diag-${Date.now()}`,
+        url: "/?view=history",
+      },
+      vapid,
+    );
+
+    if (res.expired) {
+      try {
+        this.ctx.storage.sql.exec(
+          `UPDATE known_devices SET push_subscription_json = NULL WHERE device_id = ?`,
+          deviceId,
+        );
+      } catch {
+        // ignore
+      }
+      this.broadcastPresence();
+      return Response.json({
+        ok: false,
+        status: res.status,
+        expired: true,
+        error: "Push subscription expired at Apple/Google (HTTP " + res.status + ") — tap Disable then Enable",
+      });
+    }
+
+    return Response.json({
+      ok: res.ok,
+      status: res.status,
+      error: res.ok ? undefined : res.error || `Push service rejected request (HTTP ${res.status})`,
+    });
   }
 
   private async handleForgetDeviceHttp(request: Request): Promise<Response> {

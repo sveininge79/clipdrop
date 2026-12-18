@@ -121,6 +121,19 @@ export interface RtcSignalMessage {
   fromDeviceId?: string;
 }
 
+export interface SystemCheckItem {
+  name: string;
+  status: "pass" | "warn" | "fail";
+  latencyMs?: number;
+  detail: string;
+}
+
+export interface SystemCheckReport {
+  ok: boolean;
+  checks: SystemCheckItem[];
+  redactedReport: string;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
   connectionState: ConnectionState;
@@ -176,6 +189,7 @@ export interface ClipDropApi {
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
   forgetDevice: (deviceId: string) => Promise<{ ok: boolean }>;
+  runSystemCheck: () => Promise<SystemCheckReport>;
   installUpdate: () => Promise<void>;
   sendRtcSignal: (msg: RtcSignalMessage) => Promise<{ ok: boolean }>;
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;

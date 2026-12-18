@@ -118,6 +118,11 @@ export interface HistoryClearMessage {
   type: "history:clear";
 }
 
+export interface DiagPingMessage {
+  type: "diag:ping";
+  ts: number;
+}
+
 export type ClientControlMessage =
   | AuthMessage
   | DeviceUpdateMessage
@@ -126,7 +131,8 @@ export type ClientControlMessage =
   | DropEndMessage
   | DropAckMessage
   | RtcSignalMessage
-  | HistoryClearMessage;
+  | HistoryClearMessage
+  | DiagPingMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> Client JSON Control Messages
@@ -194,6 +200,15 @@ export interface HistorySyncMessage {
   items: RoomHistorySyncItem[];
 }
 
+export interface DiagPongMessage {
+  type: "diag:pong";
+  ts: number;
+  serverTs: number;
+  historyCount: number;
+  knownDevicesCount: number;
+  vapidReady: boolean;
+}
+
 export type ServerControlMessage =
   | AuthOkMessage
   | AuthErrorMessage
@@ -202,6 +217,7 @@ export type ServerControlMessage =
   | DropEndMessage
   | DropStatusMessage
   | HistorySyncMessage
+  | DiagPongMessage
   | ErrorMessage
   | RtcSignalMessage;
 

@@ -48,6 +48,15 @@ export class RelayClient extends EventEmitter {
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
 
   private inFlight = new Map<string, InFlightReceive>();
+  private diagPongWaiter:
+    | ((pong: {
+        ts: number;
+        serverTs: number;
+        historyCount: number;
+        knownDevicesCount: number;
+        vapidReady: boolean;
+      }) => void)
+    | null = null;
 
   constructor(initialConfig: AppConfig) {
     super();
@@ -145,6 +154,37 @@ export class RelayClient extends EventEmitter {
     }
     this.sendJson({ type: "device:forget", deviceId });
     return true;
+  }
+
+  pingDiagnostics(timeoutMs = 5000): Promise<{
+    ok: boolean;
+    rttMs?: number;
+    historyCount?: number;
+    knownDevicesCount?: number;
+    vapidReady?: boolean;
+    error?: string;
+  }> {
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({ ok: false, error: `WebSocket is ${this.state}` });
+    }
+    return new Promise((resolve) => {
+      const ts = Date.now();
+      const timer = setTimeout(() => {
+        this.diagPongWaiter = null;
+        resolve({ ok: false, error: "Timed out waiting for Durable Object diag:pong" });
+      }, timeoutMs);
+      this.diagPongWaiter = (pong) => {
+        clearTimeout(timer);
+        resolve({
+          ok: true,
+          rttMs: Math.max(1, Date.now() - ts),
+          historyCount: pong.historyCount,
+          knownDevicesCount: pong.knownDevicesCount,
+          vapidReady: pong.vapidReady,
+        });
+      };
+      this.sendJson({ type: "diag:ping", ts });
+    });
   }
 
   sendDrop(
@@ -385,6 +425,14 @@ export class RelayClient extends EventEmitter {
       case "rtc-answer":
       case "rtc-ice":
         this.emit("rtc-signal", msg);
+        break;
+
+      case "diag:pong":
+        if (this.diagPongWaiter) {
+          const waiter = this.diagPongWaiter;
+          this.diagPongWaiter = null;
+          waiter(msg);
+        }
         break;
 
       case "error":

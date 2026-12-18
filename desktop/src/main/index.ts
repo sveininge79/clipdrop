@@ -1789,6 +1789,202 @@ function registerIpcHandlers(): void {
     return { ok };
   });
 
+  ipcMain.handle("clipdrop:run-system-check", async () => {
+    const cfg = store.getConfig();
+    const checks: Array<{
+      name: string;
+      status: "pass" | "warn" | "fail";
+      latencyMs?: number;
+      detail: string;
+    }> = [];
+
+    // 1. Cloudflare Relay GET /health
+    if (!cfg.relayUrl.trim()) {
+      checks.push({
+        name: "Cloudflare Relay",
+        status: "warn",
+        detail: "Local-Only Mode (no Cloudflare Relay URL configured)",
+      });
+    } else {
+      const t0 = Date.now();
+      try {
+        const base = normalizeRelayUrl(cfg.relayUrl);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const res = await fetch(`${base}/health`, { signal: controller.signal });
+          const rttMs = Math.max(1, Date.now() - t0);
+          const data = (await res.json()) as { ok?: boolean; version?: string; service?: string };
+          if (res.ok && data.ok) {
+            const verMatch = data.version === app.getVersion();
+            checks.push({
+              name: "Cloudflare Relay",
+              status: verMatch ? "pass" : "warn",
+              latencyMs: rttMs,
+              detail: verMatch
+                ? `Reachable • Worker v${data.version} matches Desktop`
+                : `Reachable • Worker v${data.version || "?"} (Desktop v${app.getVersion()})`,
+            });
+          } else {
+            checks.push({
+              name: "Cloudflare Relay",
+              status: "fail",
+              latencyMs: rttMs,
+              detail: `HTTP ${res.status} from /health`,
+            });
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        checks.push({
+          name: "Cloudflare Relay",
+          status: "fail",
+          detail: err instanceof Error ? err.message : "Could not reach relay /health",
+        });
+      }
+    }
+
+    // 2. Room WebSocket & Durable Object (diag:ping -> diag:pong)
+    const mergedDevices = getMergedDevices();
+    const onlineCnt = mergedDevices.filter((d) => d.online !== false).length;
+    const asleepCnt = mergedDevices.filter((d) => d.online === false).length;
+    if (!cfg.relayUrl.trim()) {
+      checks.push({
+        name: "Room WebSocket & DO",
+        status: "warn",
+        detail: `Local-Only Mode • ${onlineCnt} local device(s)`,
+      });
+    } else {
+      const ping = await relay.pingDiagnostics(5000);
+      if (ping.ok) {
+        checks.push({
+          name: "Room WebSocket & DO",
+          status: "pass",
+          latencyMs: ping.rttMs,
+          detail: `Connected • ${onlineCnt} online, ${asleepCnt} asleep • ${ping.historyCount ?? 0} cached drops • VAPID ${ping.vapidReady ? "ready" : "on-demand"}`,
+        });
+      } else {
+        checks.push({
+          name: "Room WebSocket & DO",
+          status: "fail",
+          detail: ping.error || "WebSocket ping failed",
+        });
+      }
+    }
+
+    // 3. Local Wi-Fi Server
+    const localUrl = localServer?.getLocalUrl() || "";
+    if (!localUrl) {
+      checks.push({
+        name: "Local Wi-Fi Server",
+        status: "fail",
+        detail: "Local Wi-Fi server is not running",
+      });
+    } else {
+      try {
+        const parsed = new URL(localUrl);
+        const port = parsed.port || "47821";
+        const t0 = Date.now();
+        const res = await fetch(`http://127.0.0.1:${port}/health`);
+        const rttMs = Math.max(1, Date.now() - t0);
+        if (res.ok) {
+          checks.push({
+            name: "Local Wi-Fi Server",
+            status: "pass",
+            latencyMs: rttMs,
+            detail: `Listening on LAN port ${port}`,
+          });
+        } else {
+          checks.push({
+            name: "Local Wi-Fi Server",
+            status: "fail",
+            detail: `Port ${port} returned HTTP ${res.status}`,
+          });
+        }
+      } catch (err) {
+        checks.push({
+          name: "Local Wi-Fi Server",
+          status: "fail",
+          detail: err instanceof Error ? err.message : "Local server health check failed",
+        });
+      }
+    }
+
+    // 4. Storage Folders (Photos/, Screenshots/, Files/ writable)
+    const folders: Array<{ label: string; dir: string }> = [
+      { label: "Photos", dir: cfg.customPhotosFolder || path.join(cfg.saveFolderPath, "Photos") },
+      {
+        label: "Screenshots",
+        dir: cfg.customScreenshotsFolder || path.join(cfg.saveFolderPath, "Screenshots"),
+      },
+      { label: "Files", dir: cfg.customFilesFolder || path.join(cfg.saveFolderPath, "Files") },
+    ];
+    const failedFolders: string[] = [];
+    for (const f of folders) {
+      try {
+        fs.mkdirSync(f.dir, { recursive: true });
+        const sentinel = path.join(f.dir, `.clipdrop-check-${Date.now()}.tmp`);
+        fs.writeFileSync(sentinel, "ok", "utf8");
+        fs.unlinkSync(sentinel);
+      } catch {
+        failedFolders.push(f.label);
+      }
+    }
+    if (failedFolders.length === 0) {
+      checks.push({
+        name: "Storage Folders",
+        status: "pass",
+        detail: `Photos/, Screenshots/, & Files/ exist and are writable (${cfg.saveToFolder ? "Auto-save ON" : "Auto-save OFF"})`,
+      });
+    } else {
+      checks.push({
+        name: "Storage Folders",
+        status: "fail",
+        detail: `Cannot write to: ${failedFolders.join(", ")}`,
+      });
+    }
+
+    // 5. Windows Integration (Clipboard + Explorer Context Menu)
+    try {
+      const formats = clipboard.availableFormats();
+      const ctxEnabled = isExplorerContextMenuEnabled();
+      checks.push({
+        name: "Windows Integration",
+        status: ctxEnabled ? "pass" : "warn",
+        detail: `Clipboard OK (${formats.length} format(s)) • Explorer "Send to ClipDrop": ${ctxEnabled ? "Registered ✓" : "Not registered (enable above)"}`,
+      });
+    } catch (err) {
+      checks.push({
+        name: "Windows Integration",
+        status: "fail",
+        detail: err instanceof Error ? err.message : "Clipboard access check failed",
+      });
+    }
+
+    const reportLines = [
+      "ClipDrop Windows Desktop Diagnostic Report",
+      `Version: v${app.getVersion()}`,
+      `Platform: ${process.platform} (${process.arch})`,
+      `Mode: ${cfg.relayUrl.trim() ? "Hybrid (Local LAN + Cloud Relay)" : "Local-Only"}`,
+      "Relay URL: [REDACTED]",
+      "Room / Token: [REDACTED]",
+      `Timestamp: ${new Date().toISOString()}`,
+      "---",
+      ...checks.map((c) => {
+        const tag = c.status === "pass" ? "[PASS]" : c.status === "warn" ? "[WARN]" : "[FAIL]";
+        const lat = c.latencyMs !== undefined ? ` (${c.latencyMs} ms)` : "";
+        return `${tag} ${c.name}${lat}: ${c.detail}`;
+      }),
+    ];
+
+    return {
+      ok: checks.every((c) => c.status !== "fail"),
+      checks,
+      redactedReport: reportLines.join("\n"),
+    };
+  });
+
   ipcMain.handle("clipdrop:install-update", () => {
     isQuitting = true;
     updater.installNow();

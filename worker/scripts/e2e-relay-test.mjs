@@ -144,7 +144,9 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.18");
+  assert.equal(health.version, "0.1.19");
+  assert.equal(typeof health.timestamp, "number");
+  assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -725,7 +727,47 @@ async function run() {
   assert.ok(sentBuzzItem, "iPhone history_sync must contain drop sent to Buzzlap");
   assert.equal(sentBuzzItem.direction, "sent");
   assert.equal(sentBuzzItem.fromDeviceName, smartIphoneName);
-  console.log("  [17/17] 3-device mesh (iPhone -> iPad live image+text & iPhone -> Buzzlap sent history_sync) OK");
+  console.log("  [17/18] 3-device mesh (iPhone -> iPad live image+text & iPhone -> Buzzlap sent history_sync) OK");
+
+  // 18. System Check diagnostics: diag:ping -> diag:pong & POST /api/push/test
+  const diagTs = Date.now();
+  const diagPongPromise = meshIphoneReconnected.nextJsonMatching((m) => m.type === "diag:pong");
+  meshIphoneReconnected.ws.send(JSON.stringify({ type: "diag:ping", ts: diagTs }));
+  const diagPong = await diagPongPromise;
+  assert.equal(diagPong.ts, diagTs);
+  assert.equal(typeof diagPong.serverTs, "number");
+  assert.ok(diagPong.historyCount >= 3, "Expected >= 3 history items in mesh room");
+  assert.ok(diagPong.knownDevicesCount >= 3, "Expected >= 3 known devices in mesh room");
+  assert.equal(typeof diagPong.vapidReady, "boolean");
+
+  // Confirm diag:ping did NOT pollute room_history
+  const diagPong2Promise = meshIphoneReconnected.nextJsonMatching((m) => m.type === "diag:pong");
+  meshIphoneReconnected.ws.send(JSON.stringify({ type: "diag:ping", ts: diagTs + 1 }));
+  const diagPong2 = await diagPong2Promise;
+  assert.equal(diagPong2.historyCount, diagPong.historyCount, "diag:ping must not add rows to room_history");
+
+  // POST /api/push/test auth check + unsubscribed 404 check
+  const unauthPushTest = await fetch(`${RELAY_URL}/api/push/test`, {
+    method: "POST",
+    headers: { "X-Room-Id": meshRoom, "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceId: "mob-iphone" }),
+  });
+  assert.equal(unauthPushTest.status, 401);
+
+  const noSubPushTest = await fetch(`${RELAY_URL}/api/push/test`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ deviceId: "mob-iphone" }),
+  });
+  assert.equal(noSubPushTest.status, 404);
+  const noSubBody = await noSubPushTest.json();
+  assert.equal(noSubBody.ok, false);
+  assert.ok(noSubBody.error.includes("No saved push subscription"));
+  console.log("  [18/18] System Check diagnostics (GET /health, diag:ping->pong, POST /api/push/test) OK");
 
   buzzlap.ws.close();
   meshIpad.ws.close();

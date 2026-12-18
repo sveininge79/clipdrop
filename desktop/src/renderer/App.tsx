@@ -9,6 +9,7 @@ import {
   type AppSnapshot,
   type DropHistoryItem,
   type HistorySourceFilter,
+  type SystemCheckReport,
   type TransferProgress,
 } from "./types";
 
@@ -91,6 +92,8 @@ export function App() {
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [relayUrlDraft, setRelayUrlDraft] = useState("");
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [systemCheckReport, setSystemCheckReport] = useState<SystemCheckReport | null>(null);
+  const [systemChecking, setSystemChecking] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1291,6 +1294,68 @@ export function App() {
               >
                 Ctrl+Shift+Alt+V
               </code>
+            </div>
+
+            {/* System Health Diagnostics */}
+            <div className="card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <div className="toggle-title">🩺 System Health</div>
+                  <div className="muted">Verify relay, DO WebSocket, Local Wi-Fi, storage &amp; Windows hooks</div>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  disabled={systemChecking}
+                  onClick={async () => {
+                    setSystemChecking(true);
+                    try {
+                      const res = await window.clipdrop.runSystemCheck();
+                      setSystemCheckReport(res);
+                    } finally {
+                      setSystemChecking(false);
+                    }
+                  }}
+                >
+                  {systemChecking ? "Checking…" : "Run System Check"}
+                </button>
+              </div>
+              {systemCheckReport && (
+                <>
+                  <div className="diag-list">
+                    {systemCheckReport.checks.map((c) => (
+                      <div key={c.name} className="diag-row">
+                        <span className={`diag-badge diag-${c.status}`}>
+                          {c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕"}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 12 }}>
+                            {c.name}
+                            {c.latencyMs !== undefined && (
+                              <span className="muted" style={{ fontWeight: 400 }}>
+                                {" "}
+                                ({c.latencyMs} ms)
+                              </span>
+                            )}
+                          </div>
+                          <div className="muted" style={{ fontSize: 11, wordBreak: "break-word" }}>
+                            {c.detail}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() =>
+                        void handleCopyText(systemCheckReport.redactedReport, "Redacted diagnostic report")
+                      }
+                    >
+                      Copy Diagnostic Report
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="card">

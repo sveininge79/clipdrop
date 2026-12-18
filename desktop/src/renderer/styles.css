@@ -917,3 +917,48 @@ body.toast-mode #root {
 .device-forget-btn:hover {
   color: var(--red);
 }
+
+.diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.diag-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #0c1018;
+  border: 1px solid var(--border);
+}
+
+.diag-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+
+.diag-pass {
+  background: rgba(52, 211, 153, 0.18);
+  color: var(--green);
+}
+
+.diag-warn {
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--amber);
+}
+
+.diag-fail {
+  background: rgba(248, 113, 113, 0.18);
+  color: var(--red);
+}

@@ -105,6 +105,11 @@ export interface RtcIceMessage {
 
 export type RtcSignalMessage = RtcOfferMessage | RtcAnswerMessage | RtcIceMessage;
 
+export interface DiagPingMessage {
+  type: "diag:ping";
+  ts: number;
+}
+
 export type ClientControlMessage =
   | AuthMessage
   | DeviceUpdateMessage
@@ -112,7 +117,8 @@ export type ClientControlMessage =
   | DropStartMessage
   | DropEndMessage
   | DropAckMessage
-  | RtcSignalMessage;
+  | RtcSignalMessage
+  | DiagPingMessage;
 
 export interface AuthOkMessage {
   type: "auth:ok";
@@ -156,6 +162,15 @@ export interface ErrorMessage {
   dropId?: string;
 }
 
+export interface DiagPongMessage {
+  type: "diag:pong";
+  ts: number;
+  serverTs: number;
+  historyCount: number;
+  knownDevicesCount: number;
+  vapidReady: boolean;
+}
+
 export type ServerControlMessage =
   | AuthOkMessage
   | AuthErrorMessage
@@ -163,6 +178,7 @@ export type ServerControlMessage =
   | RelayedDropStartMessage
   | DropEndMessage
   | DropStatusMessage
+  | DiagPongMessage
   | ErrorMessage
   | RtcSignalMessage;
 
