@@ -32,7 +32,7 @@ export function registerExplorerContextMenu(exePath: string): { ok: boolean; err
       runReg(["add", key, "/ve", "/t", "REG_SZ", "/d", "Send to ClipDrop", "/f"]) &&
       runReg(["add", key, "/v", "MUIVerb", "/t", "REG_SZ", "/d", "Send to ClipDrop", "/f"]) &&
       runReg(["add", key, "/v", "Icon", "/t", "REG_SZ", "/d", iconValue, "/f"]) &&
-      runReg(["add", key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"]) &&
+      runReg(["add", key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Document", "/f"]) &&
       runReg(["add", `${key}\\command`, "/ve", "/t", "REG_SZ", "/d", cmdValue, "/f"]);
 
     if (!ok) {

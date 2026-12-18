@@ -188,7 +188,7 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
                 className="input"
                 value={relayUrlDraft}
                 onChange={(e) => setRelayUrlDraft(e.target.value)}
-                placeholder="Leave blank for Local Wi-Fi Only, or paste *.workers.dev"
+                placeholder="https://your-relay.workers.dev (optional — leave blank for Local Wi-Fi)"
               />
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
                 <button

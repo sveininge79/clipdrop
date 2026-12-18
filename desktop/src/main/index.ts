@@ -97,32 +97,221 @@ let relayVersion: string | undefined;
 let lastProbedClipboardUrl = "";
 let isPinned = false;
 let isQuitting = false;
+let isAppReady = false;
+const pendingSecondInstanceSends: Array<{ commandLine: string[]; workingDirectory: string }> = [];
 
-function extractSendPaths(argv: string[]): string[] {
-  const paths: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--send" && i + 1 < argv.length) {
-      const candidate = argv[i + 1].trim();
-      if (candidate && fs.existsSync(candidate)) {
-        paths.push(candidate);
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function isIgnoredExecutableOrScript(resolvedPath: string): boolean {
+  const normalized = path.resolve(resolvedPath).toLowerCase();
+  const exePath = path.resolve(process.execPath).toLowerCase();
+  if (normalized === exePath) return true;
+  if (normalized === path.resolve(__filename).toLowerCase()) return true;
+  try {
+    const appPath = path.resolve(app.getAppPath()).toLowerCase();
+    if (normalized === appPath) return true;
+  } catch {
+    // ignore before ready
+  }
+  return false;
+}
+
+function resolveExistingFileArg(raw: string, workingDirectory?: string): string | null {
+  const cleaned = stripWrappingQuotes(raw);
+  if (!cleaned) return null;
+  if (cleaned.startsWith("-")) return null;
+  if (/^(https?|wss?|clipdrop):/i.test(cleaned)) return null;
+
+  const candidates = [cleaned];
+  if (workingDirectory && !path.isAbsolute(cleaned)) {
+    candidates.push(path.resolve(workingDirectory, cleaned));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const resolved = path.resolve(candidate);
+      if (isIgnoredExecutableOrScript(resolved)) continue;
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
       }
-      i += 1;
+    } catch {
+      // ignore invalid path syntax
     }
   }
-  return paths;
+  return null;
+}
+
+/**
+ * Robustly extracts file paths from `process.argv` or Electron `second-instance` `commandLine`.
+ * Handles:
+ *  - `"ClipDrop.exe" --send "C:\Path With Spaces\Skjermbilde 2026-12-15 134547.png"`
+ *  - `--send="C:\..."`
+ *  - Chromium `second-instance` flag reordering (where `--send` is grouped with `--allow-file-access-from-files`
+ *    and the positional file path is moved to the end of `commandLine`)
+ *  - Unquoted paths with spaces split across tokens
+ *  - Norwegian/Unicode characters and bare existing file path arguments
+ */
+function extractSendFilePaths(argv: string[], workingDirectory?: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const addResolved = (resolved: string | null): boolean => {
+    if (!resolved) return false;
+    const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push(resolved);
+    }
+    return true;
+  };
+
+  // Start at index 1 to skip the ClipDrop executable itself
+  const args = argv.slice(1);
+
+  // Pass 1: Explicit `--send=...` or `--send <path>` (including joined multi-token unquoted paths)
+  for (let i = 0; i < args.length; i++) {
+    const raw = stripWrappingQuotes(args[i]);
+    if (raw.toLowerCase().startsWith("--send=")) {
+      const val = raw.slice("--send=".length);
+      addResolved(resolveExistingFileArg(val, workingDirectory));
+      continue;
+    }
+
+    if (raw.toLowerCase() === "--send") {
+      // Collect consecutive non-flag tokens immediately after `--send`
+      const nonFlags: string[] = [];
+      let j = i + 1;
+      while (j < args.length) {
+        const nextClean = stripWrappingQuotes(args[j]);
+        if (!nextClean || nextClean.startsWith("-")) break;
+        nonFlags.push(nextClean);
+        j += 1;
+      }
+
+      if (nonFlags.length > 0) {
+        // First try the immediate token (handles properly quoted paths with spaces & Unicode)
+        if (addResolved(resolveExistingFileArg(nonFlags[0], workingDirectory))) {
+          // Also check any additional file arguments if multiple were passed
+          for (let k = 1; k < nonFlags.length; k++) {
+            addResolved(resolveExistingFileArg(nonFlags[k], workingDirectory));
+          }
+        } else if (nonFlags.length > 1) {
+          // Fallback: join split unquoted path tokens with spaces (e.g. `Skjermbilde 2026-12-15 134547.png`)
+          for (let end = nonFlags.length; end >= 2; end--) {
+            const joined = nonFlags.slice(0, end).join(" ");
+            if (addResolved(resolveExistingFileArg(joined, workingDirectory))) {
+              break;
+            }
+          }
+        }
+        i = j - 1;
+      }
+    }
+  }
+
+  // Pass 2: Fallback to any bare existing file path argument anywhere in argv
+  // (Crucial on Windows because Chromium's second-instance ProcessSingleton groups `--send`
+  // with internal Chromium `--flags` and moves positional file paths to the end of `commandLine`.)
+  if (found.length === 0) {
+    const bareTokens: string[] = [];
+    for (const arg of args) {
+      const cleaned = stripWrappingQuotes(arg);
+      if (!cleaned || cleaned.startsWith("-")) {
+        // Flush any accumulated unquoted split tokens before a flag
+        if (bareTokens.length > 1) {
+          addResolved(resolveExistingFileArg(bareTokens.join(" "), workingDirectory));
+        }
+        bareTokens.length = 0;
+        continue;
+      }
+      if (addResolved(resolveExistingFileArg(cleaned, workingDirectory))) {
+        bareTokens.length = 0;
+      } else {
+        bareTokens.push(cleaned);
+      }
+    }
+    if (bareTokens.length > 1) {
+      addResolved(resolveExistingFileArg(bareTokens.join(" "), workingDirectory));
+    }
+  }
+
+  return found;
+}
+
+function hasSendFlagInArgv(argv: string[]): boolean {
+  return argv.slice(1).some((arg) => {
+    const lower = stripWrappingQuotes(arg).toLowerCase();
+    return lower === "--send" || lower.startsWith("--send=");
+  });
+}
+
+function showWindowsNotification(title: string, body: string, force = false): void {
+  const notificationsEnabled = store ? store.getConfig().notifications : true;
+  if (!force && !notificationsEnabled) return;
+  if (!Notification.isSupported()) return;
+  try {
+    const notif = new Notification({
+      title,
+      body,
+      silent: true,
+    });
+    notif.on("click", () => {
+      showPopover();
+    });
+    notif.show();
+  } catch {
+    // ignore notification errors
+  }
+}
+
+async function waitForRelayReady(maxWaitMs = 4000): Promise<void> {
+  if (!store?.getConfig().relayUrl) return;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (relay?.getState().state === "connected") return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+async function handleSendInvocation(commandLine: string[], workingDirectory?: string): Promise<boolean> {
+  const sendPaths = extractSendFilePaths(commandLine, workingDirectory);
+  if (sendPaths.length > 0) {
+    await sendFilesFromPaths(sendPaths, true);
+    return true;
+  }
+  if (hasSendFlagInArgv(commandLine)) {
+    lastTransferError = "Send to ClipDrop could not find the selected file on disk.";
+    void broadcastSnapshot();
+    showWindowsNotification("ClipDrop — Send Failed", lastTransferError, true);
+    return true;
+  }
+  return false;
 }
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", (_event, commandLine) => {
-    const sendPaths = extractSendPaths(commandLine);
-    if (sendPaths.length > 0) {
-      void sendFilesFromPaths(sendPaths, true);
+  app.on("second-instance", (_event, commandLine, workingDirectory) => {
+    if (!isAppReady) {
+      pendingSecondInstanceSends.push({ commandLine, workingDirectory });
       return;
     }
-    showPopover();
+    void handleSendInvocation(commandLine, workingDirectory).then((handled) => {
+      if (!handled) {
+        showPopover();
+      }
+    });
   });
 
   app.whenReady().then(async () => {
@@ -161,12 +350,27 @@ if (!gotLock) {
     clipboardWatcher.start();
     updater.start();
     updateTrayVisuals();
+    isAppReady = true;
 
-    // Handle Windows Explorer "Send to ClipDrop" cold launch (--send <filepath>)
-    const coldSendPaths = extractSendPaths(process.argv);
-    if (coldSendPaths.length > 0) {
-      // Wait briefly for relay WebSocket to connect on cold launch before sending
-      setTimeout(() => void sendFilesFromPaths(coldSendPaths, true), 1200);
+    // Drain any second-instance sends that arrived before app.whenReady() completed
+    if (pendingSecondInstanceSends.length > 0) {
+      const queued = pendingSecondInstanceSends.splice(0, pendingSecondInstanceSends.length);
+      void (async () => {
+        await waitForRelayReady(4000);
+        for (const item of queued) {
+          await handleSendInvocation(item.commandLine, item.workingDirectory);
+        }
+      })();
+    }
+
+    // Handle Windows Explorer "Send to ClipDrop" cold launch (--send <filepath> or bare file path)
+    const coldSendPaths = extractSendFilePaths(process.argv, process.cwd());
+    const hasColdSend = hasSendFlagInArgv(process.argv);
+    if (coldSendPaths.length > 0 || hasColdSend) {
+      void (async () => {
+        await waitForRelayReady(4000);
+        await handleSendInvocation(process.argv, process.cwd());
+      })();
     } else if (!store.getConfig().setupCompleted || !store.getConfig().startMinimized) {
       // Open First-Run Setup Wizard automatically on brand-new installs (or if startMinimized is OFF)
       setTimeout(() => showPopover(), 400);
@@ -660,19 +864,29 @@ async function sendFilesFromPaths(
   filePaths: string[],
   notifyOnComplete = false,
 ): Promise<{ ok: boolean; sentCount: number; error?: string }> {
-  const validPaths = filePaths.filter((p) => {
-    try {
-      return Boolean(p) && fs.existsSync(p) && fs.statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  });
+  const validPaths = filePaths
+    .map((p) => stripWrappingQuotes(p))
+    .filter((p) => {
+      try {
+        return Boolean(p) && fs.existsSync(p) && fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
   if (validPaths.length === 0) {
-    return { ok: false, sentCount: 0, error: "No valid files selected" };
+    const errMsg = "No valid files found to send";
+    lastTransferError = errMsg;
+    void broadcastSnapshot();
+    if (notifyOnComplete) {
+      showWindowsNotification("ClipDrop — Send Failed", errMsg, true);
+    }
+    return { ok: false, sentCount: 0, error: errMsg };
   }
 
   const cfg = store.getConfig();
   let sentCount = 0;
+  let deliveredCount = 0;
+  const errors: string[] = [];
 
   for (let i = 0; i < validPaths.length; i++) {
     const filePath = validPaths[i];
@@ -700,12 +914,15 @@ async function sendFilesFromPaths(
         source: "desktop" as const,
       };
 
-      localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
-      if (cfg.relayUrl) {
-        relay.sendDrop(rawBytes, dropMeta);
+      const localCount = localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
+      const cloudSent = cfg.relayUrl ? relay.sendDrop(rawBytes, dropMeta) : false;
+      const delivered = localCount > 0 || cloudSent;
+      if (delivered) {
+        deliveredCount += 1;
       }
 
-      // Record in local History
+      // Record in local History (always record, even if nativeImage cannot decode exotic image formats)
+      let addedImageHistory = false;
       if (mimeType.startsWith("image/")) {
         const img = nativeImage.createFromBuffer(rawBytes);
         if (!img.isEmpty()) {
@@ -732,8 +949,10 @@ async function sendFilesFromPaths(
             localFilePath,
             thumbnailDataUrl: `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`,
           });
+          addedImageHistory = true;
         }
-      } else {
+      }
+      if (!addedImageHistory) {
         store.addHistoryItem({
           id: dropId,
           kind: "file",
@@ -762,8 +981,10 @@ async function sendFilesFromPaths(
         percent: Math.round(((i + 1) / validPaths.length) * 100),
       });
     } catch (err) {
-      lastTransferError =
+      const msg =
         err instanceof Error ? `Failed to send ${filename}: ${err.message}` : `Failed to send ${filename}`;
+      errors.push(msg);
+      lastTransferError = msg;
     }
   }
 
@@ -774,24 +995,35 @@ async function sendFilesFromPaths(
     filename: "",
     percent: 100,
   });
+
+  let finalError: string | undefined;
+  if (errors.length > 0 && sentCount === 0) {
+    finalError = errors[0];
+    lastTransferError = finalError;
+  } else if (sentCount > 0 && deliveredCount === 0) {
+    finalError = cfg.relayUrl
+      ? `Added ${path.basename(validPaths[0])} to History, but Cloud Relay is disconnected and no local phone is connected.`
+      : `Added ${path.basename(validPaths[0])} to History, but no phone is connected on Local Wi-Fi.`;
+    lastTransferError = finalError;
+  } else {
+    lastTransferError = undefined;
+  }
+
   void broadcastSnapshot();
 
-  if (notifyOnComplete && sentCount > 0 && cfg.notifications && Notification.isSupported()) {
-    try {
-      new Notification({
-        title: "ClipDrop",
-        body:
-          sentCount === 1
-            ? `Sent ${path.basename(validPaths[0])} to your phone ✓`
-            : `Sent ${sentCount} files to your phone ✓`,
-        silent: true,
-      }).show();
-    } catch {
-      // ignore
+  if (notifyOnComplete) {
+    if (finalError) {
+      showWindowsNotification("ClipDrop — Send Issue", finalError, true);
+    } else if (deliveredCount > 0) {
+      const label =
+        deliveredCount === 1
+          ? `Sent ${path.basename(validPaths[0])} to your phone ✓`
+          : `Sent ${deliveredCount} files to your phone ✓`;
+      showWindowsNotification("ClipDrop", label, true);
     }
   }
 
-  return { ok: sentCount > 0, sentCount };
+  return { ok: deliveredCount > 0, sentCount: deliveredCount, error: finalError };
 }
 
 function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
@@ -939,7 +1171,13 @@ function registerIpcHandlers(): void {
     let bundle: { relayUrl: string; roomId: string; token: string };
 
     if (normalizedPin.length === 6 && /^[A-Z0-9]{6}$/.test(normalizedPin)) {
-      const base = normalizeRelayUrl(store.getConfig().relayUrl);
+      const configuredRelay = (store.getConfig().relayUrl || "").trim();
+      if (!configuredRelay) {
+        throw new Error(
+          "Configure your Cloudflare Relay URL in Settings first, or paste a full pairing code (clipdrop:...).",
+        );
+      }
+      const base = normalizeRelayUrl(configuredRelay);
       const res = await fetch(`${base}/api/pin/claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
