@@ -16,6 +16,7 @@ import {
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { ClipboardWatcher, type CapturedClipboardSnip } from "./clipboard-watcher";
 import {
   isExplorerContextMenuEnabled,
@@ -1986,6 +1987,22 @@ function registerIpcHandlers(): void {
     };
   });
 
+  ipcMain.handle("clipdrop:open-setup-guide", async () => {
+    const guidePath = resolveSetupGuidePath();
+    if (!guidePath) {
+      return { ok: false, error: "Setup guide file not found" };
+    }
+    try {
+      await shell.openExternal(pathToFileURL(guidePath).toString());
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not open setup guide",
+      };
+    }
+  });
+
   ipcMain.handle("clipdrop:install-update", () => {
     isQuitting = true;
     updater.installNow();
@@ -2059,6 +2076,26 @@ async function resendHistoryItemToPhone(item: DropHistoryItem): Promise<void> {
     lastTransferError = err instanceof Error ? `Resend failed: ${err.message}` : "Resend failed";
     void broadcastSnapshot();
   }
+}
+
+function resolveSetupGuidePath(): string | null {
+  const candidates = [
+    path.join(process.resourcesPath, "setup-guide.html"),
+    path.join(app.getAppPath(), "resources", "setup-guide.html"),
+    path.join(__dirname, "..", "resources", "setup-guide.html"),
+    path.join(__dirname, "..", "..", "resources", "setup-guide.html"),
+    path.join(process.cwd(), "resources", "setup-guide.html"),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // keep checking
+    }
+  }
+  return null;
 }
 
 async function verifyCloudflareRelayHealth(baseUrl: string): Promise<boolean> {

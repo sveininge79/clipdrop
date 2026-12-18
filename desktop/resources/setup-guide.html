@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClipDrop — Setup &amp; Installation Guide</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --bg-elevated: #0f1522;
+      --surface: #131926;
+      --surface-2: #1a2233;
+      --border: #253047;
+      --border-strong: #32415f;
+      --text: #eef2f9;
+      --text-soft: #cbd5e1;
+      --muted: #8b98b2;
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --indigo: #818cf8;
+      --mono: Consolas, "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.65;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 18% -8%, rgba(56, 189, 248, 0.12), transparent 65%),
+        radial-gradient(700px 360px at 85% 4%, rgba(99, 102, 241, 0.10), transparent 60%),
+        var(--bg);
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: #0c111d;
+      border: 1px solid var(--border);
+      color: #93c5fd;
+      padding: 1px 6px;
+      border-radius: 6px;
+    }
+
+    /* Top Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(11, 15, 23, 0.86);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.25);
+    }
+
+    .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+      line-height: 1.2;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .badge-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+
+    .pill-cyan { background: var(--accent-soft); color: var(--accent); border-color: rgba(56, 189, 248, 0.3); }
+    .pill-green { background: var(--green-soft); color: var(--green); border-color: rgba(52, 211, 153, 0.3); }
+    .pill-amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(251, 191, 36, 0.3); }
+    .pill-slate { background: rgba(139, 152, 178, 0.12); color: var(--text-soft); border-color: var(--border); }
+
+    /* Layout */
+    .layout {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 24px 72px;
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 32px;
+      align-items: start;
+    }
+
+    /* Sticky TOC Sidebar */
+    .sidebar {
+      position: sticky;
+      top: 84px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+
+    .sidebar-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
+      padding-left: 8px;
+    }
+
+    .toc {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .toc a {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--muted);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .toc a:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .toc a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .toc-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: inherit;
+    }
+
+    .toc a.active .toc-num {
+      background: var(--accent-strong);
+      border-color: var(--accent-strong);
+      color: #04131c;
+    }
+
+    .sidebar-note {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Main Content */
+    .content {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      min-width: 0;
+    }
+
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px 28px;
+      scroll-margin-top: 84px;
+    }
+
+    .section-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    h1.hero-title {
+      margin: 0 0 10px;
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.2;
+    }
+
+    .section h2 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .section h3 {
+      margin: 20px 0 8px;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .lead {
+      color: var(--text-soft);
+      font-size: 15px;
+      margin: 0 0 18px;
+    }
+
+    .muted { color: var(--muted); }
+
+    /* Visual Diagram Frame */
+    .figure {
+      margin: 18px 0;
+      background: #0c111d;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      overflow: hidden;
+    }
+
+    .figure svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .figure-caption {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Numbered Steps */
+    .step-list {
+      list-style: none;
+      margin: 16px 0 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .step-item {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 14px 16px;
+    }
+
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .step-body { flex: 1; min-width: 0; }
+    .step-title { font-weight: 700; font-size: 14.5px; margin-bottom: 4px; color: var(--text); }
+    .step-body p { margin: 4px 0 0; font-size: 13.8px; color: var(--text-soft); }
+
+    /* Code / Terminal Blocks */
+    .code-block {
+      margin: 10px 0 4px;
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      overflow: hidden;
+    }
+
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: #101726;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .code-pre {
+      margin: 0;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .copy-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .copy-btn.copied {
+      background: var(--green-soft);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: var(--green);
+    }
+
+    /* Callouts & Feature Grid */
+    .callout {
+      margin: 16px 0;
+      border-radius: 12px;
+      padding: 13px 15px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      font-size: 13.5px;
+      color: var(--text-soft);
+    }
+
+    .callout-title {
+      font-weight: 700;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .callout-cyan { border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
+    .callout-cyan .callout-title { color: var(--accent); }
+
+    .callout-green { border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+    .callout-green .callout-title { color: var(--green); }
+
+    .callout-amber { border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
+    .callout-amber .callout-title { color: var(--amber); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin: 14px 0;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+
+    .mini-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+    }
+
+    .mini-card-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+
+    .mini-card p {
+      margin: 0;
+      font-size: 12.8px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* FAQ Accordion */
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    details.faq {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    details.faq[open] {
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+
+    details.faq summary {
+      padding: 13px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--text);
+    }
+
+    details.faq summary::-webkit-details-marker { display: none; }
+
+    details.faq summary::after {
+      content: "+";
+      font-family: var(--mono);
+      font-size: 16px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    details.faq[open] summary::after { content: "−"; }
+
+    .faq-body {
+      padding: 0 16px 14px;
+      font-size: 13.5px;
+      color: var(--text-soft);
+      border-top: 1px solid rgba(37, 48, 71, 0.6);
+      padding-top: 12px;
+    }
+
+    .faq-body ul { margin: 8px 0 0; padding-left: 18px; }
+    .faq-body li { margin-bottom: 4px; }
+
+    .footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+      padding-top: 8px;
+    }
+
+    @media (max-width: 900px) {
+      .layout {
+        grid-template-columns: 1fr;
+        gap: 18px;
+        padding: 18px 16px 56px;
+      }
+      .sidebar {
+        position: static;
+      }
+      .toc {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .section { padding: 20px 18px; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .topbar-inner { padding: 10px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="65%" stop-color="#0ea5e9"/>
+              <stop offset="100%" stop-color="#fbbf24"/>
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="16" fill="#0d1322"/>
+          <rect x="3" y="3" width="58" height="58" rx="13" fill="none" stroke="url(#logoGrad)" stroke-width="2.5"/>
+          <path d="M32 14 C32 14 45 28 45 38 A13 13 0 1 1 19 38 C19 28 32 14 32 14 Z" fill="none" stroke="url(#logoGrad)" stroke-width="4" stroke-linejoin="round"/>
+          <path d="M27 36 v5 a5 5 0 0 0 10 0 v-9 a3 3 0 0 0 -6 0 v8" fill="none" stroke="#eef2f9" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <h1 class="brand-title">ClipDrop Setup &amp; Installation Guide</h1>
+          <div class="brand-sub">Offline Illustrated Reference • Windows 11, Cloudflare Workers, iPhone, iPad &amp; Android</div>
+        </div>
+      </div>
+      <div class="badge-row">
+        <span class="pill pill-cyan">100% Offline Guide</span>
+        <span class="pill pill-green">v0.1.22</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="Table of Contents">
+      <div class="sidebar-label">Contents</div>
+      <ul class="toc" id="tocList">
+        <li><a href="#overview" class="active"><span class="toc-num">1</span>Overview &amp; Architecture</a></li>
+        <li><a href="#windows"><span class="toc-num">2</span>Windows Desktop Setup</a></li>
+        <li><a href="#cloudflare"><span class="toc-num">3</span>Cloudflare Relay (Free)</a></li>
+        <li><a href="#ios"><span class="toc-num">4</span>iPhone &amp; iPad Setup</a></li>
+        <li><a href="#android"><span class="toc-num">5</span>Android Setup</a></li>
+        <li><a href="#diagnostics"><span class="toc-num">6</span>System Health &amp; FAQ</a></li>
+      </ul>
+      <div class="sidebar-note">
+        <strong>Privacy First:</strong> Your room token and personal Cloudflare Relay URL stay strictly on your own devices — never hardcoded or shared.
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- 1. OVERVIEW & ARCHITECTURE -->
+      <section id="overview" class="section">
+        <div class="section-eyebrow">Section 1 • Overview</div>
+        <h1 class="hero-title">Instant Clipboard &amp; Photo Sync Across Every Device</h1>
+        <p class="lead">
+          ClipDrop sends screenshots, camera-roll photos, files, and links seamlessly between your Windows 11 PCs, iPhone, iPad, and Android devices — landing directly in the Windows clipboard for instant <code>Ctrl+V</code> while automatically organizing saved files locally.
+        </p>
+
+        <div class="grid-3">
+          <div class="mini-card">
+            <div class="mini-card-title" style="color:var(--green);">Local Wi-Fi (Full Res)</div>
+            <p>Direct WebRTC LAN DataChannel whenever devices share Wi-Fi. Zero cloud limits, zero downscaling, zero static IP required.</p>
+          </div>
+          <div class="mini-card">
+            <div class="mini-card-title" style="color:var(--accent);">Cloudflare Relay (5G)</div>
+            <p>Outbound HTTPS &amp; WSS on TCP port 443 works on 5G and corporate networks with zero VPNs, plus SQLite queue &amp; Web Push.</p>
+          </div>
+          <div class="mini-card">
+            <div class="mini-card-title" style="color:var(--amber);">24/7 Device Mesh</div>
+            <p>Sync iPhone ↔ iPad ↔ Windows even when your PC is asleep or powered off. Missed drops sync automatically on reopen.</p>
+          </div>
+        </div>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ClipDrop Hybrid Architecture Diagram">
+            <defs>
+              <linearGradient id="heroCard" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#182235"/>
+                <stop offset="100%" stop-color="#111827"/>
+              </linearGradient>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+              </marker>
+              <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+
+            <!-- Background Grid Accent -->
+            <rect x="0" y="0" width="860" height="360" rx="12" fill="#0b101b"/>
+
+            <!-- Cloud Relay Node (Top Center) -->
+            <rect x="275" y="18" width="310" height="106" rx="14" fill="url(#heroCard)" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="430" y="45" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle">Cloudflare Worker + Durable Object (Free Tier)</text>
+            <text x="430" y="65" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5" text-anchor="middle">HTTPS / WSS (Port 443) • WebRTC Signaling</text>
+            <rect x="296" y="77" width="128" height="32" rx="8" fill="#0c1322" stroke="#253047"/>
+            <text x="360" y="97" fill="#93c5fd" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" text-anchor="middle">SQLite Room Queue</text>
+            <rect x="436" y="77" width="128" height="32" rx="8" fill="#0c1322" stroke="#253047"/>
+            <text x="500" y="97" fill="#fbbf24" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" text-anchor="middle">VAPID Web Push</text>
+
+            <!-- Left Node: Windows 11 PC -->
+            <rect x="24" y="184" width="232" height="148" rx="14" fill="url(#heroCard)" stroke="#334155" stroke-width="1.5"/>
+            <rect x="42" y="200" width="32" height="24" rx="4" fill="#0c1322" stroke="#38bdf8" stroke-width="1.6"/>
+            <line x1="50" y1="229" x2="66" y2="229" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+            <text x="86" y="213" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">Windows 11 PC</text>
+            <text x="86" y="229" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11">ClipDrop Desktop App</text>
+            <text x="42" y="255" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5">• Instant Clipboard (Ctrl+V)</text>
+            <text x="42" y="274" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5">• Win+Shift+S Snip Capture</text>
+            <text x="42" y="293" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5">• Photos / Screenshots / Files</text>
+            <text x="42" y="312" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5">• Right-Click "Send to ClipDrop"</text>
+
+            <!-- Right Cluster: Mobile / Tablet Devices -->
+            <rect x="598" y="156" width="238" height="184" rx="14" fill="url(#heroCard)" stroke="#334155" stroke-width="1.5"/>
+            <text x="717" y="180" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle">Mobile &amp; Tablet Devices</text>
+
+            <!-- iPhone Card -->
+            <rect x="614" y="192" width="206" height="40" rx="9" fill="#0c1322" stroke="#253047"/>
+            <rect x="626" y="201" width="14" height="22" rx="3" fill="none" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="650" y="210" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">iPhone</text>
+            <text x="650" y="224" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="10.5">Home Screen PWA + Share Shortcut</text>
+
+            <!-- iPad Card -->
+            <rect x="614" y="240" width="206" height="40" rx="9" fill="#0c1322" stroke="#253047"/>
+            <rect x="624" y="250" width="18" height="20" rx="3" fill="none" stroke="#818cf8" stroke-width="1.6"/>
+            <text x="650" y="258" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">iPad</text>
+            <text x="650" y="272" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="10.5">2-Column Dashboard + Web Push</text>
+
+            <!-- Android Card -->
+            <rect x="614" y="288" width="206" height="40" rx="9" fill="#0c1322" stroke="#253047"/>
+            <rect x="626" y="297" width="14" height="22" rx="3" fill="none" stroke="#34d399" stroke-width="1.6"/>
+            <text x="650" y="306" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Android</text>
+            <text x="650" y="320" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="10.5">Chrome PWA + Native Share Menu</text>
+
+            <!-- Cloud Dashed Lines (5G / Remote) -->
+            <path d="M 140 184 C 140 110, 200 72, 273 72" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)"/>
+            <path d="M 587 72 C 660 72, 717 104, 717 154" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)"/>
+            <rect x="108" y="88" width="128" height="24" rx="12" fill="#0c1829" stroke="rgba(56,189,248,0.45)"/>
+            <text x="172" y="104" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Cloud 5G / Remote</text>
+            <rect x="630" y="88" width="150" height="24" rx="12" fill="#0c1829" stroke="rgba(56,189,248,0.45)"/>
+            <text x="705" y="104" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Push + Auto-Sync Queue</text>
+
+            <!-- Local LAN Solid Green Line (Direct P2P) -->
+            <line x1="258" y1="258" x2="594" y2="258" stroke="#34d399" stroke-width="2.6" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+            <rect x="318" y="236" width="220" height="44" rx="11" fill="#0a1f1c" stroke="#34d399" stroke-width="1.3"/>
+            <text x="428" y="254" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" text-anchor="middle">Direct Local Wi-Fi (WebRTC LAN)</text>
+            <text x="428" y="270" fill="#a7f3d0" font-family="Segoe UI, sans-serif" font-size="10.5" text-anchor="middle">Full Original Resolution • Auto-Switches</text>
+          </svg>
+          <div class="figure-caption">
+            ClipDrop automatically upgrades to direct Local Wi-Fi (WebRTC LAN) when on the same network, and falls back seamlessly to your private Cloudflare Relay over 5G or restricted networks.
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. WINDOWS DESKTOP INSTALLATION -->
+      <section id="windows" class="section">
+        <div class="section-eyebrow">Section 2 • Windows 11</div>
+        <h2>Windows Desktop Installation</h2>
+        <p class="lead">
+          Install the ClipDrop desktop app once on each Windows 11 PC you want to sync. All settings and room credentials are stored strictly locally in <code>%APPDATA%\ClipDrop\</code>.
+        </p>
+
+        <ol class="step-list">
+          <li class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <div class="step-title">Run <code>ClipDrop-Setup-0.1.22.exe</code> &amp; Pass Windows SmartScreen</div>
+              <p>
+                Because ClipDrop is an independent open-source build without a commercial code-signing certificate, Windows SmartScreen may show a blue protection dialog on the first launch. Click <strong>More info</strong>, then click <strong>Run anyway</strong> to launch the installer.
+              </p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <div class="step-title">Complete the 4-Step First-Run Setup Wizard</div>
+              <p>
+                On first launch, set your PC display name (e.g., <code>Workstation</code> or <code>Buzzlap</code>), toggle <strong>Start with Windows</strong>, and choose your storage root folder (defaults to <code>Pictures\ClipDrop</code>). ClipDrop automatically sorts incoming items into:
+              </p>
+              <div class="grid-3" style="margin-top:10px; margin-bottom:2px;">
+                <div class="mini-card">
+                  <div class="mini-card-title">Photos/</div>
+                  <p>Camera photos and standard images, grouped by month (<code>YYYY-MM</code>), day, or flat.</p>
+                </div>
+                <div class="mini-card">
+                  <div class="mini-card-title">Screenshots/</div>
+                  <p>Phone &amp; PC screenshots preserved at original quality without lossy re-compression.</p>
+                </div>
+                <div class="mini-card">
+                  <div class="mini-card-title">Files/</div>
+                  <p>PDFs, documents, ZIPs, and other non-image files keeping their original filenames.</p>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <div class="step-title">System Tray, Movable Window &amp; Shortcuts</div>
+              <p>
+                Click the ClipDrop tray icon (or press <code>Ctrl+Shift+Alt+V</code> from anywhere) to toggle the window. Drag the header bar to reposition it anywhere on screen, click the <strong>Pin</strong> button to keep it on top while dragging files from Explorer, and take native <code>Win+Shift+S</code> snips to automatically push screenshots to your phone or iPad.
+              </p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">4</span>
+            <div class="step-body">
+              <div class="step-title">Right-Click Any File → "Send to ClipDrop"</div>
+              <p>
+                The installer automatically registers <strong>Send to ClipDrop</strong> in Windows Explorer. On Windows 11, right-click any image or file, select <strong>Show more options</strong> (Norwegian: <em>Vis flere alternativer</em>), and click <strong>Send to ClipDrop</strong>. You can toggle or repair this entry anytime in <strong>Settings → Windows Explorer Context Menu</strong>.
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Windows SmartScreen and Explorer Send to ClipDrop Mockups">
+            <!-- Left Panel: SmartScreen Mockup -->
+            <rect x="12" y="12" width="405" height="246" rx="12" fill="#0d2b57" stroke="#2b5ca8" stroke-width="1.5"/>
+            <text x="34" y="44" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="16" font-weight="600">Windows protected your PC</text>
+            <text x="34" y="68" fill="#dbeafe" font-family="Segoe UI, sans-serif" font-size="11.5">Microsoft Defender SmartScreen prevented an unrecognized app from</text>
+            <text x="34" y="84" fill="#dbeafe" font-family="Segoe UI, sans-serif" font-size="11.5">starting. Running this app might put your PC at risk.</text>
+
+            <!-- Step 1 Callout: More info -->
+            <text x="34" y="114" fill="#7dd3fc" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" text-decoration="underline">More info</text>
+            <circle cx="114" cy="109" r="10" fill="#38bdf8"/>
+            <text x="114" y="113" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="11" font-weight="800" text-anchor="middle">1</text>
+
+            <!-- App metadata box revealed after More info -->
+            <rect x="34" y="130" width="360" height="52" rx="7" fill="rgba(7, 17, 36, 0.45)" stroke="rgba(125, 211, 252, 0.35)"/>
+            <text x="46" y="151" fill="#e2e8f0" font-family="Segoe UI, sans-serif" font-size="11.5"><tspan font-weight="700">App:</tspan> ClipDrop-Setup-0.1.22.exe</text>
+            <text x="46" y="170" fill="#93c5fd" font-family="Segoe UI, sans-serif" font-size="11.5"><tspan font-weight="700" fill="#e2e8f0">Publisher:</tspan> Unknown publisher</text>
+
+            <!-- Step 2 Callout: Run anyway button -->
+            <rect x="176" y="200" width="106" height="34" rx="6" fill="#38bdf8"/>
+            <text x="229" y="221" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="700" text-anchor="middle">Run anyway</text>
+            <circle cx="288" cy="200" r="10" fill="#fbbf24"/>
+            <text x="288" y="204" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="11" font-weight="800" text-anchor="middle">2</text>
+
+            <rect x="294" y="200" width="100" height="34" rx="6" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.28)"/>
+            <text x="344" y="221" fill="#e2e8f0" font-family="Segoe UI, sans-serif" font-size="12" text-anchor="middle">Don't run</text>
+
+            <!-- Right Panel: Explorer Context Menu Mockup -->
+            <rect x="442" y="12" width="406" height="246" rx="12" fill="#131926" stroke="#253047" stroke-width="1.5"/>
+            <text x="464" y="38" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">WINDOWS 11 EXPLORER RIGHT-CLICK</text>
+
+            <!-- Selected file pill -->
+            <rect x="464" y="50" width="230" height="34" rx="8" fill="#1a2233" stroke="#38bdf8" stroke-width="1.2"/>
+            <text x="478" y="71" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12">Screenshot 2026-12-18.png</text>
+
+            <!-- Context Menu Dropdown -->
+            <rect x="502" y="92" width="322" height="150" rx="10" fill="#1a2233" stroke="#32415f" stroke-width="1.3"/>
+            <text x="520" y="117" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="12">Open</text>
+            <text x="520" y="140" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="12">Show more options (Vis flere alternativer)</text>
+            <line x1="514" y1="152" x2="812" y2="152" stroke="#253047"/>
+
+            <!-- Highlighted Send to ClipDrop row -->
+            <rect x="512" y="160" width="302" height="36" rx="8" fill="rgba(56, 189, 248, 0.18)" stroke="#38bdf8" stroke-width="1.3"/>
+            <circle cx="532" cy="178" r="9" fill="#0ea5e9"/>
+            <path d="M532 173 L536 178 A4 4 0 1 1 528 178 Z" fill="#04131c"/>
+            <text x="550" y="182" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Send to ClipDrop</text>
+            <text x="802" y="182" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" text-anchor="end">Instant ✓</text>
+
+            <text x="520" y="218" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="12">Properties</text>
+          </svg>
+          <div class="figure-caption">
+            Left: Approving Windows SmartScreen (<strong>More info → Run anyway</strong>). Right: Sending any file directly from Windows Explorer.
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. CLOUDFLARE WORKER SETUP -->
+      <section id="cloudflare" class="section">
+        <div class="section-eyebrow">Section 3 • Cloud Relay (Optional — Free Tier)</div>
+        <h2>Cloudflare Worker Setup (Works Anywhere on 5G)</h2>
+        <p class="lead">
+          Deploy your own private ClipDrop Relay to Cloudflare Workers in about 2 minutes. It runs on Cloudflare's <strong>Free plan</strong> (SQLite Durable Objects + WebSocket Hibernation = zero idle cost, zero credit card required) and never stores your photos permanently.
+        </p>
+
+        <div class="callout callout-green">
+          <div class="callout-title">Prefer Local Wi-Fi Only?</div>
+          You can skip Cloudflare completely! ClipDrop's built-in Local Wi-Fi server starts automatically on every launch. Leave <strong>Cloudflare Relay URL</strong> empty in Settings and scan the <strong>Local Wi-Fi QR code</strong> in the Pair tab to transfer full-resolution photos over your home router with zero cloud account.
+        </div>
+
+        <ol class="step-list">
+          <li class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <div class="step-title">Create a Free Cloudflare Account</div>
+              <p>
+                Sign up at <code>https://dash.cloudflare.com/sign-up</code> (choose the <strong>Free</strong> Workers plan when prompted).
+              </p>
+            </div>
+          </li>
+
+          <li class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <div class="step-title">Install Node.js LTS (Windows PowerShell)</div>
+              <p>If you don't already have Node.js installed, install the official LTS release via <code>winget</code>:</p>
+              <div class="code-block">
+                <div class="code-head">
+                  <span>PowerShell</span>
+                  <button class="copy-btn" type="button" data-copy="winget install OpenJS.NodeJS.LTS">Copy</button>
+                </div>
+                <pre class="code-pre">winget install OpenJS.NodeJS.LTS</pre>
+              </div>
+              <p class="muted" style="font-size:12.5px;">Close and reopen PowerShell after installing so <code>npm</code> and <code>npx</code> are on your PATH.</p>
+            </div>
+          </li>
+
+          <li class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <div class="step-title">Install Dependencies, Log In &amp; Deploy the Worker</div>
+              <p>Open a terminal inside the <code>worker/</code> folder of the ClipDrop repository and run these three commands:</p>
+              <div class="code-block">
+                <div class="code-head">
+                  <span>PowerShell (inside clipdrop\worker)</span>
+                  <button class="copy-btn" type="button" data-copy="npm install">Copy</button>
+                </div>
+                <pre class="code-pre">npm install</pre>
+              </div>
+              <div class="code-block">
+                <div class="code-head">
+                  <span>Authenticate Wrangler in your browser</span>
+                  <button class="copy-btn" type="button" data-copy="npx wrangler login">Copy</button>
+                </div>
+                <pre class="code-pre">npx wrangler login</pre>
+              </div>
+              <div class="code-block">
+                <div class="code-head">
+                  <span>Deploy your private ClipDrop Relay</span>
+                  <button class="copy-btn" type="button" data-copy="npx wrangler deploy">Copy</button>
+                </div>
+                <pre class="code-pre">npx wrangler deploy</pre>
+              </div>
+            </div>
+          </li>
+
+          <li class="step-item">
+            <span class="step-num">4</span>
+            <div class="step-body">
+              <div class="step-title">Copy Your Generated <code>.workers.dev</code> URL &amp; Paste into Desktop Settings</div>
+              <p>
+                Wrangler prints your live URL at the end of deployment (for example, <code>https://clipdrop-relay.&lt;your-subdomain&gt;.workers.dev</code>). Open ClipDrop on Windows → <strong>Settings → Cloudflare Relay URL</strong>, paste the URL, and click <strong>Apply</strong>. Your pairing QR code updates automatically.
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Wrangler Deploy to Desktop Settings Flow">
+            <defs>
+              <marker id="flowArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+
+            <!-- Terminal Card -->
+            <rect x="14" y="16" width="388" height="172" rx="12" fill="#080c14" stroke="#253047" stroke-width="1.4"/>
+            <circle cx="34" cy="34" r="5" fill="#f87171"/>
+            <circle cx="50" cy="34" r="5" fill="#fbbf24"/>
+            <circle cx="66" cy="34" r="5" fill="#34d399"/>
+            <text x="86" y="38" fill="#8b98b2" font-family="Consolas, monospace" font-size="11">PowerShell — clipdrop\worker</text>
+            <line x1="14" y1="48" x2="402" y2="48" stroke="#1e293b"/>
+
+            <text x="28" y="72" fill="#94a3b8" font-family="Consolas, monospace" font-size="11.5">&gt; npx wrangler deploy</text>
+            <text x="28" y="94" fill="#cbd5e1" font-family="Consolas, monospace" font-size="11">Uploaded clipdrop-relay (6.8 sec)</text>
+            <text x="28" y="114" fill="#cbd5e1" font-family="Consolas, monospace" font-size="11">Deployed clipdrop-relay triggers:</text>
+            <rect x="26" y="124" width="362" height="30" rx="7" fill="rgba(56, 189, 248, 0.14)" stroke="#38bdf8"/>
+            <text x="36" y="143" fill="#7dd3fc" font-family="Consolas, monospace" font-size="11.5" font-weight="700">https://clipdrop-relay.yourname.workers.dev</text>
+            <text x="28" y="172" fill="#34d399" font-family="Consolas, monospace" font-size="10.5">✓ SQLite Durable Object (RoomDO) active</text>
+
+            <!-- Arrow -->
+            <line x1="408" y1="102" x2="454" y2="102" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#flowArrow)"/>
+
+            <!-- Desktop Settings Mockup -->
+            <rect x="462" y="16" width="384" height="172" rx="12" fill="#131926" stroke="#253047" stroke-width="1.4"/>
+            <text x="482" y="42" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">CLIPDROP DESKTOP → SETTINGS</text>
+            <text x="482" y="68" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="600">Cloudflare Relay URL (Works Anywhere)</text>
+
+            <rect x="482" y="80" width="272" height="36" rx="8" fill="#0b0f17" stroke="#38bdf8" stroke-width="1.3"/>
+            <text x="492" y="102" fill="#e2e8f0" font-family="Consolas, monospace" font-size="11">https://clipdrop-relay.yourname.wor…</text>
+
+            <rect x="762" y="80" width="66" height="36" rx="8" fill="#0ea5e9"/>
+            <text x="795" y="102" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" text-anchor="middle">Apply</text>
+
+            <rect x="482" y="130" width="346" height="38" rx="9" fill="rgba(52, 211, 153, 0.12)" stroke="rgba(52, 211, 153, 0.35)"/>
+            <circle cx="500" cy="149" r="5" fill="#34d399"/>
+            <text x="514" y="153" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Connected • Pair tab QR code updated ✓</text>
+          </svg>
+          <div class="figure-caption">
+            Copy your deployed <code>.workers.dev</code> URL once and paste it into Desktop Settings to unlock 5G sync, sleeping-device queuing, and Web Push.
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. IPHONE & IPAD SETUP -->
+      <section id="ios" class="section">
+        <div class="section-eyebrow">Section 4 • iOS &amp; iPadOS</div>
+        <h2>iPhone &amp; iPad Setup</h2>
+        <p class="lead">
+          No App Store download needed. ClipDrop installs directly as a native-feeling Home Screen web app (PWA) with lock-screen Push Notifications and 1-tap Share Sheet Shortcuts.
+        </p>
+
+        <ol class="step-list">
+          <li class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <div class="step-title">Scan the Cloud QR Code (or Enter a 6-Character PIN)</div>
+              <p>
+                Open ClipDrop on your Windows PC → <strong>Pair</strong> tab and scan the QR code with the iPhone/iPad Camera app. Safari opens ClipDrop already paired to your private room. (You can also open your relay URL directly and enter a 6-character PIN generated from the PC's Pair tab.)
+              </p>
+            </div>
+          </li>
+
+          <li class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <div class="step-title">Add ClipDrop to Your Home Screen in Safari</div>
+              <p>
+                In Safari, tap the <strong>Share</strong> button (square with upward arrow) → scroll down and tap <strong>Add to Home Screen</strong> → tap <strong>Add</strong>. Then close Safari and open the new <strong>ClipDrop</strong> icon from your Home Screen.
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="callout callout-amber">
+          <div class="callout-title">Why Home Screen Mode Is Required on iOS &amp; iPadOS</div>
+          Apple iOS/iPadOS only enables <strong>Web Push Notifications</strong> for web apps launched from a Home Screen icon (standalone mode). Because Safari does not copy <code>localStorage</code> into newly added Home Screen apps, either copy your Pairing Code from <strong>Settings → Pairing &amp; Room</strong> first, or tap <strong>Generate 6-Char PIN</strong> on your PC and type the 6 characters after opening the Home Screen icon.
+        </div>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="iPhone Add to Home Screen 3-Step Visual Mockup">
+            <!-- Panel 1: Safari Share Button -->
+            <rect x="16" y="14" width="256" height="282" rx="22" fill="#0f1522" stroke="#2e3d5c" stroke-width="2"/>
+            <rect x="104" y="24" width="80" height="8" rx="4" fill="#1e293b"/>
+            <text x="144" y="54" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700" text-anchor="middle">STEP 1 • SAFARI</text>
+            <rect x="32" y="68" width="224" height="150" rx="10" fill="#131926" stroke="#253047"/>
+            <text x="144" y="114" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="15" font-weight="700" text-anchor="middle">ClipDrop</text>
+            <rect x="64" y="128" width="160" height="26" rx="13" fill="rgba(52,211,153,0.14)"/>
+            <text x="144" y="145" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">• Cloud (5G)</text>
+            <text x="144" y="182" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11" text-anchor="middle">Tap Safari's Share icon below</text>
+
+            <!-- Safari Bottom Bar -->
+            <rect x="28" y="232" width="232" height="48" rx="12" fill="#1a2233" stroke="#253047"/>
+            <!-- Highlighted Share Icon -->
+            <circle cx="144" cy="256" r="19" fill="rgba(56, 189, 248, 0.22)" stroke="#38bdf8" stroke-width="1.8"/>
+            <rect x="137" y="253" width="14" height="12" rx="2" fill="none" stroke="#38bdf8" stroke-width="1.8"/>
+            <line x1="144" y1="244" x2="144" y2="257" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+            <polyline points="140,248 144,244 148,248" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+            <!-- Panel 2: Share Sheet -> Add to Home Screen -->
+            <rect x="302" y="14" width="256" height="282" rx="22" fill="#0f1522" stroke="#2e3d5c" stroke-width="2"/>
+            <rect x="390" y="24" width="80" height="8" rx="4" fill="#1e293b"/>
+            <text x="430" y="54" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700" text-anchor="middle">STEP 2 • SHARE SHEET</text>
+
+            <rect x="318" y="72" width="224" height="206" rx="14" fill="#161e2e" stroke="#2b3854"/>
+            <text x="334" y="98" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Copy</text>
+            <line x1="330" y1="108" x2="530" y2="108" stroke="#253047"/>
+            <text x="334" y="130" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Add Bookmark</text>
+            <line x1="330" y1="140" x2="530" y2="140" stroke="#253047"/>
+
+            <!-- Highlighted Row -->
+            <rect x="326" y="150" width="208" height="44" rx="10" fill="rgba(56, 189, 248, 0.2)" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="340" y="177" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Add to Home Screen</text>
+            <rect x="502" y="162" width="20" height="20" rx="5" fill="none" stroke="#38bdf8" stroke-width="1.8"/>
+            <line x1="512" y1="167" x2="512" y2="177" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+            <line x1="507" y1="172" x2="517" y2="172" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+
+            <text x="334" y="218" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Find on Page</text>
+            <text x="430" y="260" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11" text-anchor="middle">Tap "Add" in the top-right corner</text>
+
+            <!-- Panel 3: Open from Home Screen -->
+            <rect x="588" y="14" width="256" height="282" rx="22" fill="#0f1522" stroke="#2e3d5c" stroke-width="2"/>
+            <rect x="676" y="24" width="80" height="8" rx="4" fill="#1e293b"/>
+            <text x="716" y="54" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700" text-anchor="middle">STEP 3 • HOME SCREEN</text>
+
+            <!-- App Grid -->
+            <rect x="616" y="76" width="44" height="44" rx="11" fill="#1a2233" stroke="#253047"/>
+            <rect x="674" y="76" width="44" height="44" rx="11" fill="#1a2233" stroke="#253047"/>
+            <rect x="732" y="76" width="44" height="44" rx="11" fill="#1a2233" stroke="#253047"/>
+            <rect x="790" y="76" width="32" height="44" rx="11" fill="#1a2233" stroke="#253047"/>
+
+            <!-- Highlighted ClipDrop Icon -->
+            <rect x="684" y="144" width="64" height="64" rx="16" fill="#0d1322" stroke="#34d399" stroke-width="2.4"/>
+            <path d="M716 158 C716 158 729 172 729 182 A13 13 0 1 1 703 182 C703 172 716 158 716 158 Z" fill="none" stroke="#38bdf8" stroke-width="3.2"/>
+            <circle cx="744" cy="148" r="10" fill="#34d399"/>
+            <text x="744" y="152" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="11" font-weight="800" text-anchor="middle">✓</text>
+            <text x="716" y="226" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700" text-anchor="middle">ClipDrop</text>
+
+            <rect x="614" y="242" width="204" height="36" rx="9" fill="rgba(52, 211, 153, 0.12)" stroke="rgba(52, 211, 153, 0.35)"/>
+            <text x="716" y="264" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">Open here for Push Notifications</text>
+          </svg>
+          <div class="figure-caption">
+            Adding ClipDrop to the iOS / iPadOS Home Screen unlocks full-screen standalone mode and lock-screen Web Push Notifications.
+          </div>
+        </div>
+
+        <ol class="step-list" start="3">
+          <li class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <div class="step-title">Name Each Device &amp; Enable Push Notifications</div>
+              <p>
+                Open ClipDrop from your Home Screen and tap the <strong>Settings</strong> gear icon in the top-right corner:
+              </p>
+              <p>
+                • Set a clear name under <strong>This Device's Name</strong> (e.g., <code>iPhone</code> or <code>iPad</code>) and tap <strong>Save</strong>.<br />
+                • Under <strong>Push Notifications</strong>, tap <strong>Enable</strong> and choose <strong>Allow</strong> when iOS prompts you. Now drops sent while your phone or iPad is asleep wake your lock screen automatically.
+              </p>
+            </div>
+          </li>
+
+          <li class="step-item">
+            <span class="step-num">4</span>
+            <div class="step-body">
+              <div class="step-title">Set Up the iOS Share Sheet Shortcut (Send from Photos or Safari)</div>
+              <p>
+                Open the <strong>Shortcut</strong> tab in the ClipDrop PWA (on the <strong>iOS</strong> toggle) and tap <strong>1. Copy My Drop Link</strong>. In Apple's <strong>Shortcuts</strong> app, create a Shortcut enabled for <em>Show in Share Sheet</em> (accepting Images, URLs, and Text) with a single <strong>Get Contents of URL</strong> action:
+              </p>
+              <p>
+                • <strong>URL:</strong> paste your copied Drop Link (already includes your room &amp; token — no headers needed)<br />
+                • <strong>Method:</strong> <code>POST</code> • <strong>Request Body:</strong> <code>File</code> → <code>Shortcut Input</code>
+              </p>
+              <p class="muted" style="font-size:12.5px;">
+                Untargeted Shortcut drops route to <strong>all devices</strong> in your room (Windows PCs, iPhone, and iPad) and are saved in room history for sleeping devices.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- 5. ANDROID SETUP -->
+      <section id="android" class="section">
+        <div class="section-eyebrow">Section 5 • Android</div>
+        <h2>Android Setup &amp; Native Share Menu</h2>
+        <p class="lead">
+          On Android with Google Chrome (over your HTTPS Cloudflare Relay), installing ClipDrop automatically adds it to the native Android <strong>Share</strong> menu — no extra Shortcut app required.
+        </p>
+
+        <ol class="step-list">
+          <li class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <div class="step-title">Scan the QR Code in Google Chrome</div>
+              <p>Scan your PC's Cloud QR code so ClipDrop opens in Google Chrome already paired to your Sync Room.</p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <div class="step-title">Tap "Install ClipDrop App"</div>
+              <p>
+                Tap the <strong>Install App</strong> banner at the top of ClipDrop (or Chrome's <strong>⋮</strong> menu → <strong>Install app</strong>). Once installed, ClipDrop appears directly inside the system <strong>Share</strong> sheet for Gallery, Photos, and Chrome.
+              </p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <div class="step-title">Enable Push Notifications &amp; Name Your Device</div>
+              <p>
+                Open the installed ClipDrop icon, tap the top-right <strong>Settings</strong> gear, name your Android phone/tablet, and tap <strong>Enable</strong> under <strong>Push Notifications</strong>.
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Android Chrome Install and Native Share Menu">
+            <rect x="16" y="14" width="398" height="162" rx="14" fill="#131926" stroke="#253047" stroke-width="1.4"/>
+            <text x="36" y="42" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">1 • CHROME PWA INSTALL</text>
+            <rect x="36" y="58" width="358" height="62" rx="11" fill="rgba(56, 189, 248, 0.10)" stroke="rgba(56, 189, 248, 0.4)"/>
+            <text x="52" y="83" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="700">Install ClipDrop App</text>
+            <text x="52" y="103" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Appears in your Android Share menu</text>
+            <rect x="292" y="72" width="88" height="34" rx="8" fill="#0ea5e9"/>
+            <text x="336" y="93" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" text-anchor="middle">Install App</text>
+            <text x="36" y="148" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Or open Chrome menu (⋮) → Install app</text>
+
+            <rect x="446" y="14" width="398" height="162" rx="14" fill="#131926" stroke="#253047" stroke-width="1.4"/>
+            <text x="466" y="42" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">2 • ANDROID SYSTEM SHARE MENU</text>
+            <text x="466" y="66" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="12">Sharing photo from Gallery / Chrome…</text>
+
+            <rect x="466" y="82" width="80" height="74" rx="11" fill="#1a2233" stroke="#253047"/>
+            <text x="506" y="144" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="10.5" text-anchor="middle">Messages</text>
+
+            <rect x="560" y="82" width="96" height="74" rx="11" fill="rgba(56, 189, 248, 0.16)" stroke="#38bdf8" stroke-width="1.8"/>
+            <circle cx="608" cy="111" r="14" fill="#0d1322" stroke="#38bdf8" stroke-width="1.8"/>
+            <path d="M608 103 L614 111 A6 6 0 1 1 602 111 Z" fill="#38bdf8"/>
+            <text x="608" y="144" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700" text-anchor="middle">ClipDrop ✓</text>
+
+            <rect x="670" y="82" width="80" height="74" rx="11" fill="#1a2233" stroke="#253047"/>
+            <text x="710" y="144" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="10.5" text-anchor="middle">Gmail</text>
+          </svg>
+        </div>
+      </section>
+
+      <!-- 6. SYSTEM HEALTH & TROUBLESHOOTING -->
+      <section id="diagnostics" class="section">
+        <div class="section-eyebrow">Section 6 • Diagnostics &amp; FAQ</div>
+        <h2>System Health &amp; Troubleshooting</h2>
+        <p class="lead">
+          Both the Windows Desktop app and the Mobile/Tablet PWA include a built-in <strong>System Health</strong> verifier in Settings so you can confirm every layer is healthy in one click.
+        </p>
+
+        <div class="grid-2">
+          <div class="mini-card">
+            <div class="mini-card-title" style="color:var(--accent);">Run System Check</div>
+            <p>
+              Tests Cloudflare Relay <code>/health</code> latency &amp; version match, live Durable Object WebSocket &amp; SQLite ping (plus last Push delivery status), local storage/IndexedDB read-write, Windows Explorer hooks, and Web Push readiness.
+            </p>
+          </div>
+          <div class="mini-card">
+            <div class="mini-card-title" style="color:var(--green);">Send Test Push &amp; Redacted Report</div>
+            <p>
+              On iPhone, iPad, or Android, tap <strong>Send Test Push</strong> inside Settings to send a real APNs/FCM test alert right away. Use <strong>Copy Diagnostic Report</strong> to share status safely — your Relay URL and room token are automatically redacted.
+            </p>
+          </div>
+        </div>
+
+        <div class="figure">
+          <svg viewBox="0 0 860 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="System Health Check Mockup">
+            <rect x="16" y="12" width="828" height="196" rx="14" fill="#131926" stroke="#253047" stroke-width="1.5"/>
+            <text x="38" y="42" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">System Health Diagnostics</text>
+
+            <rect x="572" y="22" width="136" height="30" rx="8" fill="#0ea5e9"/>
+            <text x="640" y="41" fill="#04131c" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" text-anchor="middle">Run System Check</text>
+            <rect x="718" y="22" width="108" height="30" rx="8" fill="#1a2233" stroke="#32415f"/>
+            <text x="772" y="41" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600" text-anchor="middle">Send Test Push</text>
+
+            <!-- Row 1 -->
+            <rect x="36" y="64" width="788" height="30" rx="8" fill="#0b0f17" stroke="#253047"/>
+            <circle cx="54" cy="79" r="8" fill="rgba(52,211,153,0.18)"/>
+            <text x="54" y="83" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+            <text x="72" y="83" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Cloudflare Relay <tspan fill="#8b98b2" font-weight="400">(34 ms) — Reachable • Worker v0.1.22 matches app</tspan></text>
+
+            <!-- Row 2 -->
+            <rect x="36" y="100" width="788" height="30" rx="8" fill="#0b0f17" stroke="#253047"/>
+            <circle cx="54" cy="115" r="8" fill="rgba(52,211,153,0.18)"/>
+            <text x="54" y="119" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+            <text x="72" y="119" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Room WebSocket &amp; SQLite <tspan fill="#8b98b2" font-weight="400">(28 ms) — Live DO • 3 known devices • VAPID ready • Last push: HTTP 201 ✓</tspan></text>
+
+            <!-- Row 3 -->
+            <rect x="36" y="136" width="788" height="30" rx="8" fill="#0b0f17" stroke="#253047"/>
+            <circle cx="54" cy="151" r="8" fill="rgba(52,211,153,0.18)"/>
+            <text x="54" y="155" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+            <text x="72" y="155" fill="#eef2f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Storage / Local IndexedDB <tspan fill="#8b98b2" font-weight="400">(4 ms) — Photos/, Screenshots/, &amp; Files/ writable</tspan></text>
+
+            <!-- Row 4 -->
+            <rect x="36" y="172" width="788" height="26" rx="8" fill="transparent"/>
+            <text x="38" y="190" fill="#8b98b2" font-family="Segoe UI, sans-serif" font-size="11.5">Tip: Use "Copy Diagnostic Report" to share health results with Relay URL &amp; tokens automatically [REDACTED].</text>
+          </svg>
+        </div>
+
+        <h3>Frequently Asked Questions</h3>
+        <div class="faq-list">
+          <details class="faq" open>
+            <summary>Windows Firewall is blocking Local Wi-Fi (stays on Cloud 5G on home Wi-Fi)</summary>
+            <div class="faq-body">
+              Direct Local Wi-Fi (WebRTC LAN) requires Windows to allow local peer traffic on your Wi-Fi network:
+              <ul>
+                <li>Open <strong>Windows Settings → Network &amp; internet → Wi-Fi → (Your Network)</strong> and set the network profile to <strong>Private</strong> (Public profiles block peer-to-peer LAN discovery).</li>
+                <li>Open <strong>Windows Security → Firewall &amp; network protection → Allow an app through firewall</strong> and ensure <code>ClipDrop</code> is checked for <strong>Private</strong> networks.</li>
+                <li>Check your Wi-Fi router settings to make sure <strong>AP Isolation / Client Isolation</strong> is disabled.</li>
+                <li>Tap the green <code>• Cloud (5G)</code> status pill in the Mobile PWA to retry Local Wi-Fi P2P immediately.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="faq">
+            <summary>How do I refresh a cached iOS / iPadOS Home Screen PWA after an update?</summary>
+            <div class="faq-body">
+              iOS caches Home Screen web apps aggressively. To load a newly deployed Worker version:
+              <ul>
+                <li>Swipe up from the bottom of your iPhone/iPad to open the App Switcher and swipe <strong>ClipDrop</strong> completely off-screen to close it.</li>
+                <li>Reopen ClipDrop from your Home Screen and check the version badge next to <strong>ClipDrop</strong> in the top-left header.</li>
+                <li>Run <strong>Settings → System Health → Run System Check</strong> to confirm the Worker version and PWA version match.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="faq">
+            <summary>How do I remove old or duplicate devices from my Sync Room?</summary>
+            <div class="faq-body">
+              Open <strong>Settings → Known Devices in Room</strong> on your phone/iPad (or hover a sleeping device pill in the Desktop app) and click <strong>× Forget</strong>. This removes the stale device entry and any expired push subscription from the Durable Object immediately.
+            </div>
+          </details>
+
+          <details class="faq">
+            <summary>How do I keep my pairing QR code, link, and room token private?</summary>
+            <div class="faq-body">
+              Anyone with your room ID and token can send drops to your room:
+              <ul>
+                <li>Treat your Pairing QR code, Pairing Code, and iOS Shortcut Drop Link like a private password — never post screenshots of them publicly.</li>
+                <li>ClipDrop passes pairing credentials in URL <code>#hash</code> fragments so they are not recorded in standard HTTP proxy logs, and stores them strictly locally in <code>%APPDATA%\ClipDrop\</code>.</li>
+                <li>If you ever accidentally expose a code or lose a device, open Desktop <strong>Settings → Generate New Room</strong> to immediately mint a brand-new private room ID and secret token, then re-pair your trusted devices.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="faq">
+            <summary>Push Notifications aren't arriving on my iPhone or iPad</summary>
+            <div class="faq-body">
+              Check these four items in order:
+              <ul>
+                <li>Confirm you opened ClipDrop from your <strong>Home Screen icon</strong> (not inside a regular Safari tab).</li>
+                <li>In ClipDrop <strong>Settings → Push Notifications</strong>, verify it says <strong>Enabled ✓</strong>.</li>
+                <li>Tap <strong>Settings → System Health → Send Test Push</strong> to see the exact HTTP status returned by Apple APNs (e.g., <code>HTTP 201 ✓</code>).</li>
+                <li>Check iOS <strong>Settings → Notifications → ClipDrop</strong> to confirm Allow Notifications, Lock Screen, and Banners are enabled and Focus / Do Not Disturb isn't silencing alerts.</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <footer class="footer">
+        ClipDrop Setup &amp; Installation Guide • Bundled locally with ClipDrop Desktop v0.1.22
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      // One-click Copy buttons on all command blocks (works cleanly on file:// URLs)
+      function copyString(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+        }
+        return Promise.resolve(fallbackCopy(text));
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch {}
+        ta.remove();
+      }
+
+      document.querySelectorAll(".copy-btn[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cmd = btn.getAttribute("data-copy") || "";
+          if (!cmd) return;
+          await copyString(cmd);
+          const orig = btn.textContent;
+          btn.textContent = "Copied ✓";
+          btn.classList.add("copied");
+          setTimeout(() => {
+            btn.textContent = orig;
+            btn.classList.remove("copied");
+          }, 1800);
+        });
+      });
+
+      // Scroll-spy active state for sticky Table of Contents
+      const tocLinks = Array.from(document.querySelectorAll(".toc a"));
+      const sections = tocLinks
+        .map((a) => document.querySelector(a.getAttribute("href")))
+        .filter(Boolean);
+
+      function updateActiveToc() {
+        let currentId = sections[0] ? sections[0].id : "";
+        const offset = 120;
+        for (const sec of sections) {
+          const rect = sec.getBoundingClientRect();
+          if (rect.top <= offset) {
+            currentId = sec.id;
+          }
+        }
+        for (const a of tocLinks) {
+          a.classList.toggle("active", a.getAttribute("href") === "#" + currentId);
+        }
+      }
+
+      window.addEventListener("scroll", updateActiveToc, { passive: true });
+      updateActiveToc();
+    })();
+  </script>
+</body>
+</html>

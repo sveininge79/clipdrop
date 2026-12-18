@@ -1039,6 +1039,35 @@ export function App() {
               </button>
             </div>
 
+            {/* Illustrated Offline Setup & Installation Guide (Desktop-only) */}
+            <div
+              className="card"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div>
+                <div className="toggle-title">Setup &amp; Installation Guide</div>
+                <div className="muted">Illustrated guide for Windows, Cloudflare, iPhone, iPad &amp; Android</div>
+              </div>
+              <button
+                className="btn btn-secondary"
+                style={{ width: "100%" }}
+                onClick={async () => {
+                  const res = await window.clipdrop.openSetupGuide();
+                  if (!res.ok) {
+                    showToast(res.error || "Could not open Setup Guide");
+                  } else {
+                    showToast("Opened Setup Guide in browser");
+                  }
+                }}
+              >
+                Open Setup &amp; Installation Guide
+              </button>
+            </div>
+
             <div className="card">
               <label className="field-label">This PC's Name</label>
               <div className="join-row">

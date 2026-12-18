@@ -11,6 +11,7 @@ export interface ClipDropBridge {
   resetClipboardProbe: () => Promise<{ ok: boolean }>;
   sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -60,6 +61,7 @@ const api: ClipDropBridge = {
   resetClipboardProbe: () => ipcRenderer.invoke("clipdrop:reset-clipboard-probe"),
   sendClipboard: () => ipcRenderer.invoke("clipdrop:send-clipboard"),
   openExternal: (url) => ipcRenderer.invoke("clipdrop:open-external", url),
+  openSetupGuide: () => ipcRenderer.invoke("clipdrop:open-setup-guide"),
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
