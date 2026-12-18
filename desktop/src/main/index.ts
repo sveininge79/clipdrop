@@ -53,7 +53,7 @@ if (process.platform === "win32") {
   app.setAppUserModelId("ClipDrop");
 }
 
-type HistorySourceFilter = "all" | "iphone" | "pc";
+type HistorySourceFilter = "all" | "mobile" | "pc";
 
 interface DropToastPayload {
   id: string;

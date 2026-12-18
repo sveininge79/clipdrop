@@ -15,11 +15,11 @@ export interface ClipDropBridge {
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<unknown>;
-  openViewer: (dropId: string, filter?: "all" | "iphone" | "pc") => Promise<{ ok: boolean }>;
+  openViewer: (dropId: string, filter?: "all" | "mobile" | "pc") => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   hideToTray: () => Promise<{ ok: boolean }>;
   setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: unknown }>;
-  showHistoryContextMenu: (dropId: string, filter?: "all" | "iphone" | "pc") => Promise<{ ok: boolean }>;
+  showHistoryContextMenu: (dropId: string, filter?: "all" | "mobile" | "pc") => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   getPendingToast: () => Promise<unknown>;
   dismissToast: () => Promise<{ ok: boolean }>;
@@ -41,7 +41,7 @@ export interface ClipDropBridge {
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
   deliverLanDrop: (meta: unknown, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   onRtcSignal: (listener: (msg: unknown) => void) => () => void;
-  onViewerSelect: (listener: (payload: { dropId: string; filter?: "all" | "iphone" | "pc" }) => void) => () => void;
+  onViewerSelect: (listener: (payload: { dropId: string; filter?: "all" | "mobile" | "pc" }) => void) => () => void;
   onTransferProgress: (listener: (progress: unknown) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: unknown) => void) => () => void;
@@ -108,7 +108,7 @@ const api: ClipDropBridge = {
   onViewerSelect: (listener) => {
     const handler = (
       _event: Electron.IpcRendererEvent,
-      payload: string | { dropId: string; filter?: "all" | "iphone" | "pc" },
+      payload: string | { dropId: string; filter?: "all" | "mobile" | "pc" },
     ) => {
       if (typeof payload === "string") {
         listener({ dropId: payload });

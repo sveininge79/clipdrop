@@ -3,6 +3,7 @@ import appIconUrl from "./assets/icon.png";
 import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
 import {
+  isTabletDeviceName,
   matchesHistoryFilter,
   type AppConfig,
   type AppSnapshot,
@@ -10,6 +11,26 @@ import {
   type HistorySourceFilter,
   type TransferProgress,
 } from "./types";
+
+function TabletIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ verticalAlign: "-1.5px", marginRight: 2 }}
+      aria-hidden="true"
+    >
+      <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
+      <line x1="12" y1="18" x2="12.01" y2="18" />
+    </svg>
+  );
+}
 
 type Tab = "history" | "pair" | "settings";
 
@@ -503,7 +524,16 @@ export function App() {
                 className={`device-tag ${d.deviceId === config.deviceId ? "device-self" : ""}`}
                 title={`${d.role} • ${d.paused ? "Paused" : "Active"}`}
               >
-                {d.role === "mobile" ? "📱" : "💻"} {d.deviceName}
+                {d.role === "mobile" ? (
+                  isTabletDeviceName(d.deviceName) ? (
+                    <TabletIcon />
+                  ) : (
+                    "📱"
+                  )
+                ) : (
+                  "💻"
+                )}{" "}
+                {d.deviceName}
                 {d.paused ? " (paused)" : ""}
               </span>
             ))
@@ -548,7 +578,7 @@ export function App() {
             ) : (
               <>
                 {(() => {
-                  const iphoneCount = history.filter((item) => matchesHistoryFilter(item, "iphone")).length;
+                  const mobileCount = history.filter((item) => matchesHistoryFilter(item, "mobile")).length;
                   const pcCount = history.filter((item) => matchesHistoryFilter(item, "pc")).length;
                   const filteredHistory = history.filter((item) => matchesHistoryFilter(item, historyFilter));
                   return (
@@ -579,11 +609,11 @@ export function App() {
                         <button
                           type="button"
                           role="tab"
-                          aria-selected={historyFilter === "iphone"}
-                          className={`history-filter-pill ${historyFilter === "iphone" ? "history-filter-pill-active" : ""}`}
-                          onClick={() => setHistoryFilter("iphone")}
+                          aria-selected={historyFilter === "mobile"}
+                          className={`history-filter-pill ${historyFilter === "mobile" ? "history-filter-pill-active" : ""}`}
+                          onClick={() => setHistoryFilter("mobile")}
                         >
-                          📱 From iPhone <span className="history-filter-count">{iphoneCount}</span>
+                          📱 From Mobile <span className="history-filter-count">{mobileCount}</span>
                         </button>
                         <button
                           type="button"
@@ -597,10 +627,10 @@ export function App() {
                       </div>
                       {filteredHistory.length === 0 ? (
                         <div className="empty-state" style={{ padding: "30px 16px" }}>
-                          <div className="empty-icon">{historyFilter === "iphone" ? "📱" : "💻"}</div>
+                          <div className="empty-icon">{historyFilter === "mobile" ? "📱" : "💻"}</div>
                           <p>
-                            {historyFilter === "iphone"
-                              ? "No drops from iPhone yet."
+                            {historyFilter === "mobile"
+                              ? "No drops from mobile devices yet."
                               : "No drops from PC yet."}
                           </p>
                           <button
@@ -729,7 +759,17 @@ export function App() {
                                 )}
                                 <div className="thumb-meta">
                                   <span className="thumb-from">
-                                    {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
+                                    {item.source === "desktop" ? (
+                                      "💻 "
+                                    ) : item.source === "shortcut" ? (
+                                      "⚡ "
+                                    ) : isTabletDeviceName(item.fromDeviceName) ? (
+                                      <>
+                                        <TabletIcon />{" "}
+                                      </>
+                                    ) : (
+                                      "📱 "
+                                    )}
                                     {item.fromDeviceName}
                                   </span>
                                   {!isText ? (

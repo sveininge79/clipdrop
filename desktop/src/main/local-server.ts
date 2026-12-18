@@ -68,7 +68,7 @@ export class LocalLanServer extends EventEmitter {
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.14") {
+  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.15") {
     super();
     this.config = initialConfig;
     this.onIncomingDrop = onIncomingDrop;
@@ -387,8 +387,8 @@ export class LocalLanServer extends EventEmitter {
       filename,
       targetDeviceId: this.config.deviceId,
       source,
-      fromDeviceId: String(req.headers["x-device-id"] || "local-iphone").slice(0, 64),
-      fromDeviceName: String(req.headers["x-device-name"] || "iPhone").slice(0, 64),
+      fromDeviceId: String(req.headers["x-device-id"] || "local-mobile").slice(0, 64),
+      fromDeviceName: String(req.headers["x-device-name"] || "Mobile Device").slice(0, 64),
       createdAt: Date.now(),
     };
 
@@ -426,7 +426,7 @@ export class LocalLanServer extends EventEmitter {
     const meta: LocalSocketMeta = {
       authenticated: false,
       deviceId: "",
-      deviceName: "iPhone",
+      deviceName: "Mobile Device",
       role: "mobile",
       connectedAt: Date.now(),
       lastSeenAt: Date.now(),
@@ -473,7 +473,7 @@ export class LocalLanServer extends EventEmitter {
 
         meta.authenticated = true;
         meta.deviceId = (msg.deviceId || "local-ios").slice(0, 64);
-        meta.deviceName = (msg.deviceName || "iPhone").slice(0, 64);
+        meta.deviceName = (msg.deviceName || "Mobile Device").slice(0, 64);
         meta.role = msg.role === "desktop" ? "desktop" : "mobile";
         meta.connectedAt = Date.now();
         meta.lastSeenAt = Date.now();
@@ -487,6 +487,12 @@ export class LocalLanServer extends EventEmitter {
             lastActiveDesktopId: this.config.deviceId,
           }),
         );
+        this.emit("presence");
+      } else if (msg.type === "device:update" && meta.authenticated) {
+        if (typeof msg.deviceName === "string" && msg.deviceName.trim().length > 0) {
+          meta.deviceName = msg.deviceName.trim().slice(0, 64);
+        }
+        meta.lastSeenAt = Date.now();
         this.emit("presence");
       }
     });

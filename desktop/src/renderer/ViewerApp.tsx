@@ -14,7 +14,11 @@ function parseInitialParams(): { id: string; filter: HistorySourceFilter } {
   const params = new URLSearchParams(hash.slice(qIdx + 1));
   const rawFilter = params.get("filter");
   const filter: HistorySourceFilter =
-    rawFilter === "iphone" || rawFilter === "pc" ? rawFilter : "all";
+    rawFilter === "mobile" || rawFilter === "iphone"
+      ? "mobile"
+      : rawFilter === "pc"
+        ? "pc"
+        : "all";
   return { id: params.get("id") || "", filter };
 }
 
@@ -236,7 +240,7 @@ export function ViewerApp() {
           )}
           {sourceFilter !== "all" && (
             <span className="pill pill-blue">
-              {sourceFilter === "iphone" ? "📱 From iPhone" : "💻 From PC"}
+              {sourceFilter === "mobile" ? "📱 From Mobile" : "💻 From PC"}
             </span>
           )}
         </div>

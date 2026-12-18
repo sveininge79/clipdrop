@@ -373,10 +373,9 @@ export class RoomDO extends DurableObject<Env> {
     const now = Date.now();
     att.authenticated = true;
     att.deviceId = msg.deviceId;
-    att.deviceName = (msg.deviceName || (msg.role === "desktop" ? "Windows PC" : "iPhone")).slice(
-      0,
-      64,
-    );
+    att.deviceName = (
+      msg.deviceName || (msg.role === "desktop" ? "Windows PC" : "Mobile Device")
+    ).slice(0, 64);
     att.role = msg.role === "mobile" ? "mobile" : "desktop";
     att.paused = Boolean(msg.paused);
     att.shareSnips = msg.shareSnips !== undefined ? Boolean(msg.shareSnips) : true;
@@ -917,7 +916,7 @@ export class RoomDO extends DurableObject<Env> {
       targetDeviceId: resolvedTarget,
       source,
       fromDeviceId: request.headers.get("X-Device-Id")?.slice(0, 64) || (source === "mobile" ? "iphone-pwa" : "ios-shortcut"),
-      fromDeviceName: request.headers.get("X-Device-Name")?.slice(0, 64) || (source === "mobile" ? "iPhone" : "iPhone Shortcut"),
+      fromDeviceName: request.headers.get("X-Device-Name")?.slice(0, 64) || (source === "mobile" ? "Mobile Device" : "iPhone Shortcut"),
       batchId,
       batchIndex: batchIndexHeader ? Number(batchIndexHeader) : undefined,
       batchTotal: batchTotalHeader ? Number(batchTotalHeader) : undefined,

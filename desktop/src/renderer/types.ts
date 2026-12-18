@@ -2,12 +2,16 @@ export type ConnectionState = "disconnected" | "connecting" | "connected" | "err
 
 export type SaveDateGrouping = "month" | "day" | "flat";
 
-export type HistorySourceFilter = "all" | "iphone" | "pc";
+export type HistorySourceFilter = "all" | "mobile" | "pc";
 
 export function matchesHistoryFilter(item: DropHistoryItem, filter: HistorySourceFilter): boolean {
   if (filter === "all") return true;
   const isDesktop = item.source === "desktop";
   return filter === "pc" ? isDesktop : !isDesktop;
+}
+
+export function isTabletDeviceName(name?: string): boolean {
+  return /ipad|tablet|\btab\b/i.test(name || "");
 }
 
 export interface DropToastPayload {

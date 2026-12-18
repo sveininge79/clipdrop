@@ -432,13 +432,34 @@ export const PWA_HTML = `<!doctype html>
               <span class="pill-dot"></span>
               <span id="transportText">Cloud (5G)</span>
             </span>
+            <span id="selfDeviceBadge" class="pill pill-slate" style="cursor:pointer;" title="Tap to rename this device"></span>
           </div>
         </div>
       </div>
-      <div id="pairedHeaderActions" class="header-actions hidden">
-        <button id="copyPairingHeaderBtn" class="btn btn-sm" title="Copy pairing code">Copy Code</button>
+      <div class="header-actions" style="display:flex; align-items:center; gap:6px;">
+        <button id="copyPairingHeaderBtn" class="btn btn-sm hidden" title="Copy pairing code">Copy Code</button>
+        <button id="deviceSettingsBtn" class="btn btn-sm" title="Device name &amp; settings" aria-label="Device Settings" style="padding:7px 9px;">⚙️</button>
       </div>
     </header>
+
+    <!-- Collapsible Device Settings Panel -->
+    <section id="deviceSettingsPanel" class="card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <div style="display:flex; align-items:center; gap:7px;">
+          <span id="deviceSettingsIcon" style="display:inline-flex; align-items:center;">📱</span>
+          <h2 style="margin:0;">This Device's Name</h2>
+        </div>
+        <button id="closeDeviceSettingsBtn" class="btn btn-sm" type="button">Done</button>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, Svein's iPhone" autocomplete="off" />
+        <button id="saveDeviceNameBtn" class="btn btn-primary" type="button" style="white-space:nowrap;">Save</button>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px;">
+        <span id="detectedDeviceHint" class="muted" style="font-size:12px;">Detected: Mobile Device</span>
+        <button id="resetDeviceNameBtn" class="btn btn-sm" type="button" style="padding:4px 8px; font-size:11.5px;">Reset Default</button>
+      </div>
+    </section>
 
     <!-- Android Native Install Banner (shown when beforeinstallprompt fires) -->
     <div id="androidInstallBanner" class="install-banner hidden">
@@ -455,7 +476,7 @@ export const PWA_HTML = `<!doctype html>
     <div id="iosInstallBanner" class="install-banner hidden">
       <div class="install-banner-top">
         <div>
-          <div style="font-weight:700; font-size:13.5px;">Install on iPhone</div>
+          <div id="iosInstallBannerTitle" style="font-weight:700; font-size:13.5px;">Install on iPhone</div>
           <div class="muted" style="font-size:12px;">Add ClipDrop to your Home Screen for 1-tap access</div>
         </div>
         <button id="toggleInstallGuideBtn" class="btn btn-sm btn-primary">How to Install</button>
@@ -658,7 +679,7 @@ export const PWA_HTML = `<!doctype html>
 
         <div class="card" style="display:flex; justify-content:space-between; align-items:center;">
           <div>
-            <div style="font-weight:600; font-size:13.5px;">Unpair This iPhone</div>
+            <div style="font-weight:600; font-size:13.5px;">Unpair This Device</div>
             <div class="muted" style="font-size:12px;">Clears saved room token from this browser</div>
           </div>
           <button id="unpairBtn" class="btn btn-sm btn-danger">Unpair</button>
@@ -684,6 +705,7 @@ export const PWA_HTML = `<!doctype html>
     (() => {
       const STORAGE_KEY = "clipdrop_pwa_creds_v1";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
+      const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
       const SHARE_CACHE = "clipdrop-share-v1";
       const HISTORY_DB_NAME = "clipdrop-history-db";
       const HISTORY_STORE_NAME = "items";
@@ -741,6 +763,61 @@ export const PWA_HTML = `<!doctype html>
         const arr = new Uint8Array(6);
         crypto.getRandomValues(arr);
         return prefix + "_" + Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      const TABLET_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+
+      function detectDefaultDeviceName() {
+        const ua = navigator.userAgent || "";
+        if (/iPad/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+          return "iPad";
+        }
+        if (/iPhone/i.test(ua)) return "iPhone";
+        if (/Android/i.test(ua)) return "Android";
+        return "Mobile Device";
+      }
+
+      function isTabletName(name) {
+        return /ipad|tablet|\\btab\\b/i.test(name || "");
+      }
+
+      function getDeviceIconHtml(name) {
+        return isTabletName(name) ? TABLET_ICON_SVG : "📱";
+      }
+
+      function getDeviceName() {
+        try {
+          const saved = (localStorage.getItem(DEVICE_NAME_KEY) || "").trim();
+          if (saved) return saved.slice(0, 48);
+        } catch {}
+        return detectDefaultDeviceName();
+      }
+
+      function saveDeviceName(raw) {
+        const cleaned = (raw || "").trim().slice(0, 48) || detectDefaultDeviceName();
+        try { localStorage.setItem(DEVICE_NAME_KEY, cleaned); } catch {}
+        return cleaned;
+      }
+
+      function syncDeviceNameUI() {
+        const name = getDeviceName();
+        const detected = detectDefaultDeviceName();
+        const badge = $("selfDeviceBadge");
+        if (badge) {
+          badge.innerHTML = getDeviceIconHtml(name) + " " + escapeHtml(name);
+        }
+        const iconEl = $("deviceSettingsIcon");
+        if (iconEl) iconEl.innerHTML = getDeviceIconHtml(name);
+        const inputEl = $("deviceNameInput");
+        if (inputEl && document.activeElement !== inputEl) {
+          inputEl.value = name;
+        }
+        const hintEl = $("detectedDeviceHint");
+        if (hintEl) hintEl.textContent = "Auto-detected: " + detected;
+        const installTitle = $("iosInstallBannerTitle");
+        if (installTitle && (detected === "iPad" || detected === "iPhone")) {
+          installTitle.textContent = "Install on " + detected;
+        }
       }
 
       function getStableDeviceId() {
@@ -942,14 +1019,14 @@ export const PWA_HTML = `<!doctype html>
         if (!creds) {
           $("unpairedView").classList.remove("hidden");
           $("pairedView").classList.add("hidden");
-          $("pairedHeaderActions").classList.add("hidden");
+          $("copyPairingHeaderBtn").classList.add("hidden");
           $("installGuideCopyRow").classList.add("hidden");
           setStatus("slate", "Not Paired");
           return;
         }
         $("unpairedView").classList.add("hidden");
         $("pairedView").classList.remove("hidden");
-        $("pairedHeaderActions").classList.remove("hidden");
+        $("copyPairingHeaderBtn").classList.remove("hidden");
         $("installGuideCopyRow").classList.remove("hidden");
         $("scUrl").textContent = location.origin + "/api/drop";
         $("scRoom").textContent = creds.roomId;
@@ -1170,7 +1247,7 @@ export const PWA_HTML = `<!doctype html>
           filename: meta.filename,
           source: "mobile",
           fromDeviceId: creds.deviceId,
-          fromDeviceName: "iPhone",
+          fromDeviceName: getDeviceName(),
           createdAt: Date.now(),
         }));
 
@@ -1548,7 +1625,7 @@ export const PWA_HTML = `<!doctype html>
             type: "auth",
             token: creds.token,
             deviceId: creds.deviceId,
-            deviceName: "iPhone",
+            deviceName: getDeviceName(),
             role: "mobile",
           }));
         };
@@ -1765,7 +1842,7 @@ export const PWA_HTML = `<!doctype html>
                 "X-Target-Device": selectedTarget,
                 "X-Source": "mobile",
                 "X-Device-Id": creds.deviceId,
-                "X-Device-Name": "iPhone",
+                "X-Device-Name": getDeviceName(),
                 "X-Filename": file.name || "photo.png",
                 "Content-Type": file.type || "application/octet-stream",
               };
@@ -1868,7 +1945,7 @@ export const PWA_HTML = `<!doctype html>
               "X-Target-Device": selectedTarget,
               "X-Source": "mobile",
               "X-Device-Id": creds.deviceId,
-              "X-Device-Name": "iPhone",
+              "X-Device-Name": getDeviceName(),
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ text }),
@@ -1981,6 +2058,52 @@ export const PWA_HTML = `<!doctype html>
         } catch (err) {
           $("pairError").textContent = err.message || "Invalid pairing code";
         }
+      });
+
+      function applyDeviceRename(newNameRaw) {
+        const nextName = saveDeviceName(newNameRaw);
+        syncDeviceNameUI();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "device:update", deviceName: nextName }));
+        } else if (creds) {
+          connectWs();
+        }
+        showToast("Device name saved: " + nextName + " ✓");
+      }
+
+      $("deviceSettingsBtn").addEventListener("click", () => {
+        const panel = $("deviceSettingsPanel");
+        const nowHidden = panel.classList.toggle("hidden");
+        if (!nowHidden) {
+          $("deviceNameInput").value = getDeviceName();
+          $("deviceNameInput").focus();
+        }
+      });
+      $("selfDeviceBadge").addEventListener("click", () => {
+        const panel = $("deviceSettingsPanel");
+        panel.classList.remove("hidden");
+        $("deviceNameInput").value = getDeviceName();
+        $("deviceNameInput").focus();
+      });
+      $("closeDeviceSettingsBtn").addEventListener("click", () => {
+        $("deviceSettingsPanel").classList.add("hidden");
+      });
+      $("saveDeviceNameBtn").addEventListener("click", () => {
+        applyDeviceRename($("deviceNameInput").value);
+        $("deviceSettingsPanel").classList.add("hidden");
+      });
+      $("deviceNameInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyDeviceRename($("deviceNameInput").value);
+          $("deviceSettingsPanel").classList.add("hidden");
+        }
+      });
+      $("resetDeviceNameBtn").addEventListener("click", () => {
+        try { localStorage.removeItem(DEVICE_NAME_KEY); } catch {}
+        const def = detectDefaultDeviceName();
+        $("deviceNameInput").value = def;
+        applyDeviceRename(def);
       });
 
       $("copyPairingHeaderBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
@@ -2180,6 +2303,7 @@ export const PWA_HTML = `<!doctype html>
       }
 
       // Boot
+      syncDeviceNameUI();
       setupPlatformInstallUI();
       creds = loadInitialCreds();
       renderViews();
