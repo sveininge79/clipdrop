@@ -46,6 +46,25 @@ import { ClipDropUpdater, type UpdateState } from "./updater";
 
 const POPOVER_WIDTH = 420;
 const POPOVER_HEIGHT = 650;
+const TOAST_WIDTH = 372;
+const TOAST_HEIGHT = 140;
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("ClipDrop");
+}
+
+type HistorySourceFilter = "all" | "iphone" | "pc";
+
+interface DropToastPayload {
+  id: string;
+  kind: "image" | "text" | "file";
+  fromDeviceName: string;
+  filename: string;
+  textPreview?: string;
+  thumbnailDataUrl?: string;
+  copiedToClipboard: boolean;
+  hasSavedFile: boolean;
+}
 
 interface AppSnapshot {
   config: AppConfig;
@@ -84,6 +103,9 @@ class DropIdDeduplicator {
 let tray: Tray | null = null;
 let popoverWindow: BrowserWindow | null = null;
 let viewerWindow: BrowserWindow | null = null;
+let toastWindow: BrowserWindow | null = null;
+let toastWindowReady = false;
+let pendingToastPayload: DropToastPayload | null = null;
 let store: ClipDropStore;
 let relay: RelayClient;
 let localServer: LocalLanServer;
@@ -396,6 +418,10 @@ if (!gotLock) {
 
   app.on("before-quit", () => {
     isQuitting = true;
+    if (toastWindow && !toastWindow.isDestroyed()) {
+      toastWindow.destroy();
+      toastWindow = null;
+    }
     updater?.stop();
     clipboardWatcher?.stop();
     localServer?.stop();
@@ -483,9 +509,90 @@ function positionWindowInitial(): void {
   positionPopoverAboveTray();
 }
 
-function openViewerWindow(dropId: string): void {
+function positionToastWindow(): void {
+  if (!toastWindow || toastWindow.isDestroyed()) return;
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const x = Math.round(wa.x + wa.width - TOAST_WIDTH - 14);
+  const y = Math.round(wa.y + wa.height - TOAST_HEIGHT - 14);
+  toastWindow.setBounds({ x, y, width: TOAST_WIDTH, height: TOAST_HEIGHT }, false);
+}
+
+function showDropToast(payload: DropToastPayload): void {
+  pendingToastPayload = payload;
+
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    positionToastWindow();
+    if (toastWindowReady) {
+      toastWindow.webContents.send("clipdrop:toast-show", payload);
+      toastWindow.setAlwaysOnTop(true, "screen-saver");
+      toastWindow.showInactive();
+    }
+    return;
+  }
+
+  toastWindowReady = false;
+  toastWindow = new BrowserWindow({
+    width: TOAST_WIDTH,
+    height: TOAST_HEIGHT,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    focusable: false,
+    skipTaskbar: true,
+    title: "ClipDrop Notification",
+    icon: resolveAppIconPath() || undefined,
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  positionToastWindow();
+
+  toastWindow.webContents.once("did-finish-load", () => {
+    toastWindowReady = true;
+    if (!toastWindow || toastWindow.isDestroyed() || !pendingToastPayload) return;
+    positionToastWindow();
+    toastWindow.webContents.send("clipdrop:toast-show", pendingToastPayload);
+    toastWindow.setAlwaysOnTop(true, "screen-saver");
+    toastWindow.showInactive();
+  });
+
+  toastWindow.on("closed", () => {
+    toastWindow = null;
+    toastWindowReady = false;
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void toastWindow.loadURL(`${devServerUrl}#toast`);
+  } else {
+    const indexPath = path.join(__dirname, "../renderer/index.html");
+    void toastWindow.loadFile(indexPath, { hash: "toast" });
+  }
+}
+
+function dismissToastWindow(): void {
+  pendingToastPayload = null;
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    toastWindow.hide();
+  }
+}
+
+function openViewerWindow(dropId: string, filter: HistorySourceFilter = "all"): void {
+  const selectPayload = { dropId, filter };
   if (viewerWindow && !viewerWindow.isDestroyed()) {
-    viewerWindow.webContents.send("clipdrop:viewer-select", dropId);
+    viewerWindow.webContents.send("clipdrop:viewer-select", selectPayload);
     if (viewerWindow.isMinimized()) viewerWindow.restore();
     viewerWindow.show();
     viewerWindow.focus();
@@ -523,7 +630,7 @@ function openViewerWindow(dropId: string): void {
 
   viewerWindow.webContents.once("did-finish-load", () => {
     if (!viewerWindow || viewerWindow.isDestroyed()) return;
-    viewerWindow.webContents.send("clipdrop:viewer-select", dropId);
+    viewerWindow.webContents.send("clipdrop:viewer-select", selectPayload);
     viewerWindow.center();
     viewerWindow.show();
     viewerWindow.focus();
@@ -532,7 +639,9 @@ function openViewerWindow(dropId: string): void {
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
-    void viewerWindow.loadURL(`${devServerUrl}#viewer?id=${encodeURIComponent(dropId)}`);
+    void viewerWindow.loadURL(
+      `${devServerUrl}#viewer?id=${encodeURIComponent(dropId)}&filter=${encodeURIComponent(filter)}`,
+    );
   } else {
     const indexPath = path.join(__dirname, "../renderer/index.html");
     void viewerWindow.loadFile(indexPath, { hash: "viewer" });
@@ -746,7 +855,7 @@ async function processIncomingDropUnified(
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-      showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem);
+      showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem, true);
       void broadcastSnapshot();
       return { ok: true };
     }
@@ -761,7 +870,7 @@ async function processIncomingDropUnified(
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
-      showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem);
+      showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem, false);
       void broadcastSnapshot();
       return { ok: true };
     }
@@ -782,7 +891,13 @@ async function processIncomingDropUnified(
     lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    showDropNotification(cfg, result.historyItem.fromDeviceName, "image", result.historyItem);
+    showDropNotification(
+      cfg,
+      result.historyItem.fromDeviceName,
+      "image",
+      result.historyItem,
+      result.copiedToClipboard,
+    );
     void broadcastSnapshot();
     return { ok: true };
   } catch (err) {
@@ -799,34 +914,21 @@ function showDropNotification(
   fromDeviceName: string,
   kind: "image" | "text" | "file",
   item?: DropHistoryItem,
+  copiedToClipboard = false,
 ): void {
-  if (!cfg.notifications) return;
-  if (!Notification.isSupported()) return;
-  try {
-    const body =
-      kind === "text"
-        ? `Text copied from ${fromDeviceName} — ready to Ctrl+V`
-        : kind === "file"
-          ? `Saved ${item?.filename || "file"} from ${fromDeviceName} — click to open folder`
-          : `Image received from ${fromDeviceName} — click to view`;
-    const notif = new Notification({
-      title: "ClipDrop",
-      body,
-      silent: true,
-    });
-    notif.on("click", () => {
-      if (kind === "image" && item) {
-        openViewerWindow(item.id);
-      } else if (kind === "file" && item?.savedPath && fs.existsSync(item.savedPath)) {
-        shell.showItemInFolder(item.savedPath);
-      } else {
-        showPopover();
-      }
-    });
-    notif.show();
-  } catch {
-    // Ignore OS notification failures
-  }
+  if (!cfg.notifications || !item) return;
+  const targetPath =
+    item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
+  showDropToast({
+    id: item.id,
+    kind,
+    fromDeviceName,
+    filename: item.filename,
+    textPreview: item.textContent ? item.textContent.slice(0, 120) : undefined,
+    thumbnailDataUrl: kind === "image" ? item.thumbnailDataUrl : undefined,
+    copiedToClipboard,
+    hasSavedFile: Boolean(targetPath && fs.existsSync(targetPath)),
+  });
 }
 
 function emitTransferProgress(payload: {
@@ -1401,8 +1503,18 @@ function registerIpcHandlers(): void {
     return snapshot;
   });
 
-  ipcMain.handle("clipdrop:open-viewer", (_event, dropId: string) => {
-    openViewerWindow(dropId);
+  ipcMain.handle(
+    "clipdrop:open-viewer",
+    (_event, dropId: string, filter?: HistorySourceFilter) => {
+      openViewerWindow(dropId, filter || "all");
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle("clipdrop:get-pending-toast", () => pendingToastPayload);
+
+  ipcMain.handle("clipdrop:dismiss-toast", () => {
+    dismissToastWindow();
     return { ok: true };
   });
 
@@ -1430,23 +1542,25 @@ function registerIpcHandlers(): void {
     return { ...res, snapshot };
   });
 
-  ipcMain.handle("clipdrop:show-history-context-menu", (event, dropId: string) => {
-    const item = store.findHistoryItem(dropId);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!item || !win) return { ok: false };
+  ipcMain.handle(
+    "clipdrop:show-history-context-menu",
+    (event, dropId: string, filter?: HistorySourceFilter) => {
+      const item = store.findHistoryItem(dropId);
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!item || !win) return { ok: false };
 
-    const isText = item.kind === "text";
-    const isFile = item.kind === "file";
-    const isImage = !isText && !isFile;
+      const isText = item.kind === "text";
+      const isFile = item.kind === "file";
+      const isImage = !isText && !isFile;
 
-    const template: Electron.MenuItemConstructorOptions[] = [];
+      const template: Electron.MenuItemConstructorOptions[] = [];
 
-    if (isImage) {
-      template.push({
-        label: "Open in Viewer",
-        click: () => openViewerWindow(item.id),
-      });
-    }
+      if (isImage) {
+        template.push({
+          label: "Open in Viewer",
+          click: () => openViewerWindow(item.id, filter || "all"),
+        });
+      }
 
     if (!isFile) {
       template.push({

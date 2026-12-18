@@ -1,17 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import appIconUrl from "./assets/icon.png";
-import type { AppSnapshot, DropHistoryItem } from "./types";
+import {
+  matchesHistoryFilter,
+  type AppSnapshot,
+  type DropHistoryItem,
+  type HistorySourceFilter,
+} from "./types";
 
-function parseInitialId(): string {
+function parseInitialParams(): { id: string; filter: HistorySourceFilter } {
   const hash = window.location.hash || "";
   const qIdx = hash.indexOf("?");
-  if (qIdx < 0) return "";
-  return new URLSearchParams(hash.slice(qIdx + 1)).get("id") || "";
+  if (qIdx < 0) return { id: "", filter: "all" };
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  const rawFilter = params.get("filter");
+  const filter: HistorySourceFilter =
+    rawFilter === "iphone" || rawFilter === "pc" ? rawFilter : "all";
+  return { id: params.get("id") || "", filter };
 }
 
 export function ViewerApp() {
+  const initialParams = useMemo(parseInitialParams, []);
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [selectedId, setSelectedId] = useState<string>(parseInitialId);
+  const [selectedId, setSelectedId] = useState<string>(initialParams.id);
+  const [sourceFilter, setSourceFilter] = useState<HistorySourceFilter>(initialParams.filter);
   const [fullDataUrl, setFullDataUrl] = useState<string>("");
   const [scale, setScale] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
@@ -28,8 +39,11 @@ export function ViewerApp() {
   useEffect(() => {
     void window.clipdrop.getState().then(setSnapshot);
     const unsubState = window.clipdrop.onStateChange(setSnapshot);
-    const unsubSelect = window.clipdrop.onViewerSelect((id) => {
-      setSelectedId(id);
+    const unsubSelect = window.clipdrop.onViewerSelect((payload) => {
+      setSelectedId(payload.dropId);
+      if (payload.filter) {
+        setSourceFilter(payload.filter);
+      }
     });
     return () => {
       unsubState();
@@ -39,8 +53,10 @@ export function ViewerApp() {
 
   const imageItems: DropHistoryItem[] = useMemo(() => {
     if (!snapshot) return [];
-    return snapshot.history.filter((h) => h.kind !== "text" && h.kind !== "file");
-  }, [snapshot]);
+    return snapshot.history.filter(
+      (h) => h.kind !== "text" && h.kind !== "file" && matchesHistoryFilter(h, sourceFilter),
+    );
+  }, [snapshot, sourceFilter]);
 
   const currentIndex = useMemo(() => {
     if (imageItems.length === 0) return -1;
@@ -216,6 +232,11 @@ export function ViewerApp() {
           {imageItems.length > 0 && (
             <span className="pill pill-slate">
               {currentIndex + 1} / {imageItems.length}
+            </span>
+          )}
+          {sourceFilter !== "all" && (
+            <span className="pill pill-blue">
+              {sourceFilter === "iphone" ? "📱 From iPhone" : "💻 From PC"}
             </span>
           )}
         </div>

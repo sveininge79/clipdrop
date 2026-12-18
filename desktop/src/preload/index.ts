@@ -15,12 +15,15 @@ export interface ClipDropBridge {
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<unknown>;
-  openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  openViewer: (dropId: string, filter?: "all" | "iphone" | "pc") => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   hideToTray: () => Promise<{ ok: boolean }>;
   setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: unknown }>;
-  showHistoryContextMenu: (dropId: string) => Promise<{ ok: boolean }>;
+  showHistoryContextMenu: (dropId: string, filter?: "all" | "iphone" | "pc") => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  getPendingToast: () => Promise<unknown>;
+  dismissToast: () => Promise<{ ok: boolean }>;
+  onToastShow: (listener: (payload: unknown) => void) => () => void;
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
@@ -38,7 +41,7 @@ export interface ClipDropBridge {
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
   deliverLanDrop: (meta: unknown, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   onRtcSignal: (listener: (msg: unknown) => void) => () => void;
-  onViewerSelect: (listener: (dropId: string) => void) => () => void;
+  onViewerSelect: (listener: (payload: { dropId: string; filter?: "all" | "iphone" | "pc" }) => void) => () => void;
   onTransferProgress: (listener: (progress: unknown) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: unknown) => void) => () => void;
@@ -59,12 +62,24 @@ const api: ClipDropBridge = {
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
   deleteHistoryItem: (dropId) => ipcRenderer.invoke("clipdrop:delete-history-item", dropId),
-  openViewer: (dropId) => ipcRenderer.invoke("clipdrop:open-viewer", dropId),
+  openViewer: (dropId, filter) => ipcRenderer.invoke("clipdrop:open-viewer", dropId, filter),
   setPinned: (pinned) => ipcRenderer.invoke("clipdrop:set-pinned", pinned),
   hideToTray: () => ipcRenderer.invoke("clipdrop:hide-to-tray"),
   setContextMenuEnabled: (enabled) => ipcRenderer.invoke("clipdrop:set-context-menu-enabled", enabled),
-  showHistoryContextMenu: (dropId) => ipcRenderer.invoke("clipdrop:show-history-context-menu", dropId),
+  showHistoryContextMenu: (dropId, filter) =>
+    ipcRenderer.invoke("clipdrop:show-history-context-menu", dropId, filter),
   windowControl: (action) => ipcRenderer.invoke("clipdrop:window-control", action),
+  getPendingToast: () => ipcRenderer.invoke("clipdrop:get-pending-toast"),
+  dismissToast: () => ipcRenderer.invoke("clipdrop:dismiss-toast"),
+  onToastShow: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      listener(payload);
+    };
+    ipcRenderer.on("clipdrop:toast-show", handler);
+    return () => {
+      ipcRenderer.removeListener("clipdrop:toast-show", handler);
+    };
+  },
   sendFiles: (filePaths) => ipcRenderer.invoke("clipdrop:send-files", filePaths),
   getFilePath: (file) => webUtils.getPathForFile(file),
   getHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image", dropId),
@@ -91,8 +106,15 @@ const api: ClipDropBridge = {
     };
   },
   onViewerSelect: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, dropId: string) => {
-      listener(dropId);
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: string | { dropId: string; filter?: "all" | "iphone" | "pc" },
+    ) => {
+      if (typeof payload === "string") {
+        listener({ dropId: payload });
+      } else {
+        listener(payload);
+      }
     };
     ipcRenderer.on("clipdrop:viewer-select", handler);
     return () => {

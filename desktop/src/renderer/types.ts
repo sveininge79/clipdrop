@@ -2,6 +2,30 @@ export type ConnectionState = "disconnected" | "connecting" | "connected" | "err
 
 export type SaveDateGrouping = "month" | "day" | "flat";
 
+export type HistorySourceFilter = "all" | "iphone" | "pc";
+
+export function matchesHistoryFilter(item: DropHistoryItem, filter: HistorySourceFilter): boolean {
+  if (filter === "all") return true;
+  const isDesktop = item.source === "desktop";
+  return filter === "pc" ? isDesktop : !isDesktop;
+}
+
+export interface DropToastPayload {
+  id: string;
+  kind: "image" | "text" | "file";
+  fromDeviceName: string;
+  filename: string;
+  textPreview?: string;
+  thumbnailDataUrl?: string;
+  copiedToClipboard: boolean;
+  hasSavedFile: boolean;
+}
+
+export interface ViewerSelectPayload {
+  dropId: string;
+  filter?: HistorySourceFilter;
+}
+
 export interface AppConfig {
   roomId: string;
   token: string;
@@ -123,12 +147,15 @@ export interface ClipDropApi {
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
-  openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  openViewer: (dropId: string, filter?: HistorySourceFilter) => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   hideToTray: () => Promise<{ ok: boolean }>;
   setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: AppSnapshot }>;
-  showHistoryContextMenu: (dropId: string) => Promise<{ ok: boolean }>;
+  showHistoryContextMenu: (dropId: string, filter?: HistorySourceFilter) => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  getPendingToast: () => Promise<DropToastPayload | null>;
+  dismissToast: () => Promise<{ ok: boolean }>;
+  onToastShow: (listener: (payload: DropToastPayload) => void) => () => void;
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
@@ -146,7 +173,7 @@ export interface ClipDropApi {
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
   deliverLanDrop: (meta: Record<string, unknown>, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   onRtcSignal: (listener: (msg: RtcSignalMessage) => void) => () => void;
-  onViewerSelect: (listener: (dropId: string) => void) => () => void;
+  onViewerSelect: (listener: (payload: ViewerSelectPayload) => void) => () => void;
   onTransferProgress: (listener: (progress: TransferProgress) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: AppSnapshot) => void) => () => void;

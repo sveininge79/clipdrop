@@ -2,13 +2,21 @@ import React, { useEffect, useRef, useState } from "react";
 import appIconUrl from "./assets/icon.png";
 import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
-import type { AppConfig, AppSnapshot, DropHistoryItem, TransferProgress } from "./types";
+import {
+  matchesHistoryFilter,
+  type AppConfig,
+  type AppSnapshot,
+  type DropHistoryItem,
+  type HistorySourceFilter,
+  type TransferProgress,
+} from "./types";
 
 type Tab = "history" | "pair" | "settings";
 
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [tab, setTab] = useState<Tab>("history");
+  const [historyFilter, setHistoryFilter] = useState<HistorySourceFilter>("all");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
   const [toast, setToast] = useState<string | null>(null);
@@ -118,7 +126,7 @@ export function App() {
   };
 
   const handleOpenViewer = async (item: DropHistoryItem) => {
-    await window.clipdrop.openViewer(item.id);
+    await window.clipdrop.openViewer(item.id, historyFilter);
   };
 
   const handleFileDrop = async (e: React.DragEvent) => {
@@ -539,188 +547,244 @@ export function App() {
               </div>
             ) : (
               <>
-                <div className="history-bar">
-                  <span className="muted">Click to view • Right-click card for menu</span>
-                  <button
-                    className="link-btn"
-                    onClick={async () => {
-                      const updated = await window.clipdrop.clearHistory();
-                      setSnapshot(updated);
-                      showToast("History cleared");
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-                <div className="history-grid">
-                  {history.map((item) => {
-                    const isText = item.kind === "text";
-                    const isFile = item.kind === "file";
-                    const isLink = isText && isHttpUrl(item.textContent);
-                    return (
-                      <div
-                        key={item.id}
-                        className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
-                        onClick={() =>
-                          void (isText
-                            ? handleRecopy(item)
-                            : isFile
-                              ? handleShowInFolder(item)
-                              : handleOpenViewer(item))
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          void window.clipdrop.showHistoryContextMenu(item.id);
-                        }}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            void (isText
-                              ? handleRecopy(item)
-                              : isFile
-                                ? handleShowInFolder(item)
-                                : handleOpenViewer(item));
-                          }
-                        }}
-                        title={
-                          isText
-                            ? `${item.textContent || "Text drop"} (click to copy, right-click for menu)`
-                            : isFile
-                              ? `${item.filename} (click to show in folder, right-click for menu)`
-                              : `${item.filename} (${item.width}×${item.height}) — click to view, right-click for menu`
-                        }
-                      >
-                        {isText ? (
-                          <div
-                            style={{
-                              height: 108,
-                              padding: "10px 10px 8px",
-                              background: "#0b101b",
-                              color: isLink ? "#7dd3fc" : "#dbe4f3",
-                              fontSize: 11.5,
-                              lineHeight: 1.4,
-                              overflow: "hidden",
-                              wordBreak: "break-word",
-                              display: "flex",
-                              flexDirection: "column",
-                              justifyContent: "space-between",
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: "-webkit-box",
-                                WebkitLineClamp: 4,
-                                WebkitBoxOrient: "vertical",
-                                overflow: "hidden",
-                              }}
-                            >
-                              {item.textContent}
-                            </div>
-                            {isLink && (
-                              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                                <button
-                                  className="link-btn"
-                                  style={{ fontSize: 11, padding: "1px 4px" }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (item.textContent) {
-                                      void window.clipdrop.openExternal(item.textContent);
-                                    }
-                                  }}
-                                  title="Open link in browser"
-                                >
-                                  Open ↗
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : isFile ? (
-                          <div
-                            style={{
-                              height: 108,
-                              padding: 10,
-                              background: "#0b101b",
-                              display: "flex",
-                              flexDirection: "column",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              gap: 6,
-                              textAlign: "center",
-                            }}
-                          >
-                            <span style={{ fontSize: 26 }}>📄</span>
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "#cbd5e1",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                maxWidth: "100%",
-                              }}
-                            >
-                              {item.filename}
-                            </span>
-                          </div>
-                        ) : (
-                          <img src={item.thumbnailDataUrl} alt={item.filename} style={{ cursor: "zoom-in" }} />
-                        )}
-                        <div className="thumb-meta">
-                          <span className="thumb-from">
-                            {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
-                            {item.fromDeviceName}
-                          </span>
-                          {!isText ? (
-                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                              {!isFile && (
-                                <button
-                                  className="link-btn"
-                                  style={{ fontSize: 10.5, padding: "1px 3px" }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleRecopy(item);
-                                  }}
-                                >
-                                  {copiedId === item.id ? "Copied ✓" : "Copy"}
-                                </button>
-                              )}
-                              <button
-                                className="link-btn"
-                                style={{ fontSize: 11, padding: "1px 3px" }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void window.clipdrop.showHistoryContextMenu(item.id);
-                                }}
-                                title="More actions (right-click)"
-                              >
-                                ⋯
-                              </button>
-                            </div>
-                          ) : (
-                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                              <span className="thumb-dim">
-                                {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
-                              </span>
-                              <button
-                                className="link-btn"
-                                style={{ fontSize: 11, padding: "1px 3px" }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void window.clipdrop.showHistoryContextMenu(item.id);
-                                }}
-                                title="More actions (right-click)"
-                              >
-                                ⋯
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                {(() => {
+                  const iphoneCount = history.filter((item) => matchesHistoryFilter(item, "iphone")).length;
+                  const pcCount = history.filter((item) => matchesHistoryFilter(item, "pc")).length;
+                  const filteredHistory = history.filter((item) => matchesHistoryFilter(item, historyFilter));
+                  return (
+                    <>
+                      <div className="history-bar">
+                        <span className="muted">Click to view • Right-click card for menu</span>
+                        <button
+                          className="link-btn"
+                          onClick={async () => {
+                            const updated = await window.clipdrop.clearHistory();
+                            setSnapshot(updated);
+                            showToast("History cleared");
+                          }}
+                        >
+                          Clear
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
+                      <div className="history-filter-bar" role="tablist" aria-label="Filter history by source">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={historyFilter === "all"}
+                          className={`history-filter-pill ${historyFilter === "all" ? "history-filter-pill-active" : ""}`}
+                          onClick={() => setHistoryFilter("all")}
+                        >
+                          All <span className="history-filter-count">{history.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={historyFilter === "iphone"}
+                          className={`history-filter-pill ${historyFilter === "iphone" ? "history-filter-pill-active" : ""}`}
+                          onClick={() => setHistoryFilter("iphone")}
+                        >
+                          📱 From iPhone <span className="history-filter-count">{iphoneCount}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={historyFilter === "pc"}
+                          className={`history-filter-pill ${historyFilter === "pc" ? "history-filter-pill-active" : ""}`}
+                          onClick={() => setHistoryFilter("pc")}
+                        >
+                          💻 From PC <span className="history-filter-count">{pcCount}</span>
+                        </button>
+                      </div>
+                      {filteredHistory.length === 0 ? (
+                        <div className="empty-state" style={{ padding: "30px 16px" }}>
+                          <div className="empty-icon">{historyFilter === "iphone" ? "📱" : "💻"}</div>
+                          <p>
+                            {historyFilter === "iphone"
+                              ? "No drops from iPhone yet."
+                              : "No drops from PC yet."}
+                          </p>
+                          <button
+                            className="btn btn-secondary"
+                            style={{ marginTop: 8 }}
+                            onClick={() => setHistoryFilter("all")}
+                          >
+                            Show All ({history.length})
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="history-grid">
+                          {filteredHistory.map((item) => {
+                            const isText = item.kind === "text";
+                            const isFile = item.kind === "file";
+                            const isLink = isText && isHttpUrl(item.textContent);
+                            return (
+                              <div
+                                key={item.id}
+                                className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
+                                onClick={() =>
+                                  void (isText
+                                    ? handleRecopy(item)
+                                    : isFile
+                                      ? handleShowInFolder(item)
+                                      : handleOpenViewer(item))
+                                }
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
+                                }}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    void (isText
+                                      ? handleRecopy(item)
+                                      : isFile
+                                        ? handleShowInFolder(item)
+                                        : handleOpenViewer(item));
+                                  }
+                                }}
+                                title={
+                                  isText
+                                    ? `${item.textContent || "Text drop"} (click to copy, right-click for menu)`
+                                    : isFile
+                                      ? `${item.filename} (click to show in folder, right-click for menu)`
+                                      : `${item.filename} (${item.width}×${item.height}) — click to view, right-click for menu`
+                                }
+                              >
+                                {isText ? (
+                                  <div
+                                    style={{
+                                      height: 108,
+                                      padding: "10px 10px 8px",
+                                      background: "#0b101b",
+                                      color: isLink ? "#7dd3fc" : "#dbe4f3",
+                                      fontSize: 11.5,
+                                      lineHeight: 1.4,
+                                      overflow: "hidden",
+                                      wordBreak: "break-word",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      justifyContent: "space-between",
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        display: "-webkit-box",
+                                        WebkitLineClamp: 4,
+                                        WebkitBoxOrient: "vertical",
+                                        overflow: "hidden",
+                                      }}
+                                    >
+                                      {item.textContent}
+                                    </div>
+                                    {isLink && (
+                                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                                        <button
+                                          className="link-btn"
+                                          style={{ fontSize: 11, padding: "1px 4px" }}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (item.textContent) {
+                                              void window.clipdrop.openExternal(item.textContent);
+                                            }
+                                          }}
+                                          title="Open link in browser"
+                                        >
+                                          Open ↗
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : isFile ? (
+                                  <div
+                                    style={{
+                                      height: 108,
+                                      padding: 10,
+                                      background: "#0b101b",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      gap: 6,
+                                      textAlign: "center",
+                                    }}
+                                  >
+                                    <span style={{ fontSize: 26 }}>📄</span>
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color: "#cbd5e1",
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                        maxWidth: "100%",
+                                      }}
+                                    >
+                                      {item.filename}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <img src={item.thumbnailDataUrl} alt={item.filename} style={{ cursor: "zoom-in" }} />
+                                )}
+                                <div className="thumb-meta">
+                                  <span className="thumb-from">
+                                    {item.source === "desktop" ? "💻 " : item.source === "shortcut" ? "⚡ " : "📱 "}
+                                    {item.fromDeviceName}
+                                  </span>
+                                  {!isText ? (
+                                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                      {!isFile && (
+                                        <button
+                                          className="link-btn"
+                                          style={{ fontSize: 10.5, padding: "1px 3px" }}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleRecopy(item);
+                                          }}
+                                        >
+                                          {copiedId === item.id ? "Copied ✓" : "Copy"}
+                                        </button>
+                                      )}
+                                      <button
+                                        className="link-btn"
+                                        style={{ fontSize: 11, padding: "1px 3px" }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
+                                        }}
+                                        title="More actions (right-click)"
+                                      >
+                                        ⋯
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                      <span className="thumb-dim">
+                                        {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
+                                      </span>
+                                      <button
+                                        className="link-btn"
+                                        style={{ fontSize: 11, padding: "1px 3px" }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
+                                        }}
+                                        title="More actions (right-click)"
+                                      >
+                                        ⋯
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </>
             )}
           </div>
