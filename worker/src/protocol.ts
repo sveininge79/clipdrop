@@ -176,6 +176,7 @@ export interface ErrorMessage {
 
 export interface RoomHistorySyncItem {
   id: string;
+  direction?: "sent" | "received";
   kind: "image" | "text" | "file";
   mimeType: string;
   filename: string;

@@ -466,10 +466,10 @@ export class RoomDO extends DurableObject<Env> {
 
     this.broadcastPresence();
 
-    // Sync the last 20 room history items so reopened phones/tablets pull missed drops immediately
+    // Sync the last 20 room history items (tagged sent/received for this device)
     this.sendJson(ws, {
       type: "history_sync",
-      items: this.listRoomHistory(),
+      items: this.listRoomHistory(att.deviceId),
     });
 
     // Flush any matching 60s buffered drops for any unpaused device (desktop or mobile)
@@ -1039,7 +1039,9 @@ export class RoomDO extends DurableObject<Env> {
       targetDeviceId: resolvedTarget,
       source,
       fromDeviceId: request.headers.get("X-Device-Id")?.slice(0, 64) || (source === "mobile" ? "iphone-pwa" : "ios-shortcut"),
-      fromDeviceName: request.headers.get("X-Device-Name")?.slice(0, 64) || (source === "mobile" ? "Mobile Device" : "iPhone Shortcut"),
+      fromDeviceName:
+        safeDecodeHeader(request.headers.get("X-Device-Name"))?.slice(0, 64) ||
+        (source === "mobile" ? "Mobile Device" : "iPhone Shortcut"),
       batchId,
       batchIndex: batchIndexHeader ? Number(batchIndexHeader) : undefined,
       batchTotal: batchTotalHeader ? Number(batchTotalHeader) : undefined,
@@ -1187,7 +1189,7 @@ export class RoomDO extends DurableObject<Env> {
     return { kind, textPreview };
   }
 
-  private listRoomHistory(): RoomHistorySyncItem[] {
+  private listRoomHistory(viewerDeviceId?: string): RoomHistorySyncItem[] {
     try {
       const rows = this.ctx.storage.sql
         .exec<{
@@ -1215,6 +1217,7 @@ export class RoomDO extends DurableObject<Env> {
 
       return rows.map((r) => ({
         id: r.id,
+        direction: viewerDeviceId && r.from_device_id === viewerDeviceId ? "sent" : "received",
         kind: r.kind === "text" || r.kind === "file" ? r.kind : "image",
         mimeType: r.mime_type,
         filename: r.filename,
@@ -1801,6 +1804,17 @@ export class RoomDO extends DurableObject<Env> {
 // Request Parsing Helpers
 // ---------------------------------------------------------------------------
 
+function safeDecodeHeader(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
 function extractBearerToken(request: Request): string | null {
   const auth = request.headers.get("Authorization");
   if (auth) {
@@ -1840,7 +1854,7 @@ async function parseIncomingPayload(
       ok: true,
       bytes,
       mimeType: "text/plain; charset=utf-8",
-      filename: request.headers.get("X-Filename") || "clip.txt",
+      filename: safeDecodeHeader(request.headers.get("X-Filename")) || "clip.txt",
     };
   }
 
@@ -1858,7 +1872,7 @@ async function parseIncomingPayload(
       ok: true,
       bytes,
       mimeType: "text/plain; charset=utf-8",
-      filename: request.headers.get("X-Filename") || "clip.txt",
+      filename: safeDecodeHeader(request.headers.get("X-Filename")) || "clip.txt",
     };
   }
 
@@ -1912,7 +1926,7 @@ async function parseIncomingPayload(
   }
 
   const mimeType = contentType.split(";")[0].trim() || "image/png";
-  const filename = request.headers.get("X-Filename") || undefined;
+  const filename = safeDecodeHeader(request.headers.get("X-Filename")) || undefined;
   return {
     ok: true,
     bytes: new Uint8Array(rawBuffer),

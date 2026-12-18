@@ -68,7 +68,7 @@ export class LocalLanServer extends EventEmitter {
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.17") {
+  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.18") {
     super();
     this.config = initialConfig;
     this.onIncomingDrop = onIncomingDrop;
@@ -353,7 +353,7 @@ export class LocalLanServer extends EventEmitter {
     const contentType = String(req.headers["content-type"] || "").toLowerCase();
     let payloadBytes = rawBody;
     let mimeType = contentType.split(";")[0].trim() || "image/png";
-    let filename = String(req.headers["x-filename"] || "") || undefined;
+    let filename = safeDecodeHeader(String(req.headers["x-filename"] || "")) || undefined;
 
     if (contentType.includes("application/json")) {
       try {
@@ -377,6 +377,11 @@ export class LocalLanServer extends EventEmitter {
     const dropId = String(req.headers["x-drop-id"] || "") || crypto.randomUUID();
     const rawSource = String(req.headers["x-source"] || "").toLowerCase();
     const source = rawSource === "mobile" ? "mobile" : "shortcut";
+    const requestedTarget = String(req.headers["x-target-device"] || "all").trim() || "all";
+    const fromDeviceId = String(req.headers["x-device-id"] || "local-mobile").slice(0, 64);
+    const fromDeviceName = (
+      safeDecodeHeader(String(req.headers["x-device-name"] || "")) || "Mobile Device"
+    ).slice(0, 64);
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
@@ -385,36 +390,74 @@ export class LocalLanServer extends EventEmitter {
       byteLength: payloadBytes.byteLength,
       totalChunks: 1,
       filename,
-      targetDeviceId: this.config.deviceId,
+      targetDeviceId: requestedTarget,
       source,
-      fromDeviceId: String(req.headers["x-device-id"] || "local-mobile").slice(0, 64),
-      fromDeviceName: String(req.headers["x-device-name"] || "Mobile Device").slice(0, 64),
+      fromDeviceId,
+      fromDeviceName,
       createdAt: Date.now(),
     };
 
-    const result = await this.onIncomingDrop(meta, payloadBytes);
-    if (!result.ok) {
-      sendJson(res, 502, {
-        ok: false,
-        status: "error",
-        dropId,
-        error: result.error || "Failed to process drop",
-      });
-      return;
+    const deliveredTo: Array<{
+      deviceId: string;
+      deviceName: string;
+      status: "copied" | "saved";
+      ackedAt: number;
+    }> = [];
+
+    // 1. Deliver to this Windows Desktop if targeted ("all" or this PC's deviceId)
+    if (requestedTarget === "all" || requestedTarget === this.config.deviceId) {
+      const result = await this.onIncomingDrop(meta, payloadBytes);
+      if (!result.ok && requestedTarget === this.config.deviceId) {
+        sendJson(res, 502, {
+          ok: false,
+          status: "error",
+          dropId,
+          error: result.error || "Failed to process drop",
+        });
+        return;
+      }
+      if (result.ok) {
+        deliveredTo.push({
+          deviceId: this.config.deviceId,
+          deviceName: this.config.deviceName,
+          status: "copied",
+          ackedAt: Date.now(),
+        });
+      }
+    }
+
+    // 2. Forward to any matching connected mobile/tablet WebSockets (iPhone <-> iPad over Local Wi-Fi)
+    const chunks = splitIntoChunks(payloadBytes, MAX_CHUNK_BYTES);
+    const wsMeta: RelayedDropStartMessage = {
+      ...meta,
+      totalChunks: chunks.length,
+    };
+    for (const [ws, sockMeta] of this.sockets) {
+      if (!sockMeta.authenticated || ws.readyState !== WebSocket.OPEN) continue;
+      if (sockMeta.deviceId === fromDeviceId) continue;
+      if (requestedTarget !== "all" && sockMeta.deviceId !== requestedTarget) continue;
+      try {
+        ws.send(JSON.stringify(wsMeta));
+        for (let i = 0; i < chunks.length; i++) {
+          ws.send(encodeChunkFrame(meta.dropId, i, chunks.length, chunks[i]));
+        }
+        ws.send(JSON.stringify({ type: "drop:end", dropId: meta.dropId }));
+        deliveredTo.push({
+          deviceId: sockMeta.deviceId,
+          deviceName: sockMeta.deviceName,
+          status: "saved",
+          ackedAt: Date.now(),
+        });
+      } catch {
+        // ignore closed sockets
+      }
     }
 
     sendJson(res, 200, {
       ok: true,
       status: "delivered",
       dropId,
-      deliveredTo: [
-        {
-          deviceId: this.config.deviceId,
-          deviceName: this.config.deviceName,
-          status: "copied",
-          ackedAt: Date.now(),
-        },
-      ],
+      deliveredTo,
     });
   }
 
@@ -588,6 +631,16 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     "Cache-Control": "no-store",
   });
   res.end(payload);
+}
+
+function safeDecodeHeader(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {

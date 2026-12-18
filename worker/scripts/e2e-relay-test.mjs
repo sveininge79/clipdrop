@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.17");
+  assert.equal(health.version, "0.1.18");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -628,8 +628,108 @@ async function run() {
   const swPushText = await (await fetch(`${RELAY_URL}/sw.js`)).text();
   assert.ok(swPushText.includes('addEventListener("push"'), "sw.js must handle push events");
   assert.ok(swPushText.includes('addEventListener("notificationclick"'), "sw.js must handle notificationclick");
-  console.log("  [16/16] Zero-config auto-generated VAPID keys + /sw.js Web Push handlers OK");
+  console.log("  [16/17] Zero-config auto-generated VAPID keys + /sw.js Web Push handlers OK");
 
+  // 17. Full 3-device mesh: iPhone (smart apostrophe name) + iPad + Buzzlap (Windows PC)
+  //     (a) iPhone -> iPad image & text delivery live over WebSocket while Buzzlap is online
+  //     (b) iPhone -> Buzzlap drop appears in iPhone's history_sync as direction: "sent"
+  const meshRoom = `mesh_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const meshToken = `mesh_tok_${crypto.randomUUID().replace(/-/g, "")}`;
+  const smartIphoneName = "Svein\u2019s iPhone"; // includes iOS curly apostrophe U+2019
+
+  const buzzlap = await connectWs(meshRoom);
+  buzzlap.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "pc-buzzlap", deviceName: "Buzzlap", role: "desktop" }));
+  await buzzlap.nextJsonMatching((m) => m.type === "auth:ok");
+
+  const meshIphone = await connectWs(meshRoom);
+  meshIphone.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "mob-iphone", deviceName: smartIphoneName, role: "mobile" }));
+  await meshIphone.nextJsonMatching((m) => m.type === "auth:ok");
+
+  const meshIpad = await connectWs(meshRoom);
+  meshIpad.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "mob-ipad", deviceName: "iPad", role: "mobile" }));
+  await meshIpad.nextJsonMatching((m) => m.type === "auth:ok");
+
+  // (a1) iPhone -> iPad image drop (URL-encoded non-ASCII headers)
+  const meshImgBytes = crypto.getRandomValues(new Uint8Array(24 * 1024));
+  const ipadImgPromise = meshIpad.receiveDrop();
+  const ipadImgPost = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "mob-ipad",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "X-Filename": encodeURIComponent("Skjermbilde æøå 2026.png"),
+      "Content-Type": "image/png",
+    },
+    body: meshImgBytes,
+  });
+  const gotIpadImg = await ipadImgPromise;
+  assert.equal(gotIpadImg.meta.fromDeviceName, smartIphoneName);
+  assert.equal(gotIpadImg.meta.filename, "Skjermbilde æøå 2026.png");
+  assert.equal(gotIpadImg.bytes.byteLength, meshImgBytes.byteLength);
+  meshIpad.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotIpadImg.meta.dropId, status: "saved" }));
+  const ipadImgRes = await ipadImgPost;
+  assert.equal(ipadImgRes.status, 200);
+
+  // (a2) iPhone -> iPad text drop live over WebSocket
+  const ipadTxtPromise = meshIpad.receiveDrop();
+  const ipadTxtPost = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "mob-ipad",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: "Hello iPad from iPhone!" }),
+  });
+  const gotIpadTxt = await ipadTxtPromise;
+  assert.equal(new TextDecoder().decode(gotIpadTxt.bytes), "Hello iPad from iPhone!");
+  meshIpad.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotIpadTxt.meta.dropId, status: "saved" }));
+  assert.equal((await ipadTxtPost).status, 200);
+
+  // (b) iPhone -> Buzzlap drop appears in iPhone's history_sync as direction: "sent"
+  const buzzDropPromise = buzzlap.receiveDrop();
+  const buzzPostPromise = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "pc-buzzlap",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: "Sent to Buzzlap!" }),
+  });
+  const gotBuzzDrop = await buzzDropPromise;
+  buzzlap.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotBuzzDrop.meta.dropId, status: "copied" }));
+  const buzzPostBody = await (await buzzPostPromise).json();
+  assert.equal(buzzPostBody.status, "delivered");
+
+  // Reconnect iPhone and confirm history_sync tags the Buzzlap drop as direction: "sent"
+  meshIphone.ws.close();
+  await new Promise((r) => setTimeout(r, 120));
+  const meshIphoneReconnected = await connectWs(meshRoom);
+  meshIphoneReconnected.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "mob-iphone", deviceName: smartIphoneName, role: "mobile" }));
+  await meshIphoneReconnected.nextJsonMatching((m) => m.type === "auth:ok");
+  const iphoneSync = await meshIphoneReconnected.nextJsonMatching((m) => m.type === "history_sync");
+  const sentBuzzItem = iphoneSync.items.find((it) => it.id === gotBuzzDrop.meta.dropId);
+  assert.ok(sentBuzzItem, "iPhone history_sync must contain drop sent to Buzzlap");
+  assert.equal(sentBuzzItem.direction, "sent");
+  assert.equal(sentBuzzItem.fromDeviceName, smartIphoneName);
+  console.log("  [17/17] 3-device mesh (iPhone -> iPad live image+text & iPhone -> Buzzlap sent history_sync) OK");
+
+  buzzlap.ws.close();
+  meshIpad.ws.close();
+  meshIphoneReconnected.ws.close();
   mobile2.ws.close();
   console.log("\nAll ClipDrop relay checks passed!");
 }

@@ -1671,14 +1671,82 @@ export const PWA_HTML = `<!doctype html>
         });
       }
 
+      function encodeHeaderValue(val) {
+        return encodeURIComponent(String(val || ""));
+      }
+
+      function getSelectedTargetLabel() {
+        if (selectedTarget === "all") return "All Devices";
+        const match = devices.find((d) => d.deviceId === selectedTarget);
+        return match ? match.deviceName : "Device";
+      }
+
+      async function optimizeImageForCloud(file) {
+        try {
+          const mime = (file.type || "").toLowerCase();
+          if (!mime.startsWith("image/") || mime === "image/gif" || mime === "image/svg+xml") {
+            return file;
+          }
+          // Keep small images untouched; optimize large > 900 KB photos to 1080p max width for Cloud Relay & SQLite cache
+          if (file.size <= 900 * 1024) return file;
+          if (typeof createImageBitmap !== "function") return file;
+          const bmp = await createImageBitmap(file);
+          const maxDim = 1920;
+          const scale = bmp.width > maxDim || bmp.height > maxDim
+            ? Math.min(maxDim / bmp.width, maxDim / bmp.height)
+            : 1;
+          const w = Math.max(1, Math.round(bmp.width * scale));
+          const h = Math.max(1, Math.round(bmp.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) { bmp.close(); return file; }
+          ctx.drawImage(bmp, 0, 0, w, h);
+          bmp.close();
+          const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
+          if (!jpegBlob || jpegBlob.size >= file.size) return file;
+          const baseName = (file.name || "photo").replace(/\\.[^.]+$/, "");
+          return new File([jpegBlob], baseName + ".jpg", { type: "image/jpeg" });
+        } catch {
+          return file;
+        }
+      }
+
       async function saveHistoryRecord(record) {
         const db = await openHistoryDb();
         if (!db) return;
         try {
+          // Materialize Blob/File into a plain ArrayBuffer before IndexedDB tx (fixes iOS Safari DataCloneError on picker Files)
+          let blobBytes = record.blobBytes || null;
+          if (!blobBytes && record.blob && typeof record.blob.arrayBuffer === "function") {
+            try {
+              blobBytes = await record.blob.arrayBuffer();
+            } catch {
+              blobBytes = null;
+            }
+          }
+          const storable = {
+            id: record.id,
+            direction: record.direction,
+            kind: record.kind,
+            filename: record.filename,
+            mimeType: record.mimeType,
+            textContent: record.textContent || "",
+            fromDeviceName: record.fromDeviceName || "",
+            fromRole: record.fromRole || "mobile",
+            targetName: record.targetName || "",
+            size: record.size || 0,
+            tone: record.tone || "green",
+            statusText: record.statusText || "",
+            errorDetail: record.errorDetail || "",
+            createdAt: record.createdAt || Date.now(),
+            blobBytes,
+          };
           await new Promise((resolve) => {
             const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
             const store = tx.objectStore(HISTORY_STORE_NAME);
-            store.put(record);
+            store.put(storable);
             const allReq = store.getAll();
             allReq.onsuccess = () => {
               const all = (allReq.result || []).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -1691,6 +1759,34 @@ export const PWA_HTML = `<!doctype html>
             tx.onerror = () => resolve();
           });
         } catch {}
+      }
+
+      async function deleteHistoryRecordFromDb(id) {
+        const db = await openHistoryDb();
+        if (!db || !id) return;
+        try {
+          await new Promise((resolve) => {
+            const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
+            tx.objectStore(HISTORY_STORE_NAME).delete(id);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
+        } catch {}
+      }
+
+      function replaceHistoryItemId(oldId, newId, patch) {
+        const idx = historyItems.findIndex((h) => h.id === oldId);
+        if (idx >= 0) {
+          const prev = historyItems[idx];
+          const updated = { ...prev, ...patch, id: newId };
+          if (oldId !== newId) {
+            historyItems.splice(idx, 1);
+            void deleteHistoryRecordFromDb(oldId);
+          }
+          upsertHistoryItem(updated, true);
+        } else {
+          upsertHistoryItem({ id: newId, ...patch }, true);
+        }
       }
 
       function upsertHistoryItem(item, persist = true) {
@@ -1723,12 +1819,14 @@ export const PWA_HTML = `<!doctype html>
               textContent: rec.textContent || "",
               fromDeviceName: rec.fromDeviceName || "",
               fromRole: rec.fromRole || "mobile",
+              targetName: rec.targetName || "",
               size: rec.size || 0,
               tone: rec.tone || "green",
               statusText: rec.statusText || "",
               errorDetail: rec.errorDetail || "",
               createdAt: rec.createdAt || Date.now(),
               blob: rec.blob || null,
+              blobBytes: rec.blobBytes || null,
             });
           }
         }
@@ -1756,11 +1854,15 @@ export const PWA_HTML = `<!doctype html>
                 : rec.bucket === "upload"
                   ? "sent"
                   : "received";
-            const url = rec.blob ? URL.createObjectURL(rec.blob) : "";
+            const blob =
+              rec.blobBytes instanceof ArrayBuffer
+                ? new Blob([rec.blobBytes], { type: rec.mimeType || "application/octet-stream" })
+                : rec.blob || null;
+            const url = blob ? URL.createObjectURL(blob) : "";
             const kind =
               rec.kind === "text" || rec.kind === "file"
                 ? rec.kind
-                : rec.mimeType && !String(rec.mimeType).startsWith("image/") && !rec.blob
+                : rec.mimeType && !String(rec.mimeType).startsWith("image/") && !blob
                   ? "file"
                   : "image";
             historyItems.push({
@@ -1772,12 +1874,14 @@ export const PWA_HTML = `<!doctype html>
               textContent: rec.textContent || (kind === "text" ? rec.filename || "" : ""),
               fromDeviceName: rec.fromDeviceName || (direction === "sent" ? getDeviceName() : "Device"),
               fromRole: rec.fromRole || (direction === "sent" ? "mobile" : "desktop"),
-              size: rec.size || (rec.blob ? rec.blob.size : 0),
+              targetName: rec.targetName || "",
+              size: rec.size || (blob ? blob.size : 0),
               tone: rec.tone || "green",
               statusText: rec.statusText || "",
               errorDetail: rec.errorDetail || "",
               createdAt: rec.createdAt || Date.now(),
-              blob: rec.blob || null,
+              blob,
+              blobBytes: rec.blobBytes || null,
               url,
             });
           }
@@ -1829,7 +1933,12 @@ export const PWA_HTML = `<!doctype html>
             }
             continue;
           }
-          const direction = s.fromDeviceId === creds.deviceId ? "sent" : "received";
+          const direction =
+            s.direction === "sent" || s.direction === "received"
+              ? s.direction
+              : s.fromDeviceId === creds.deviceId
+                ? "sent"
+                : "received";
           const needsBlob = Boolean(s.hasBlob && s.kind !== "text");
           upsertHistoryItem({
             id: s.id,
@@ -2132,12 +2241,19 @@ export const PWA_HTML = `<!doctype html>
         socket.onmessage = (ev) => {
           if (ws !== socket) return;
           if (typeof ev.data !== "string") {
-            const frame = decodeChunkFrame(ev.data);
-            if (!frame) return;
-            const entry = inFlight.get(frame.dropId);
-            if (!entry) return;
-            if (!entry.chunks[frame.chunkIndex]) entry.received += 1;
-            entry.chunks[frame.chunkIndex] = new Uint8Array(frame.payload);
+            const handleBin = (buf) => {
+              const frame = decodeChunkFrame(buf);
+              if (!frame) return;
+              const entry = inFlight.get(frame.dropId);
+              if (!entry) return;
+              if (!entry.chunks[frame.chunkIndex]) entry.received += 1;
+              entry.chunks[frame.chunkIndex] = new Uint8Array(frame.payload);
+            };
+            if (ev.data instanceof ArrayBuffer) {
+              handleBin(ev.data);
+            } else if (ev.data && typeof ev.data.arrayBuffer === "function") {
+              void ev.data.arrayBuffer().then(handleBin);
+            }
             return;
           }
 
@@ -2176,6 +2292,8 @@ export const PWA_HTML = `<!doctype html>
             const entry = inFlight.get(msg.dropId);
             inFlight.delete(msg.dropId);
             if (!entry || entry.received !== entry.chunks.length) return;
+            // Ignore any accidental self-echo
+            if (creds && entry.meta.fromDeviceId === creds.deviceId) return;
             // Always send ACK back to the relay so iPhone <-> iPad / PC confirms delivery immediately
             if (ws && ws.readyState === WebSocket.OPEN) {
               try {
@@ -2276,8 +2394,19 @@ export const PWA_HTML = `<!doctype html>
               "Sending " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
               (idx / valid.length) * 100,
             );
-            const isImg = (file.type || "").startsWith("image/");
-            const previewUrl = isImg ? URL.createObjectURL(file) : "";
+            const inferredMime =
+              file.type ||
+              (/\\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(file.name || "")
+                ? "image/jpeg"
+                : "application/octet-stream");
+            const isImg = inferredMime.startsWith("image/");
+            const targetLabel = getSelectedTargetLabel();
+            // Materialize bytes upfront so iOS Safari IndexedDB + preview stay valid even after picker closes
+            const rawBytes = new Uint8Array(await file.arrayBuffer());
+            const localBlob = new Blob([rawBytes], { type: inferredMime });
+            const previewUrl = isImg ? URL.createObjectURL(localBlob) : "";
+            const createdAt = Date.now();
+
             uploads.set(localId, {
               filename: file.name || "file",
               size: file.size,
@@ -2287,6 +2416,26 @@ export const PWA_HTML = `<!doctype html>
               errorDetail: "",
             });
             renderUploads();
+
+            // Write direction:"sent" to History + IndexedDB IMMEDIATELY so sent items always appear right away
+            upsertHistoryItem({
+              id: localId,
+              direction: "sent",
+              kind: isImg ? "image" : "file",
+              filename: file.name || "file",
+              mimeType: inferredMime,
+              fromDeviceName: getDeviceName(),
+              fromRole: "mobile",
+              targetName: targetLabel,
+              size: rawBytes.byteLength,
+              tone: "slate",
+              statusText: "Sending to " + targetLabel + "…",
+              errorDetail: "",
+              createdAt,
+              blob: localBlob,
+              blobBytes: rawBytes.buffer.slice(0),
+              url: previewUrl || URL.createObjectURL(localBlob),
+            }, true);
 
             // 1. Prefer direct WebRTC Local LAN DataChannel only when ALL targeted devices are online LAN PCs
             const activeLan = getActiveLanPeersForTarget();
@@ -2298,13 +2447,12 @@ export const PWA_HTML = `<!doctype html>
             const canUsePureLan = activeLan.length > 0 && !hasNonLanTargets;
             if (canUsePureLan) {
               try {
-                const rawBytes = new Uint8Array(await file.arrayBuffer());
                 const ackNames = [];
                 for (const { peer } of activeLan) {
                   const ack = await sendViaLanPeer(
                     peer,
                     localId,
-                    { mimeType: file.type || "application/octet-stream", filename: file.name || "file" },
+                    { mimeType: inferredMime, filename: file.name || "file" },
                     rawBytes,
                     (frac) => {
                       setTransferProgress(
@@ -2324,21 +2472,12 @@ export const PWA_HTML = `<!doctype html>
                   renderUploads();
                   upsertHistoryItem({
                     id: localId,
-                    direction: "sent",
-                    kind: isImg ? "image" : "file",
-                    filename: u.filename,
-                    mimeType: file.type || "application/octet-stream",
-                    fromDeviceName: getDeviceName(),
-                    fromRole: "mobile",
-                    size: u.size,
                     tone: u.tone,
                     statusText: u.statusText,
                     errorDetail: "",
-                    createdAt: Date.now(),
-                    blob: file,
-                    url: previewUrl || URL.createObjectURL(file),
                   }, true);
                 }
+                showToast(ackNames.length ? "Sent to " + ackNames.join(", ") + " (LAN) ✓" : "Sent over Local LAN ✓");
                 setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
                 continue;
               } catch {
@@ -2346,17 +2485,20 @@ export const PWA_HTML = `<!doctype html>
               }
             }
 
-            // 2. Fallback: Cloudflare Relay HTTPS POST /api/drop (works on 5G & restricted networks)
+            // 2. Cloudflare Relay HTTPS POST /api/drop (works across iPhone, iPad, Android, & PCs on 5G/Wi-Fi)
             try {
+              const cloudFile = isImg ? await optimizeImageForCloud(file) : localBlob;
+              const cloudFilename = (cloudFile && cloudFile.name) || file.name || (isImg ? "photo.jpg" : "file");
+              const cloudMime = (cloudFile && cloudFile.type) || inferredMime;
               const headers = {
                 Authorization: "Bearer " + creds.token,
                 "X-Room-Id": creds.roomId,
                 "X-Target-Device": selectedTarget,
                 "X-Source": "mobile",
                 "X-Device-Id": creds.deviceId,
-                "X-Device-Name": getDeviceName(),
-                "X-Filename": file.name || "photo.png",
-                "Content-Type": file.type || "application/octet-stream",
+                "X-Device-Name": encodeHeaderValue(getDeviceName()),
+                "X-Filename": encodeHeaderValue(cloudFilename),
+                "Content-Type": cloudMime,
               };
               if (batchId) {
                 headers["X-Batch-Id"] = batchId;
@@ -2367,7 +2509,7 @@ export const PWA_HTML = `<!doctype html>
               const res = await fetch("/api/drop", {
                 method: "POST",
                 headers,
-                body: file,
+                body: cloudFile,
               });
 
               let data = null;
@@ -2380,6 +2522,7 @@ export const PWA_HTML = `<!doctype html>
                 const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
                 u.tone = "green";
                 u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
+                showToast(u.statusText);
               } else if (res.status === 202 && data && data.status === "queued") {
                 const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
                 u.tone = "blue";
@@ -2393,40 +2536,39 @@ export const PWA_HTML = `<!doctype html>
                 );
               } else if (res.status === 202 && data && data.status === "sent_unacked") {
                 u.tone = "amber";
-                u.statusText = "Sent (no ACK)";
+                u.statusText = "Sent to " + targetLabel;
                 u.errorDetail = data.message || "Target did not confirm within 8s";
+                showToast("Sent to " + targetLabel + " (awaiting confirmation)");
               } else {
                 u.tone = "red";
                 u.statusText = "Failed";
                 u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+                showToast("Send failed: " + u.errorDetail);
               }
               renderUploads();
               const finalId = (data && data.dropId) || localId;
-              upsertHistoryItem({
-                id: finalId,
-                direction: "sent",
-                kind: isImg ? "image" : "file",
-                filename: u.filename,
-                mimeType: file.type || "application/octet-stream",
-                fromDeviceName: getDeviceName(),
-                fromRole: "mobile",
-                size: u.size,
+              replaceHistoryItemId(localId, finalId, {
                 tone: u.tone,
                 statusText: u.statusText,
                 errorDetail: u.errorDetail,
-                createdAt: Date.now(),
-                blob: file,
-                url: previewUrl || URL.createObjectURL(file),
-              }, true);
+              });
               setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
             } catch (err) {
+              const errMsg = err && err.message ? err.message : "Network upload error";
               const u = uploads.get(localId);
               if (u) {
                 u.tone = "red";
                 u.statusText = "Failed";
-                u.errorDetail = err && err.message ? err.message : "Network upload error";
+                u.errorDetail = errMsg;
                 renderUploads();
               }
+              upsertHistoryItem({
+                id: localId,
+                tone: "red",
+                statusText: "Failed",
+                errorDetail: errMsg,
+              }, true);
+              showToast("Send failed: " + errMsg);
             }
           }
         } finally {
@@ -2449,8 +2591,10 @@ export const PWA_HTML = `<!doctype html>
         }
         const localId = randomId("txt");
         const isUrl = isHttpUrl(text);
+        const targetLabel = getSelectedTargetLabel();
+        const shortName = text.length > 60 ? text.slice(0, 60) + "…" : text;
         uploads.set(localId, {
-          filename: text.length > 60 ? text.slice(0, 60) + "…" : text,
+          filename: shortName,
           size: text.length,
           subtitle: isUrl ? "Link" : text.length + " chars",
           isUrl,
@@ -2461,6 +2605,26 @@ export const PWA_HTML = `<!doctype html>
         });
         renderUploads();
 
+        // Write direction:"sent" to History + IndexedDB IMMEDIATELY
+        upsertHistoryItem({
+          id: localId,
+          direction: "sent",
+          kind: "text",
+          filename: shortName,
+          mimeType: "text/plain; charset=utf-8",
+          textContent: text,
+          fromDeviceName: getDeviceName(),
+          fromRole: "mobile",
+          targetName: targetLabel,
+          size: text.length,
+          tone: "slate",
+          statusText: "Sending to " + targetLabel + "…",
+          errorDetail: "",
+          createdAt: Date.now(),
+          blob: null,
+          url: "",
+        }, true);
+
         try {
           const res = await fetch("/api/drop", {
             method: "POST",
@@ -2470,7 +2634,7 @@ export const PWA_HTML = `<!doctype html>
               "X-Target-Device": selectedTarget,
               "X-Source": "mobile",
               "X-Device-Id": creds.deviceId,
-              "X-Device-Name": getDeviceName(),
+              "X-Device-Name": encodeHeaderValue(getDeviceName()),
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ text }),
@@ -2484,6 +2648,7 @@ export const PWA_HTML = `<!doctype html>
             const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
             u.tone = "green";
             u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
+            showToast(u.statusText);
           } else if (res.status === 202 && data && data.status === "queued") {
             const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
             u.tone = "blue";
@@ -2499,34 +2664,31 @@ export const PWA_HTML = `<!doctype html>
             u.tone = "red";
             u.statusText = "Failed";
             u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+            showToast("Send failed: " + u.errorDetail);
           }
           renderUploads();
           const finalId = (data && data.dropId) || localId;
-          upsertHistoryItem({
-            id: finalId,
-            direction: "sent",
-            kind: "text",
-            filename: u.filename,
-            mimeType: "text/plain; charset=utf-8",
-            textContent: text,
-            fromDeviceName: getDeviceName(),
-            fromRole: "mobile",
-            size: u.size,
+          replaceHistoryItemId(localId, finalId, {
             tone: u.tone,
             statusText: u.statusText,
             errorDetail: u.errorDetail,
-            createdAt: Date.now(),
-            blob: null,
-            url: "",
-          }, true);
+          });
         } catch (err) {
+          const errMsg = err && err.message ? err.message : "Network error";
           const u = uploads.get(localId);
           if (u) {
             u.tone = "red";
             u.statusText = "Failed";
-            u.errorDetail = err && err.message ? err.message : "Network error";
+            u.errorDetail = errMsg;
             renderUploads();
           }
+          upsertHistoryItem({
+            id: localId,
+            tone: "red",
+            statusText: "Failed",
+            errorDetail: errMsg,
+          }, true);
+          showToast("Send failed: " + errMsg);
         }
       }
 
