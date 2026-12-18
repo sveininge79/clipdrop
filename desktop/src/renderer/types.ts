@@ -93,6 +93,7 @@ export interface AppSnapshot {
   connectionError?: string;
   localUrl: string;
   lanPeerCount: number;
+  popoverPinned: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -119,6 +120,7 @@ export interface ClipDropApi {
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
   openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;

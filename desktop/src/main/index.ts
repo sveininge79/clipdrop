@@ -48,6 +48,7 @@ interface AppSnapshot {
   connectionError?: string;
   localUrl: string;
   lanPeerCount: number;
+  popoverPinned: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -88,6 +89,7 @@ const activeLanPeers = new Set<string>();
 let lastTransferError: string | undefined;
 let relayVersion: string | undefined;
 let lastProbedClipboardUrl = "";
+let isPinned = false;
 let isQuitting = false;
 
 function extractSendPaths(argv: string[]): string[] {
@@ -222,6 +224,7 @@ function createPopoverWindow(): void {
   }
 
   popoverWindow.on("blur", () => {
+    if (isPinned) return;
     if (popoverWindow && !popoverWindow.webContents.isDevToolsOpened()) {
       popoverWindow.hide();
     }
@@ -236,12 +239,12 @@ function createPopoverWindow(): void {
 }
 
 function openViewerWindow(dropId: string): void {
-  const hash = `#viewer?id=${encodeURIComponent(dropId)}`;
   if (viewerWindow && !viewerWindow.isDestroyed()) {
     viewerWindow.webContents.send("clipdrop:viewer-select", dropId);
     if (viewerWindow.isMinimized()) viewerWindow.restore();
     viewerWindow.show();
     viewerWindow.focus();
+    viewerWindow.moveTop();
     return;
   }
 
@@ -251,6 +254,7 @@ function openViewerWindow(dropId: string): void {
     minWidth: 640,
     minHeight: 480,
     center: true,
+    show: false,
     frame: false,
     backgroundColor: "#0a0e16",
     title: "ClipDrop Viewer",
@@ -262,13 +266,30 @@ function openViewerWindow(dropId: string): void {
     },
   });
 
+  viewerWindow.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, validatedURL) => {
+      console.error("[ClipDrop Viewer] did-fail-load:", errorCode, errorDescription, validatedURL);
+      lastTransferError = `Viewer failed to load (${errorCode}): ${errorDescription}`;
+      void broadcastSnapshot();
+    },
+  );
+
+  viewerWindow.webContents.once("did-finish-load", () => {
+    if (!viewerWindow || viewerWindow.isDestroyed()) return;
+    viewerWindow.webContents.send("clipdrop:viewer-select", dropId);
+    viewerWindow.center();
+    viewerWindow.show();
+    viewerWindow.focus();
+    viewerWindow.moveTop();
+  });
+
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
-    void viewerWindow.loadURL(`${devServerUrl}${hash}`);
+    void viewerWindow.loadURL(`${devServerUrl}#viewer?id=${encodeURIComponent(dropId)}`);
   } else {
-    void viewerWindow.loadFile(path.join(__dirname, "../renderer/index.html"), {
-      hash: `viewer?id=${encodeURIComponent(dropId)}`,
-    });
+    const indexPath = path.join(__dirname, "../renderer/index.html");
+    void viewerWindow.loadFile(indexPath, { hash: "viewer" });
   }
 
   viewerWindow.on("closed", () => {
@@ -347,6 +368,7 @@ function showPopover(): void {
   positionPopoverAboveTray();
   popoverWindow.show();
   popoverWindow.focus();
+  popoverWindow.moveTop();
   void broadcastSnapshot();
 }
 
@@ -801,6 +823,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     connectionError: relayState.error,
     localUrl,
     lanPeerCount: activeLanPeers.size,
+    popoverPinned: isPinned,
     lastTransferError,
     devices: getMergedDevices(),
     lastActiveDesktopId: relayState.lastActiveDesktopId,
@@ -1094,6 +1117,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipdrop:open-viewer", (_event, dropId: string) => {
     openViewerWindow(dropId);
     return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:set-pinned", (_event, pinned: boolean) => {
+    isPinned = Boolean(pinned);
+    void broadcastSnapshot();
+    return { ok: true, pinned: isPinned };
   });
 
   ipcMain.handle("clipdrop:window-control", (event, action: "minimize" | "maximize" | "close") => {

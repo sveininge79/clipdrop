@@ -16,6 +16,7 @@ export interface ClipDropBridge {
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<unknown>;
   openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
@@ -56,6 +57,7 @@ const api: ClipDropBridge = {
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
   deleteHistoryItem: (dropId) => ipcRenderer.invoke("clipdrop:delete-history-item", dropId),
   openViewer: (dropId) => ipcRenderer.invoke("clipdrop:open-viewer", dropId),
+  setPinned: (pinned) => ipcRenderer.invoke("clipdrop:set-pinned", pinned),
   windowControl: (action) => ipcRenderer.invoke("clipdrop:window-control", action),
   sendFiles: (filePaths) => ipcRenderer.invoke("clipdrop:send-files", filePaths),
   getFilePath: (file) => webUtils.getPathForFile(file),

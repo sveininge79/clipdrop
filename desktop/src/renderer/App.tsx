@@ -348,9 +348,33 @@ export function App() {
           <button
             className="chip"
             onClick={() => void handleSendClipboard()}
-            title="Capture and send the current Windows clipboard image now"
+            title="Capture and send the current Windows clipboard image or text now"
           >
             Send Clipboard
+          </button>
+          <button
+            className={`icon-btn ${snapshot.popoverPinned ? "chip-active-amber" : ""}`}
+            style={
+              snapshot.popoverPinned
+                ? {
+                    background: "rgba(56, 189, 248, 0.2)",
+                    borderColor: "rgba(56, 189, 248, 0.65)",
+                    color: "#38bdf8",
+                  }
+                : undefined
+            }
+            onClick={async () => {
+              const next = !snapshot.popoverPinned;
+              await window.clipdrop.setPinned(next);
+              showToast(next ? "Pinned — stays open for drag & drop" : "Unpinned");
+            }}
+            title={
+              snapshot.popoverPinned
+                ? "Unpin window (auto-hides on click outside)"
+                : "Pin window open (stays visible while dragging files from Explorer)"
+            }
+          >
+            📌
           </button>
           <button
             className={`chip ${config.paused ? "chip-active-amber" : ""}`}
@@ -821,6 +845,26 @@ export function App() {
 
         {tab === "settings" && (
           <div className="settings-panel">
+            {/* Prominent Setup Wizard Launcher at Top of Settings */}
+            <div
+              className="card"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                borderColor: "rgba(56, 189, 248, 0.45)",
+                background: "rgba(56, 189, 248, 0.07)",
+              }}
+            >
+              <div>
+                <div className="toggle-title">Setup Wizard</div>
+                <div className="muted">Configure device, folders, sync &amp; phone pairing</div>
+              </div>
+              <button className="btn btn-primary" onClick={() => setWizardOpen(true)}>
+                Run Setup Wizard
+              </button>
+            </div>
+
             <div className="card">
               <label className="field-label">This PC's Name</label>
               <div className="join-row">
@@ -1015,16 +1059,6 @@ export function App() {
                 Local Wi-Fi server is always active at <code>{snapshot.localUrl}</code>. Leave blank for Local Wi-Fi Only.
               </p>
               {settingsError && <div className="error-text">{settingsError}</div>}
-            </div>
-
-            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div className="toggle-title">First-Run Setup Wizard</div>
-                <div className="muted">Switch between Local Wi-Fi &amp; Free Cloudflare Relay</div>
-              </div>
-              <button className="btn btn-secondary" onClick={() => setWizardOpen(true)}>
-                Run Setup Wizard
-              </button>
             </div>
 
             <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
