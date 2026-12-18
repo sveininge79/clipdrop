@@ -36,6 +36,7 @@ export interface ClipDropBridge {
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
+  forgetDevice: (deviceId: string) => Promise<{ ok: boolean }>;
   installUpdate: () => Promise<void>;
   sendRtcSignal: (msg: unknown) => Promise<{ ok: boolean }>;
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
@@ -92,6 +93,7 @@ const api: ClipDropBridge = {
   showInFolder: (dropId) => ipcRenderer.invoke("clipdrop:show-in-folder", dropId),
   copyText: (text) => ipcRenderer.invoke("clipdrop:copy-text", text),
   reconnect: () => ipcRenderer.invoke("clipdrop:reconnect"),
+  forgetDevice: (deviceId) => ipcRenderer.invoke("clipdrop:forget-device", deviceId),
   installUpdate: () => ipcRenderer.invoke("clipdrop:install-update"),
   sendRtcSignal: (msg) => ipcRenderer.invoke("clipdrop:send-rtc-signal", msg),
   setLanPeerStatus: (peerId, open) => ipcRenderer.invoke("clipdrop:set-lan-peer-status", peerId, open),

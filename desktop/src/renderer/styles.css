@@ -880,3 +880,40 @@ body.toast-mode #root {
   background: linear-gradient(90deg, #38bdf8, #facc15);
   transition: width 0.05s linear;
 }
+
+.device-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.device-dot-online {
+  background: var(--green);
+}
+
+.device-dot-asleep {
+  background: #64748b;
+}
+
+.device-asleep {
+  opacity: 0.72;
+  border-style: dashed !important;
+}
+
+.device-forget-btn {
+  margin-left: 4px;
+  padding: 0 3px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.device-forget-btn:hover {
+  color: var(--red);
+}

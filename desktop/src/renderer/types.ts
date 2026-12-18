@@ -71,6 +71,9 @@ export interface DeviceInfo {
   shareSnips: boolean;
   connectedAt: number;
   lastSeenAt: number;
+  online?: boolean;
+  platform?: string;
+  hasPushSubscription?: boolean;
 }
 
 export interface DropHistoryItem {
@@ -172,6 +175,7 @@ export interface ClipDropApi {
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
   reconnect: () => Promise<{ ok: boolean }>;
+  forgetDevice: (deviceId: string) => Promise<{ ok: boolean }>;
   installUpdate: () => Promise<void>;
   sendRtcSignal: (msg: RtcSignalMessage) => Promise<{ ok: boolean }>;
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;

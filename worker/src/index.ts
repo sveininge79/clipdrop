@@ -119,6 +119,26 @@ export default {
       return withCors(await stub.fetch(request));
     }
 
+    // Authenticated Web Push VAPID public key, Push subscription, & Forget Device endpoints
+    if (
+      (request.method === "GET" && url.pathname === "/api/push/vapid-public-key") ||
+      (request.method === "POST" && url.pathname === "/api/push/subscribe") ||
+      (request.method === "POST" && url.pathname === "/api/devices/forget")
+    ) {
+      const roomId =
+        request.headers.get("X-Room-Id")?.trim() || url.searchParams.get("room")?.trim();
+      if (!isValidRoomId(roomId)) {
+        return withCors(
+          Response.json(
+            { ok: false, error: "Valid X-Room-Id header or ?room= parameter required" },
+            { status: 400 },
+          ),
+        );
+      }
+      const stub = env.CLIPDROP_ROOM.getByName(roomId);
+      return withCors(await stub.fetch(request));
+    }
+
     // Temporary 6-character pairing PIN creation (valid 5 minutes, one-time use)
     if (request.method === "POST" && url.pathname === "/api/pin") {
       const roomId = request.headers.get("X-Room-Id")?.trim();

@@ -18,6 +18,9 @@ export interface DeviceInfo {
   shareSnips: boolean;
   connectedAt: number;
   lastSeenAt: number;
+  online?: boolean;
+  platform?: string;
+  hasPushSubscription?: boolean;
 }
 
 export interface DeviceAck {
@@ -34,6 +37,7 @@ export interface AuthMessage {
   deviceId: string;
   deviceName: string;
   role: DeviceRole;
+  platform?: string;
   paused?: boolean;
   shareSnips?: boolean;
 }
@@ -41,8 +45,14 @@ export interface AuthMessage {
 export interface DeviceUpdateMessage {
   type: "device:update";
   deviceName?: string;
+  platform?: string;
   paused?: boolean;
   shareSnips?: boolean;
+}
+
+export interface DeviceForgetMessage {
+  type: "device:forget";
+  deviceId: string;
 }
 
 export interface DropStartMessage {
@@ -98,6 +108,7 @@ export type RtcSignalMessage = RtcOfferMessage | RtcAnswerMessage | RtcIceMessag
 export type ClientControlMessage =
   | AuthMessage
   | DeviceUpdateMessage
+  | DeviceForgetMessage
   | DropStartMessage
   | DropEndMessage
   | DropAckMessage

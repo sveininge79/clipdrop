@@ -24,6 +24,13 @@ import {
   type RtcSignalMessage,
   type ServerControlMessage,
 } from "./protocol";
+import {
+  generateVapidKeys,
+  isValidPushSubscription,
+  sendWebPush,
+  type StoredVapidKeys,
+  type WebPushSubscription,
+} from "./push";
 
 const MAX_ROOM_HISTORY_ITEMS = 20;
 const MAX_SQLITE_BLOB_BYTES = 1_500_000; // 1.5 MiB cap per SQLite cached blob (safely under 2 MiB DO row limit)
@@ -34,6 +41,7 @@ interface SocketAttachment {
   deviceId: string;
   deviceName: string;
   role: DeviceRole;
+  platform: string;
   paused: boolean;
   shareSnips: boolean;
   connectedAt: number;
@@ -99,6 +107,14 @@ export class RoomDO extends DurableObject<Env> {
           payload BLOB
         );
         CREATE INDEX IF NOT EXISTS idx_room_history_created ON room_history (created_at DESC);
+        CREATE TABLE IF NOT EXISTS known_devices (
+          device_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL,
+          platform TEXT NOT NULL,
+          last_seen INTEGER NOT NULL,
+          push_subscription_json TEXT
+        );
       `);
     });
   }
@@ -127,6 +143,18 @@ export class RoomDO extends DurableObject<Env> {
       return this.handleHistoryBlobFetch(request, historyBlobMatch[1]);
     }
 
+    if (request.method === "GET" && url.pathname === "/api/push/vapid-public-key") {
+      return this.handleGetVapidPublicKey(request);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/push/subscribe") {
+      return this.handlePushSubscribe(request);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/devices/forget") {
+      return this.handleForgetDeviceHttp(request);
+    }
+
     if (request.method === "POST" && url.pathname === "/pin/store") {
       return this.handlePinStore(request);
     }
@@ -149,6 +177,7 @@ export class RoomDO extends DurableObject<Env> {
       deviceId: "",
       deviceName: "",
       role: "desktop",
+      platform: "windows",
       paused: false,
       shareSnips: true,
       connectedAt: Date.now(),
@@ -198,6 +227,7 @@ export class RoomDO extends DurableObject<Env> {
       // Socket already closed
     }
     if (att?.authenticated) {
+      this.touchKnownDeviceLastSeen(att.deviceId);
       this.logEvent("ws_close", { deviceId: att.deviceId, role: att.role, code });
       this.broadcastPresence();
     }
@@ -207,6 +237,7 @@ export class RoomDO extends DurableObject<Env> {
     const att = this.getAttachment(ws);
     this.cleanupInFlightForSocket(ws);
     if (att?.authenticated) {
+      this.touchKnownDeviceLastSeen(att.deviceId);
       this.logEvent("ws_error", { deviceId: att.deviceId, role: att.role });
       this.broadcastPresence();
     }
@@ -313,6 +344,11 @@ export class RoomDO extends DurableObject<Env> {
       case "device:update":
         this.handleDeviceUpdate(ws, att, msg);
         break;
+      case "device:forget":
+        if (typeof msg.deviceId === "string" && msg.deviceId.trim()) {
+          this.forgetKnownDevice(msg.deviceId.trim());
+        }
+        break;
       case "drop:start":
         this.handleDropStart(ws, att, msg);
         break;
@@ -403,11 +439,16 @@ export class RoomDO extends DurableObject<Env> {
       msg.deviceName || (msg.role === "desktop" ? "Windows PC" : "Mobile Device")
     ).slice(0, 64);
     att.role = msg.role === "mobile" ? "mobile" : "desktop";
+    att.platform = (
+      msg.platform || (att.role === "desktop" ? "windows" : "mobile")
+    ).slice(0, 32);
     att.paused = Boolean(msg.paused);
     att.shareSnips = msg.shareSnips !== undefined ? Boolean(msg.shareSnips) : true;
     att.connectedAt = now;
     att.lastSeenAt = now;
     ws.serializeAttachment(att);
+
+    this.upsertKnownDevice(att.deviceId, att.deviceName, att.role, att.platform, now);
 
     if (att.role === "desktop") {
       this.setMeta("last_active_desktop_id", att.deviceId);
@@ -446,6 +487,9 @@ export class RoomDO extends DurableObject<Env> {
     if (typeof msg.deviceName === "string" && msg.deviceName.trim().length > 0) {
       att.deviceName = msg.deviceName.trim().slice(0, 64);
     }
+    if (typeof msg.platform === "string" && msg.platform.trim().length > 0) {
+      att.platform = msg.platform.trim().slice(0, 32);
+    }
     if (typeof msg.paused === "boolean") {
       att.paused = msg.paused;
     }
@@ -453,6 +497,8 @@ export class RoomDO extends DurableObject<Env> {
       att.shareSnips = msg.shareSnips;
     }
     ws.serializeAttachment(att);
+
+    this.upsertKnownDevice(att.deviceId, att.deviceName, att.role, att.platform || att.role, Date.now());
 
     if (att.role === "desktop" && !att.paused) {
       this.setMeta("last_active_desktop_id", att.deviceId);
@@ -607,28 +653,54 @@ export class RoomDO extends DurableObject<Env> {
     byteLength: number,
     senderWs: WebSocket | null,
     senderAtt: SocketAttachment | null,
-  ): Promise<{ deliveredNow: number; queuedFor: string[] }> {
+  ): Promise<{
+    deliveredNow: number;
+    queuedFor: string[];
+    queuedDeviceNames: string[];
+    pushTargetedCount: number;
+  }> {
     const fromRole: DeviceRole =
       senderAtt?.role ?? (meta.source === "desktop" ? "desktop" : "mobile");
 
-    // Persist in SQLite room_history (last 20 drops) so offline phones/tablets sync on reopen
-    this.recordRoomHistory(meta, chunks, byteLength, fromRole);
+    // Persist in SQLite room_history (last 20 drops) so offline/sleeping devices sync on reopen
+    const historyPreview = this.recordRoomHistory(meta, chunks, byteLength, fromRole);
 
     const targets = this.resolveTargets(meta, senderWs);
+    const onlineTargetIds = new Set(targets.map((t) => t.att.deviceId));
+    const desiredTarget = meta.targetDeviceId || "all";
 
-    // Desktop -> Other PCs + Mobile/Tablet PWAs
+    // Find sleeping/offline known devices matching this drop (for Web Push + friendly status)
+    const sleepingTargets = this.findSleepingTargets(meta, onlineTargetIds);
+    const pushTargets = sleepingTargets.filter((d) => Boolean(d.pushSubscriptionJson));
+    if (pushTargets.length > 0) {
+      this.ctx.waitUntil(
+        this.notifySleepingTargetsWithPush(meta, historyPreview, pushTargets),
+      );
+    }
+
+    // Desktop -> Other PCs + Mobile/Tablet PWAs (online + sleeping)
     if (meta.source === "desktop") {
       if (targets.length === 0) {
+        const sleepingNames = sleepingTargets.map((d) => d.name);
         if (senderWs) {
           this.sendJson(senderWs, {
             type: "drop:status",
             dropId: meta.dropId,
-            status: "no_targets",
+            status: sleepingNames.length > 0 ? "queued" : "no_targets",
             deliveredTo: [],
-            message: "Saved to room history — no other active devices connected right now",
+            queuedFor: sleepingTargets.map((d) => d.deviceId),
+            message:
+              sleepingNames.length > 0
+                ? `Queued for ${sleepingNames.join(", ")} (Asleep — will sync on open)`
+                : "Saved to room history — no other active devices connected right now",
           });
         }
-        return { deliveredNow: 0, queuedFor: [] };
+        return {
+          deliveredNow: 0,
+          queuedFor: sleepingTargets.map((d) => d.deviceId),
+          queuedDeviceNames: sleepingNames,
+          pushTargetedCount: pushTargets.length,
+        };
       }
 
       this.activeDeliveries.set(meta.dropId, {
@@ -647,14 +719,18 @@ export class RoomDO extends DurableObject<Env> {
         source: meta.source,
         byteLength,
         targetCount: targets.length,
+        pushTargetedCount: pushTargets.length,
       });
 
-      return { deliveredNow: targets.length, queuedFor: [] };
+      return {
+        deliveredNow: targets.length,
+        queuedFor: sleepingTargets.map((d) => d.deviceId),
+        queuedDeviceNames: sleepingTargets.map((d) => d.name),
+        pushTargetedCount: pushTargets.length,
+      };
     }
 
     // Mobile PWA or iOS Shortcut -> Any targeted device(s): PC, iPad, iPhone, Android
-    const desiredTarget = meta.targetDeviceId || "all";
-
     if (targets.length > 0) {
       this.activeDeliveries.set(meta.dropId, {
         dropId: meta.dropId,
@@ -675,12 +751,18 @@ export class RoomDO extends DurableObject<Env> {
         source: meta.source,
         byteLength,
         targetCount: targets.length,
+        pushTargetedCount: pushTargets.length,
       });
 
-      return { deliveredNow: targets.length, queuedFor: [] };
+      return {
+        deliveredNow: targets.length,
+        queuedFor: sleepingTargets.map((d) => d.deviceId),
+        queuedDeviceNames: sleepingTargets.map((d) => d.name),
+        pushTargetedCount: pushTargets.length,
+      };
     }
 
-    // No matching target online right now -> store in ~60s ephemeral memory buffer
+    // No matching target online right now -> store in ~60s ephemeral memory buffer + SQLite room_history
     await this.enqueueBufferedDrop({
       meta,
       chunks,
@@ -691,7 +773,14 @@ export class RoomDO extends DurableObject<Env> {
       expiresAt: Date.now() + OFFLINE_BUFFER_TTL_MS,
     });
 
-    const queuedFor = [desiredTarget];
+    const queuedDeviceNames = sleepingTargets.map((d) => d.name);
+    const queuedFor =
+      sleepingTargets.length > 0 ? sleepingTargets.map((d) => d.deviceId) : [desiredTarget];
+    const friendlyMsg =
+      queuedDeviceNames.length > 0
+        ? `Queued for ${queuedDeviceNames.join(", ")} (Asleep — will sync on open)`
+        : "Saved to room history & buffered for 60s";
+
     if (senderWs) {
       this.sendJson(senderWs, {
         type: "drop:status",
@@ -699,7 +788,7 @@ export class RoomDO extends DurableObject<Env> {
         status: "queued",
         deliveredTo: [],
         queuedFor,
-        message: "Target device offline — cached in room history & buffered for 60s",
+        message: friendlyMsg,
       });
     }
 
@@ -708,9 +797,15 @@ export class RoomDO extends DurableObject<Env> {
       source: meta.source,
       byteLength,
       targetDeviceId: desiredTarget,
+      pushTargetedCount: pushTargets.length,
     });
 
-    return { deliveredNow: 0, queuedFor };
+    return {
+      deliveredNow: 0,
+      queuedFor,
+      queuedDeviceNames,
+      pushTargetedCount: pushTargets.length,
+    };
   }
 
   private resolveTargets(
@@ -917,7 +1012,7 @@ export class RoomDO extends DurableObject<Env> {
     if (!resolvedTarget) {
       // Prefer last active desktop if it is currently online & unpaused; otherwise any online desktop
       const onlineDesktops = this.listConnectedDevices().filter(
-        (d) => d.role === "desktop" && !d.paused,
+        (d) => d.online !== false && d.role === "desktop" && !d.paused,
       );
       if (lastActive && onlineDesktops.some((d) => d.deviceId === lastActive)) {
         resolvedTarget = lastActive;
@@ -951,23 +1046,25 @@ export class RoomDO extends DurableObject<Env> {
       createdAt: Date.now(),
     };
 
-    const { deliveredNow, queuedFor } = await this.dispatchDrop(
-      meta,
-      chunks,
-      bytes.byteLength,
-      null,
-      null,
-    );
+    const { deliveredNow, queuedFor, queuedDeviceNames, pushTargetedCount } =
+      await this.dispatchDrop(meta, chunks, bytes.byteLength, null, null);
 
     if (deliveredNow === 0) {
+      const targetLabel =
+        queuedDeviceNames.length > 0 ? queuedDeviceNames.join(", ") : "offline devices";
       return Response.json(
         {
           ok: true,
           status: "queued",
           dropId,
           queuedFor,
+          queuedDeviceNames,
+          pushSentCount: pushTargetedCount,
           expiresInSeconds: Math.round(OFFLINE_BUFFER_TTL_MS / 1000),
-          message: "No target device online right now — saved to room history & buffered for 60s",
+          message:
+            queuedDeviceNames.length > 0
+              ? `Queued for ${targetLabel} (Asleep — will sync on open)`
+              : "No target device online right now — saved to room history & buffered for 60s",
         },
         { status: 202 },
       );
@@ -1029,15 +1126,15 @@ export class RoomDO extends DurableObject<Env> {
     chunks: Uint8Array[],
     byteLength: number,
     fromRole: DeviceRole,
-  ): void {
+  ): { kind: "image" | "text" | "file"; textPreview?: string } {
+    const mime = (meta.mimeType || "application/octet-stream").toLowerCase();
+    const kind: "image" | "text" | "file" = mime.startsWith("text/")
+      ? "text"
+      : mime.startsWith("image/")
+        ? "image"
+        : "file";
+    let textPreview: string | undefined;
     try {
-      const mime = (meta.mimeType || "application/octet-stream").toLowerCase();
-      const kind: "image" | "text" | "file" = mime.startsWith("text/")
-        ? "text"
-        : mime.startsWith("image/")
-          ? "image"
-          : "file";
-
       let textContent: string | null = null;
       let payload: Uint8Array | null = null;
 
@@ -1049,6 +1146,7 @@ export class RoomDO extends DurableObject<Env> {
           offset += chunk.byteLength;
         }
         textContent = new TextDecoder().decode(combined).slice(0, 65_536);
+        textPreview = textContent.trim().slice(0, 110);
       } else if (byteLength > 0 && byteLength <= MAX_SQLITE_BLOB_BYTES) {
         const combined = new Uint8Array(byteLength);
         let offset = 0;
@@ -1086,6 +1184,7 @@ export class RoomDO extends DurableObject<Env> {
     } catch {
       // Never block live delivery if SQLite history caching hits a row/storage limit
     }
+    return { kind, textPreview };
   }
 
   private listRoomHistory(): RoomHistorySyncItem[] {
@@ -1184,6 +1283,271 @@ export class RoomDO extends DurableObject<Env> {
         "Content-Disposition": `inline; filename="${row.filename.replace(/"/g, "")}"`,
       },
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Known Devices & Zero-Config Web Push (Auto-Generated VAPID Keys)
+  // -------------------------------------------------------------------------
+
+  private upsertKnownDevice(
+    deviceId: string,
+    name: string,
+    role: DeviceRole,
+    platform: string,
+    lastSeen: number,
+  ): void {
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO known_devices (device_id, name, role, platform, last_seen, push_subscription_json)
+         VALUES (?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(device_id) DO UPDATE SET
+           name = excluded.name,
+           role = excluded.role,
+           platform = excluded.platform,
+           last_seen = excluded.last_seen`,
+        deviceId,
+        name.slice(0, 64),
+        role,
+        platform.slice(0, 32),
+        lastSeen,
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  private touchKnownDeviceLastSeen(deviceId: string): void {
+    if (!deviceId) return;
+    try {
+      this.ctx.storage.sql.exec(
+        `UPDATE known_devices SET last_seen = ? WHERE device_id = ?`,
+        Date.now(),
+        deviceId,
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  private forgetKnownDevice(deviceId: string): void {
+    try {
+      this.ctx.storage.sql.exec(`DELETE FROM known_devices WHERE device_id = ?`, deviceId);
+    } catch {
+      // ignore
+    }
+    this.broadcastPresence();
+  }
+
+  private findSleepingTargets(
+    meta: RelayedDropStartMessage,
+    onlineTargetIds: Set<string>,
+  ): Array<{ deviceId: string; name: string; role: DeviceRole; pushSubscriptionJson: string | null }> {
+    try {
+      const onlineSocketIds = new Set<string>();
+      for (const ws of this.ctx.getWebSockets()) {
+        if (ws.readyState !== 1) continue;
+        const att = this.getAttachment(ws);
+        if (att?.authenticated && att.deviceId) onlineSocketIds.add(att.deviceId);
+      }
+
+      const rows = this.ctx.storage.sql
+        .exec<{
+          device_id: string;
+          name: string;
+          role: string;
+          push_subscription_json: string | null;
+        }>(`SELECT device_id, name, role, push_subscription_json FROM known_devices ORDER BY last_seen DESC`)
+        .toArray();
+
+      const result: Array<{
+        deviceId: string;
+        name: string;
+        role: DeviceRole;
+        pushSubscriptionJson: string | null;
+      }> = [];
+
+      for (const r of rows) {
+        if (meta.fromDeviceId && r.device_id === meta.fromDeviceId) continue;
+        if (onlineTargetIds.has(r.device_id) || onlineSocketIds.has(r.device_id)) continue;
+        if (meta.targetDeviceId && meta.targetDeviceId !== "all" && r.device_id !== meta.targetDeviceId) {
+          continue;
+        }
+        result.push({
+          deviceId: r.device_id,
+          name: r.name,
+          role: r.role === "desktop" ? "desktop" : "mobile",
+          pushSubscriptionJson: r.push_subscription_json,
+        });
+      }
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  private async getOrCreateVapidKeys(): Promise<StoredVapidKeys> {
+    const existingRaw = this.getMeta("vapid_keys_json");
+    if (existingRaw) {
+      try {
+        const parsed = JSON.parse(existingRaw) as StoredVapidKeys;
+        if (parsed.publicKeyB64Url && parsed.privateJwk) {
+          return parsed;
+        }
+      } catch {
+        // regenerate below if corrupted
+      }
+    }
+    const fresh = await generateVapidKeys();
+    this.setMeta("vapid_keys_json", JSON.stringify(fresh));
+    return fresh;
+  }
+
+  private async notifySleepingTargetsWithPush(
+    meta: RelayedDropStartMessage,
+    preview: { kind: "image" | "text" | "file"; textPreview?: string },
+    targets: Array<{ deviceId: string; name: string; pushSubscriptionJson: string | null }>,
+  ): Promise<void> {
+    try {
+      const vapid = await this.getOrCreateVapidKeys();
+      const title = `ClipDrop from ${meta.fromDeviceName || "Your Device"}`;
+      const body =
+        preview.kind === "text"
+          ? preview.textPreview || "Text received"
+          : preview.kind === "image"
+            ? meta.filename
+              ? `Photo received: ${meta.filename}`
+              : "Photo received"
+            : `File: ${meta.filename || "Attachment"}`;
+
+      for (const target of targets) {
+        if (!target.pushSubscriptionJson) continue;
+        let sub: WebPushSubscription;
+        try {
+          const parsed = JSON.parse(target.pushSubscriptionJson);
+          if (!isValidPushSubscription(parsed)) continue;
+          sub = parsed;
+        } catch {
+          continue;
+        }
+
+        const res = await sendWebPush(
+          sub,
+          { title, body, dropId: meta.dropId, url: "/?view=history" },
+          vapid,
+        );
+        if (res.expired) {
+          try {
+            this.ctx.storage.sql.exec(
+              `UPDATE known_devices SET push_subscription_json = NULL WHERE device_id = ?`,
+              target.deviceId,
+            );
+          } catch {
+            // ignore
+          }
+          this.logEvent("push_subscription_expired_cleared", { deviceId: target.deviceId });
+        } else {
+          this.logEvent("push_sent", {
+            deviceId: target.deviceId,
+            ok: res.ok,
+            status: res.status,
+          });
+        }
+      }
+    } catch {
+      // Never fail drops due to push delivery errors
+    }
+  }
+
+  private async verifyHttpAuth(request: Request): Promise<Response | null> {
+    const token = extractBearerToken(request);
+    if (!isValidToken(token)) {
+      return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    }
+    const authorized = await this.verifyOrInitializeRoomToken(token);
+    if (!authorized) {
+      return Response.json({ ok: false, error: "Unauthorized" }, { status: 403 });
+    }
+    return null;
+  }
+
+  private async handleGetVapidPublicKey(request: Request): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+    const vapid = await this.getOrCreateVapidKeys();
+    return Response.json({ ok: true, publicKey: vapid.publicKeyB64Url });
+  }
+
+  private async handlePushSubscribe(request: Request): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+
+    let body: {
+      deviceId?: string;
+      deviceName?: string;
+      platform?: string;
+      role?: DeviceRole;
+      subscription?: unknown;
+    };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    const deviceId = (body.deviceId || "").trim();
+    if (!deviceId || !DEVICE_ID_RE.test(deviceId)) {
+      return Response.json({ ok: false, error: "Valid deviceId required" }, { status: 400 });
+    }
+
+    const deviceName = (body.deviceName || "Mobile Device").trim().slice(0, 64);
+    const platform = (body.platform || "mobile").trim().slice(0, 32);
+    const role: DeviceRole = body.role === "desktop" ? "desktop" : "mobile";
+
+    let subJson: string | null = null;
+    if (body.subscription !== null && body.subscription !== undefined) {
+      if (!isValidPushSubscription(body.subscription)) {
+        return Response.json({ ok: false, error: "Invalid push subscription" }, { status: 400 });
+      }
+      subJson = JSON.stringify(body.subscription);
+    }
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO known_devices (device_id, name, role, platform, last_seen, push_subscription_json)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(device_id) DO UPDATE SET
+         name = excluded.name,
+         role = excluded.role,
+         platform = excluded.platform,
+         last_seen = excluded.last_seen,
+         push_subscription_json = excluded.push_subscription_json`,
+      deviceId,
+      deviceName,
+      role,
+      platform,
+      Date.now(),
+      subJson,
+    );
+
+    this.broadcastPresence();
+    return Response.json({ ok: true, subscribed: Boolean(subJson) });
+  }
+
+  private async handleForgetDeviceHttp(request: Request): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+
+    let body: { deviceId?: string };
+    try {
+      body = (await request.json()) as { deviceId?: string };
+    } catch {
+      return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+    }
+    const deviceId = (body.deviceId || "").trim();
+    if (!deviceId) {
+      return Response.json({ ok: false, error: "deviceId required" }, { status: 400 });
+    }
+    this.forgetKnownDevice(deviceId);
+    return Response.json({ ok: true });
   }
 
   private async handleRoomStatus(request: Request): Promise<Response> {
@@ -1291,20 +1655,57 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private listConnectedDevices(): DeviceInfo[] {
+    const knownRows = new Map<
+      string,
+      { name: string; role: DeviceRole; platform: string; lastSeen: number; hasPush: boolean }
+    >();
+    try {
+      const rows = this.ctx.storage.sql
+        .exec<{
+          device_id: string;
+          name: string;
+          role: string;
+          platform: string;
+          last_seen: number;
+          has_push: number;
+        }>(
+          `SELECT device_id, name, role, platform, last_seen,
+                  CASE WHEN push_subscription_json IS NOT NULL THEN 1 ELSE 0 END AS has_push
+           FROM known_devices
+           ORDER BY last_seen DESC`,
+        )
+        .toArray();
+      for (const r of rows) {
+        knownRows.set(r.device_id, {
+          name: r.name,
+          role: r.role === "desktop" ? "desktop" : "mobile",
+          platform: r.platform,
+          lastSeen: r.last_seen,
+          hasPush: Boolean(r.has_push),
+        });
+      }
+    } catch {
+      // ignore
+    }
+
     const byDeviceId = new Map<string, { ws: WebSocket; info: DeviceInfo }>();
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== 1) continue;
       const att = this.getAttachment(ws);
       if (!att?.authenticated || !att.deviceId) continue;
 
+      const known = knownRows.get(att.deviceId);
       const info: DeviceInfo = {
         deviceId: att.deviceId,
         deviceName: att.deviceName,
         role: att.role,
+        platform: att.platform || known?.platform || (att.role === "desktop" ? "windows" : "mobile"),
         paused: att.paused,
         shareSnips: att.shareSnips,
         connectedAt: att.connectedAt,
         lastSeenAt: att.lastSeenAt,
+        online: true,
+        hasPushSubscription: Boolean(known?.hasPush),
       };
 
       const existing = byDeviceId.get(att.deviceId);
@@ -1325,7 +1726,27 @@ export class RoomDO extends DurableObject<Env> {
         }
       }
     }
-    return Array.from(byDeviceId.values(), (entry) => entry.info);
+
+    // Online devices first, followed by sleeping/offline known devices sorted by last_seen DESC
+    const onlineList = Array.from(byDeviceId.values(), (entry) => entry.info);
+    const offlineList: DeviceInfo[] = [];
+    for (const [deviceId, known] of knownRows) {
+      if (byDeviceId.has(deviceId)) continue;
+      offlineList.push({
+        deviceId,
+        deviceName: known.name,
+        role: known.role,
+        platform: known.platform,
+        paused: false,
+        shareSnips: false,
+        connectedAt: 0,
+        lastSeenAt: known.lastSeen,
+        online: false,
+        hasPushSubscription: known.hasPush,
+      });
+    }
+
+    return [...onlineList, ...offlineList];
   }
 
   private broadcastPresence(): void {

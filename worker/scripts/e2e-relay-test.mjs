@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.16");
+  assert.equal(health.version, "0.1.17");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -553,7 +553,82 @@ async function run() {
   assert.equal(blobRes.status, 200);
   const fetchedBlob = new Uint8Array(await blobRes.arrayBuffer());
   assert.equal(fetchedBlob.byteLength, ipadPayload.byteLength);
-  console.log("  [14/14] Cloud Room SQLite history_sync + GET /api/history/<id> blob OK");
+  console.log("  [14/16] Cloud Room SQLite history_sync + GET /api/history/<id> blob OK");
+
+  // 15. Sleeping/offline known device targeting + Forget Device
+  // `ipad` just disconnected above, so it should remain remembered as `online: false`
+  const statusRes = await fetch(`${RELAY_URL}/api/rooms/${encodeURIComponent(roomId)}/status`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  const sleepingIpad = statusJson.devices.find((d) => d.deviceId === "ipad-pro-1");
+  assert.ok(sleepingIpad, "iPad should remain in known_devices after closing WS");
+  assert.equal(sleepingIpad.online, false);
+
+  const sleepSendRes = await fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "X-Target-Device": "ipad-pro-1",
+      "X-Source": "mobile",
+      "X-Device-Id": "iphone-16",
+      "X-Device-Name": "iPhone",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: "Wake up iPad!" }),
+  });
+  assert.equal(sleepSendRes.status, 202);
+  const sleepSendBody = await sleepSendRes.json();
+  assert.equal(sleepSendBody.status, "queued");
+  assert.ok(Array.isArray(sleepSendBody.queuedDeviceNames) && sleepSendBody.queuedDeviceNames.includes("iPad"));
+  assert.ok(sleepSendBody.message.includes("Asleep"));
+
+  // Forget sleeping iPad and confirm it is removed
+  const forgetRes = await fetch(`${RELAY_URL}/api/devices/forget`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ deviceId: "ipad-pro-1" }),
+  });
+  assert.equal(forgetRes.status, 200);
+  const afterForgetStatus = await (
+    await fetch(`${RELAY_URL}/api/rooms/${encodeURIComponent(roomId)}/status`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  assert.equal(
+    afterForgetStatus.devices.some((d) => d.deviceId === "ipad-pro-1"),
+    false,
+    "Forgotten device should be removed from known_devices",
+  );
+  console.log("  [15/16] Sleeping known_devices queuing + Forget Device OK");
+
+  // 16. Auto-generated VAPID keypair + /sw.js Web Push handlers
+  const vapid1Res = await fetch(`${RELAY_URL}/api/push/vapid-public-key`, {
+    headers: { Authorization: `Bearer ${token}`, "X-Room-Id": roomId },
+  });
+  assert.equal(vapid1Res.status, 200);
+  const vapid1 = await vapid1Res.json();
+  assert.equal(vapid1.ok, true);
+  assert.ok(typeof vapid1.publicKey === "string" && vapid1.publicKey.length >= 80, "Expected Base64URL P-256 VAPID public key");
+
+  // Confirm key is persisted in DO SQLite (identical on second fetch)
+  const vapid2 = await (
+    await fetch(`${RELAY_URL}/api/push/vapid-public-key`, {
+      headers: { Authorization: `Bearer ${token}`, "X-Room-Id": roomId },
+    })
+  ).json();
+  assert.equal(vapid2.publicKey, vapid1.publicKey, "VAPID public key must persist across requests");
+
+  const swPushText = await (await fetch(`${RELAY_URL}/sw.js`)).text();
+  assert.ok(swPushText.includes('addEventListener("push"'), "sw.js must handle push events");
+  assert.ok(swPushText.includes('addEventListener("notificationclick"'), "sw.js must handle notificationclick");
+  console.log("  [16/16] Zero-config auto-generated VAPID keys + /sw.js Web Push handlers OK");
 
   mobile2.ws.close();
   console.log("\nAll ClipDrop relay checks passed!");

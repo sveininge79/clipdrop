@@ -369,7 +369,13 @@ export function App() {
                 {statusLabel}
               </span>
               <span className="device-count">
-                {devices.length} online
+                {(() => {
+                  const onlineCount = devices.filter((d) => d.online !== false).length;
+                  const asleepCount = devices.filter((d) => d.online === false).length;
+                  return asleepCount > 0
+                    ? `${onlineCount} online • ${asleepCount} asleep`
+                    : `${onlineCount} online`;
+                })()}
               </span>
             </div>
           </div>
@@ -518,25 +524,49 @@ export function App() {
               {connectionError ? connectionError : "Waiting for relay…"}
             </span>
           ) : (
-            devices.map((d) => (
-              <span
-                key={d.deviceId}
-                className={`device-tag ${d.deviceId === config.deviceId ? "device-self" : ""}`}
-                title={`${d.role} • ${d.paused ? "Paused" : "Active"}`}
-              >
-                {d.role === "mobile" ? (
-                  isTabletDeviceName(d.deviceName) ? (
-                    <TabletIcon />
+            devices.map((d) => {
+              const isOnline = d.online !== false;
+              const isSelf = d.deviceId === config.deviceId;
+              return (
+                <span
+                  key={d.deviceId}
+                  className={`device-tag ${isSelf ? "device-self" : ""} ${!isOnline ? "device-asleep" : ""}`}
+                  title={
+                    isOnline
+                      ? `${d.role} • ${d.paused ? "Paused" : "Online"}`
+                      : `${d.role} • Asleep (drops queue & sync on open${d.hasPushSubscription ? " + Push alert" : ""})`
+                  }
+                >
+                  <span className={`device-dot ${isOnline ? "device-dot-online" : "device-dot-asleep"}`} />
+                  {d.role === "mobile" ? (
+                    isTabletDeviceName(d.deviceName) ? (
+                      <TabletIcon />
+                    ) : (
+                      "📱"
+                    )
                   ) : (
-                    "📱"
-                  )
-                ) : (
-                  "💻"
-                )}{" "}
-                {d.deviceName}
-                {d.paused ? " (paused)" : ""}
-              </span>
-            ))
+                    "💻"
+                  )}{" "}
+                  {d.deviceName}
+                  {d.paused && isOnline ? " (paused)" : ""}
+                  {!isOnline ? ` (asleep${d.hasPushSubscription ? " 🔔" : ""})` : ""}
+                  {!isOnline && !isSelf && (
+                    <button
+                      className="device-forget-btn"
+                      title={`Forget ${d.deviceName}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void window.clipdrop.forgetDevice(d.deviceId).then((res) => {
+                          if (res.ok) showToast(`Forgot ${d.deviceName}`);
+                        });
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              );
+            })
           )}
         </div>
       </section>

@@ -139,6 +139,14 @@ export class RelayClient extends EventEmitter {
     this.sendJson(msg);
   }
 
+  forgetDevice(deviceId: string): boolean {
+    if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.sendJson({ type: "device:forget", deviceId });
+    return true;
+  }
+
   sendDrop(
     bytes: Buffer,
     meta: Omit<DropStartMessage, "type" | "byteLength" | "totalChunks">,
@@ -209,6 +217,7 @@ export class RelayClient extends EventEmitter {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         role: "desktop",
+        platform: "windows",
         paused: this.config.paused,
         shareSnips: this.config.shareSnips,
       });

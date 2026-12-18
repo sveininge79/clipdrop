@@ -86,6 +86,56 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "ClipDrop",
+    body: "New drop received",
+    url: "/?view=history",
+    dropId: "",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        payload = { ...payload, ...parsed };
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text) payload.body = text;
+      } catch {}
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || "ClipDrop", {
+      body: payload.body || "New drop received",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: payload.dropId ? "clipdrop-" + payload.dropId : "clipdrop-drop",
+      renotify: true,
+      data: { url: payload.url || "/?view=history" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/?view=history";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ("focus" in client) {
+          client.postMessage({ type: "open_history" });
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    }),
+  );
+});
+
 async function handleShareTarget(request) {
   try {
     const formData = await request.formData();
@@ -295,6 +345,16 @@ export const PWA_HTML = `<!doctype html>
       border-color: var(--accent); background: rgba(56, 189, 248, 0.16); color: var(--accent);
     }
     .target-pill.paused { opacity: 0.65; }
+    .target-pill.asleep { opacity: 0.8; border-style: dashed; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .status-dot-online { background: var(--green); box-shadow: 0 0 6px rgba(52, 211, 153, 0.55); }
+    .status-dot-asleep { background: #64748b; }
+    .settings-divider { border-top: 1px solid var(--border); margin: 12px 0; }
+    .known-device-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 13px;
+    }
     .drop-zone {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 8px; padding: 28px 18px; border: 2px dashed #2e3d5c; border-radius: 16px;
@@ -519,10 +579,11 @@ export const PWA_HTML = `<!doctype html>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <div style="display:flex; align-items:center; gap:7px;">
           <span id="deviceSettingsIcon" style="display:inline-flex; align-items:center;">📱</span>
-          <h2 style="margin:0;">This Device's Name</h2>
+          <h2 style="margin:0;">Device Settings</h2>
         </div>
         <button id="closeDeviceSettingsBtn" class="btn btn-sm" type="button">Done</button>
       </div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;">This Device's Name</div>
       <div style="display:flex; gap:8px;">
         <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, Svein's iPhone" autocomplete="off" />
         <button id="saveDeviceNameBtn" class="btn btn-primary" type="button" style="white-space:nowrap;">Save</button>
@@ -530,6 +591,28 @@ export const PWA_HTML = `<!doctype html>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px;">
         <span id="detectedDeviceHint" class="muted" style="font-size:12px;">Detected: Mobile Device</span>
         <button id="resetDeviceNameBtn" class="btn btn-sm" type="button" style="padding:4px 8px; font-size:11.5px;">Reset Default</button>
+      </div>
+
+      <div class="settings-divider"></div>
+
+      <!-- Zero-Config iOS / iPadOS / Android Web Push Notifications -->
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <div>
+          <div style="font-weight:600; font-size:13.5px;">🔔 Push Notifications</div>
+          <div id="pushStatusHint" class="muted" style="font-size:12px;">Get notified on your lock screen when drops arrive while asleep</div>
+        </div>
+        <button id="pushToggleBtn" class="btn btn-sm btn-primary" type="button" style="white-space:nowrap;">Enable</button>
+      </div>
+      <div id="iosPushHomeScreenHint" class="muted hidden" style="margin-top:8px; font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:7px 9px;">
+        Add ClipDrop to your Home Screen first to enable iOS Push Notifications.
+      </div>
+
+      <div class="settings-divider"></div>
+
+      <!-- Known Devices List (Forget old/stale devices) -->
+      <div>
+        <div style="font-weight:600; font-size:13px; margin-bottom:6px;">Known Devices in Room</div>
+        <div id="knownDevicesList" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
     </section>
 
@@ -860,6 +943,16 @@ export const PWA_HTML = `<!doctype html>
       }
 
       const TABLET_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+
+      function detectPlatform() {
+        const ua = navigator.userAgent || "";
+        if (/iPad/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+          return "ipados";
+        }
+        if (/iPhone|iPod/i.test(ua)) return "ios";
+        if (/Android/i.test(ua)) return "android";
+        return "mobile";
+      }
 
       function detectDefaultDeviceName() {
         const ua = navigator.userAgent || "";
@@ -1279,7 +1372,9 @@ export const PWA_HTML = `<!doctype html>
       function attemptLanPeeringForOnlinePcs() {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         const onlineDesktopIds = new Set(
-          devices.filter((d) => d.role === "desktop" && !d.paused).map((d) => d.deviceId),
+          devices
+            .filter((d) => d.online !== false && d.role === "desktop" && !d.paused)
+            .map((d) => d.deviceId),
         );
         for (const peerId of Array.from(lanPeers.keys())) {
           if (!onlineDesktopIds.has(peerId)) closeLanPeer(peerId);
@@ -1383,33 +1478,104 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
-      function getOtherOnlineDevices() {
+      function getOtherKnownDevices() {
         const selfId = creds ? creds.deviceId : "";
         return devices.filter((d) => d.deviceId !== selfId);
       }
 
+      function renderKnownDevicesInSettings() {
+        const box = $("knownDevicesList");
+        if (!box) return;
+        const others = getOtherKnownDevices();
+        box.innerHTML = "";
+        if (others.length === 0) {
+          box.innerHTML = '<div class="muted" style="font-size:12px;">No other paired devices yet.</div>';
+          return;
+        }
+        for (const dev of others) {
+          const isOnline = dev.online !== false;
+          const row = document.createElement("div");
+          row.className = "known-device-row";
+
+          const left = document.createElement("div");
+          left.style.cssText = "display:flex; align-items:center; gap:7px; min-width:0;";
+          const iconHtml = dev.role === "desktop" ? "💻" : getDeviceIconHtml(dev.deviceName);
+          left.innerHTML =
+            '<span class="status-dot ' + (isOnline ? "status-dot-online" : "status-dot-asleep") + '"></span>' +
+            '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;">' +
+            iconHtml + " " + escapeHtml(dev.deviceName) +
+            '</span><span class="muted" style="font-size:11.5px;">' +
+            (isOnline ? "Online" : "Asleep") + (dev.hasPushSubscription ? " 🔔" : "") +
+            "</span>";
+
+          const forgetBtn = document.createElement("button");
+          forgetBtn.type = "button";
+          forgetBtn.className = "btn btn-sm";
+          forgetBtn.style.cssText = "padding:3px 8px; font-size:11.5px;";
+          forgetBtn.title = "Forget " + dev.deviceName;
+          forgetBtn.textContent = "× Forget";
+          forgetBtn.onclick = () => void forgetDevice(dev.deviceId, dev.deviceName);
+
+          row.append(left, forgetBtn);
+          box.appendChild(row);
+        }
+      }
+
+      async function forgetDevice(deviceId, deviceName) {
+        if (!creds || !deviceId) return;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "device:forget", deviceId }));
+        } else {
+          try {
+            await fetch("/api/devices/forget", {
+              method: "POST",
+              headers: {
+                Authorization: "Bearer " + creds.token,
+                "X-Room-Id": creds.roomId,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ deviceId }),
+            });
+          } catch {}
+        }
+        devices = devices.filter((d) => d.deviceId !== deviceId);
+        renderTargets();
+        showToast("Forgot " + deviceName);
+      }
+
       function renderTargets() {
         const container = $("targetPills");
-        const others = getOtherOnlineDevices();
+        const others = getOtherKnownDevices();
         if (selectedTarget !== "all" && !others.some((d) => d.deviceId === selectedTarget)) {
           selectedTarget = "all";
         }
 
-        const activeOthers = others.filter((d) => !(d.role === "desktop" && d.paused));
+        const onlineCount = others.filter((d) => d.online !== false && !(d.role === "desktop" && d.paused)).length;
+        const asleepCount = others.filter((d) => d.online === false).length;
         container.innerHTML = "";
 
         const allBtn = document.createElement("button");
         allBtn.className = "target-pill" + (selectedTarget === "all" ? " selected" : "");
-        allBtn.textContent = "All Online Devices (" + activeOthers.length + ")";
+        allBtn.textContent =
+          others.length > 0
+            ? "All Devices (" + others.length + ")"
+            : "All Devices";
         allBtn.onclick = () => { selectedTarget = "all"; renderTargets(); updateTransportBadge(); };
         container.appendChild(allBtn);
 
         for (const dev of others) {
+          const isOnline = dev.online !== false;
+          const isPaused = isOnline && dev.role === "desktop" && dev.paused;
           const btn = document.createElement("button");
-          const isPaused = dev.role === "desktop" && dev.paused;
-          btn.className = "target-pill" + (selectedTarget === dev.deviceId ? " selected" : "") + (isPaused ? " paused" : "");
+          btn.className =
+            "target-pill" +
+            (selectedTarget === dev.deviceId ? " selected" : "") +
+            (isPaused ? " paused" : "") +
+            (!isOnline ? " asleep" : "");
+          const dotHtml = '<span class="status-dot ' + (isOnline ? "status-dot-online" : "status-dot-asleep") + '"></span>';
           const iconHtml = dev.role === "desktop" ? "💻" : getDeviceIconHtml(dev.deviceName);
-          btn.innerHTML = iconHtml + " " + escapeHtml(dev.deviceName) + (isPaused ? " (Paused)" : "");
+          const suffix = isPaused ? " (Paused)" : !isOnline ? " (Asleep)" + (dev.hasPushSubscription ? " 🔔" : "") : "";
+          btn.innerHTML = dotHtml + " " + iconHtml + " " + escapeHtml(dev.deviceName) + suffix;
           btn.onclick = () => { selectedTarget = dev.deviceId; renderTargets(); updateTransportBadge(); };
           container.appendChild(btn);
         }
@@ -1418,9 +1584,17 @@ export const PWA_HTML = `<!doctype html>
           const hint = document.createElement("div");
           hint.className = "muted";
           hint.style.width = "100%";
-          hint.textContent = "No other devices online right now — drops will save to room history & buffer for 60s.";
+          hint.textContent = "Drops are saved to room history & sync automatically when another device opens.";
+          container.appendChild(hint);
+        } else if (onlineCount === 0 && asleepCount > 0) {
+          const hint = document.createElement("div");
+          hint.className = "muted";
+          hint.style.width = "100%";
+          hint.textContent = "Selected devices are asleep — drops will queue in room history & trigger Push notifications.";
           container.appendChild(hint);
         }
+
+        renderKnownDevicesInSettings();
       }
 
       function renderUploads() {
@@ -1951,6 +2125,7 @@ export const PWA_HTML = `<!doctype html>
             deviceId: creds.deviceId,
             deviceName: getDeviceName(),
             role: "mobile",
+            platform: detectPlatform(),
           }));
         };
 
@@ -2113,12 +2288,14 @@ export const PWA_HTML = `<!doctype html>
             });
             renderUploads();
 
-            // 1. Prefer direct WebRTC Local LAN DataChannel when ALL online targets are LAN-connected PCs
+            // 1. Prefer direct WebRTC Local LAN DataChannel only when ALL targeted devices are online LAN PCs
             const activeLan = getActiveLanPeersForTarget();
-            const otherMobilesOnline = getOtherOnlineDevices().some((d) => d.role === "mobile");
-            const canUsePureLan =
-              activeLan.length > 0 &&
-              (selectedTarget !== "all" || !otherMobilesOnline);
+            const otherDevices = getOtherKnownDevices();
+            const hasNonLanTargets =
+              selectedTarget === "all"
+                ? otherDevices.some((d) => d.role === "mobile" || d.online === false)
+                : false;
+            const canUsePureLan = activeLan.length > 0 && !hasNonLanTargets;
             if (canUsePureLan) {
               try {
                 const rawBytes = new Uint8Array(await file.arrayBuffer());
@@ -2204,8 +2381,16 @@ export const PWA_HTML = `<!doctype html>
                 u.tone = "green";
                 u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
               } else if (res.status === 202 && data && data.status === "queued") {
-                u.tone = "amber";
-                u.statusText = "Saved to Room";
+                const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
+                u.tone = "blue";
+                u.statusText = qNames.length
+                  ? "Queued for " + qNames.join(", ") + " ✓"
+                  : "Saved to Room ✓";
+                showToast(
+                  qNames.length
+                    ? "Queued for " + qNames.join(", ") + " (Asleep — will sync on open) ✓"
+                    : "Saved to room history — will sync on open ✓",
+                );
               } else if (res.status === 202 && data && data.status === "sent_unacked") {
                 u.tone = "amber";
                 u.statusText = "Sent (no ACK)";
@@ -2300,8 +2485,16 @@ export const PWA_HTML = `<!doctype html>
             u.tone = "green";
             u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
           } else if (res.status === 202 && data && data.status === "queued") {
-            u.tone = "amber";
-            u.statusText = "Saved to Room";
+            const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
+            u.tone = "blue";
+            u.statusText = qNames.length
+              ? "Queued for " + qNames.join(", ") + " ✓"
+              : "Saved to Room ✓";
+            showToast(
+              qNames.length
+                ? "Queued for " + qNames.join(", ") + " (Asleep — will sync on open) ✓"
+                : "Saved to room history — will sync on open ✓",
+            );
           } else {
             u.tone = "red";
             u.statusText = "Failed";
@@ -2337,19 +2530,22 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
+      function switchToTab(target) {
+        const isShortcut = target === "shortcut";
+        document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+        $("dashboardLayout").classList.toggle("hidden", isShortcut);
+        $("dashboardLayout").classList.toggle("workspace-active", !isShortcut);
+        $("tab-shortcut").classList.toggle("hidden", !isShortcut);
+        if (!isShortcut) {
+          $("tab-send").classList.toggle("hidden", target !== "send");
+          $("tab-history").classList.toggle("hidden", target !== "history");
+        }
+      }
+
       // Wire UI events
       document.querySelectorAll(".tab").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const target = btn.dataset.tab;
-          document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
-          const isShortcut = target === "shortcut";
-          $("dashboardLayout").classList.toggle("hidden", isShortcut);
-          $("dashboardLayout").classList.toggle("workspace-active", !isShortcut);
-          $("tab-shortcut").classList.toggle("hidden", !isShortcut);
-          if (!isShortcut) {
-            $("tab-send").classList.toggle("hidden", target !== "send");
-            $("tab-history").classList.toggle("hidden", target !== "history");
-          }
+          switchToTab(btn.dataset.tab || "send");
         });
       });
 
@@ -2654,9 +2850,203 @@ export const PWA_HTML = `<!doctype html>
         }
       });
 
-      // Register Service Worker for Android Share Target
+      // Zero-Config Web Push Subscription Management (iOS / iPadOS / Android)
+      let pushSubscribed = false;
+
+      function urlBase64ToUint8Array(base64String) {
+        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+        const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+        const rawData = atob(base64);
+        const outputArray = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+        return outputArray;
+      }
+
+      function updatePushToggleUi(state, detail) {
+        const btn = $("pushToggleBtn");
+        const hint = $("pushStatusHint");
+        const iosHint = $("iosPushHomeScreenHint");
+        const isStandalone =
+          window.navigator.standalone === true ||
+          window.matchMedia("(display-mode: standalone)").matches;
+        const ua = navigator.userAgent || "";
+        const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+        if (iosHint) {
+          iosHint.classList.toggle("hidden", !(isIos && !isStandalone));
+        }
+        if (!btn || !hint) return;
+
+        if (state === "unsupported") {
+          btn.disabled = true;
+          btn.className = "btn btn-sm";
+          btn.textContent = "Unavailable";
+          hint.textContent = detail || "Requires Home Screen PWA or Push-capable browser";
+        } else if (state === "loading") {
+          btn.disabled = true;
+          btn.textContent = "Working…";
+        } else if (state === "on") {
+          pushSubscribed = true;
+          btn.disabled = false;
+          btn.className = "btn btn-sm";
+          btn.textContent = "Disable";
+          hint.textContent = detail || "Enabled ✓ — lock-screen alerts active while asleep";
+        } else {
+          pushSubscribed = false;
+          btn.disabled = false;
+          btn.className = "btn btn-sm btn-primary";
+          btn.textContent = "Enable";
+          hint.textContent = detail || "Get notified on your lock screen when drops arrive while asleep";
+        }
+      }
+
+      async function syncPushSubscriptionState(reuploadIfSubscribed) {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") {
+          updatePushToggleUi("unsupported");
+          return;
+        }
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const existing = await reg.pushManager.getSubscription();
+          if (existing) {
+            updatePushToggleUi("on");
+            if (reuploadIfSubscribed && creds) {
+              void fetch("/api/push/subscribe", {
+                method: "POST",
+                headers: {
+                  Authorization: "Bearer " + creds.token,
+                  "X-Room-Id": creds.roomId,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  deviceId: creds.deviceId,
+                  deviceName: getDeviceName(),
+                  platform: detectPlatform(),
+                  role: "mobile",
+                  subscription: existing.toJSON(),
+                }),
+              }).catch(() => {});
+            }
+          } else {
+            updatePushToggleUi("off");
+          }
+        } catch {
+          updatePushToggleUi("off");
+        }
+      }
+
+      async function togglePushNotifications() {
+        if (!creds) {
+          showToast("Pair this device first");
+          return;
+        }
+        const isStandalone =
+          window.navigator.standalone === true ||
+          window.matchMedia("(display-mode: standalone)").matches;
+        const ua = navigator.userAgent || "";
+        const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        if (isIos && !isStandalone) {
+          updatePushToggleUi("off", "Add ClipDrop to your Home Screen first to enable iOS Push Notifications.");
+          showToast("Add ClipDrop to Home Screen first");
+          return;
+        }
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") {
+          updatePushToggleUi("unsupported");
+          showToast("Push notifications not supported in this browser");
+          return;
+        }
+
+        updatePushToggleUi("loading");
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          if (pushSubscribed) {
+            const existing = await reg.pushManager.getSubscription();
+            if (existing) await existing.unsubscribe();
+            await fetch("/api/push/subscribe", {
+              method: "POST",
+              headers: {
+                Authorization: "Bearer " + creds.token,
+                "X-Room-Id": creds.roomId,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                deviceId: creds.deviceId,
+                deviceName: getDeviceName(),
+                platform: detectPlatform(),
+                role: "mobile",
+                subscription: null,
+              }),
+            });
+            updatePushToggleUi("off");
+            showToast("Push notifications disabled");
+            return;
+          }
+
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            updatePushToggleUi("off", "Permission denied — enable Notifications in device Settings");
+            showToast("Notification permission not granted");
+            return;
+          }
+
+          const keyRes = await fetch("/api/push/vapid-public-key", {
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+            },
+          });
+          const keyData = await keyRes.json();
+          if (!keyRes.ok || !keyData.ok || !keyData.publicKey) {
+            throw new Error(keyData.error || "Could not fetch VAPID key");
+          }
+
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+            });
+          }
+
+          const saveRes = await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              deviceId: creds.deviceId,
+              deviceName: getDeviceName(),
+              platform: detectPlatform(),
+              role: "mobile",
+              subscription: sub.toJSON(),
+            }),
+          });
+          if (!saveRes.ok) {
+            throw new Error("Could not save push subscription");
+          }
+
+          updatePushToggleUi("on");
+          showToast("Push notifications enabled ✓");
+        } catch (err) {
+          updatePushToggleUi("off", err && err.message ? err.message : "Could not enable Push");
+          showToast(err && err.message ? err.message : "Push setup failed");
+        }
+      }
+
+      $("pushToggleBtn").addEventListener("click", () => {
+        void togglePushNotifications();
+      });
+
+      // Register Service Worker for Web Push + Android Share Target
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("/sw.js").catch(() => {});
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data && event.data.type === "open_history") {
+            switchToTab("history");
+          }
+        });
       }
 
       // Boot
@@ -2665,6 +3055,11 @@ export const PWA_HTML = `<!doctype html>
       creds = loadInitialCreds();
       renderViews();
       void restorePersistedHistory();
+      void syncPushSubscriptionState(true);
+      if (new URLSearchParams(location.search).get("view") === "history") {
+        switchToTab("history");
+        history.replaceState(null, "", location.pathname);
+      }
       if (creds) {
         connectWs();
         void processPendingAndroidShare();

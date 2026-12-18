@@ -762,16 +762,17 @@ function updateTrayVisuals(): void {
   const cfg = store.getConfig();
   const { state } = relay.getState();
   const mergedDevices = getMergedDevices();
+  const onlineCount = mergedDevices.filter((d) => d.online !== false).length;
 
   if (cfg.paused) {
     tray.setImage(createTrayIcon("paused"));
     tray.setToolTip("ClipDrop — Sync Paused");
   } else if (cfg.relayUrl && state === "connected") {
     tray.setImage(createTrayIcon("online"));
-    tray.setToolTip(`ClipDrop — Hybrid Online (${mergedDevices.length} device${mergedDevices.length === 1 ? "" : "s"})`);
+    tray.setToolTip(`ClipDrop — Hybrid Online (${onlineCount} online)`);
   } else if (!cfg.relayUrl && localServer?.getLocalUrl()) {
     tray.setImage(createTrayIcon("online"));
-    tray.setToolTip(`ClipDrop — Local Wi-Fi Ready (${mergedDevices.length} device${mergedDevices.length === 1 ? "" : "s"})`);
+    tray.setToolTip(`ClipDrop — Local Wi-Fi Ready (${onlineCount} online)`);
   } else {
     tray.setImage(createTrayIcon("offline"));
     tray.setToolTip(`ClipDrop — ${state === "connecting" ? "Connecting…" : "Local Wi-Fi Ready"}`);
@@ -781,25 +782,40 @@ function updateTrayVisuals(): void {
 function getMergedDevices(): DeviceInfo[] {
   const cfg = store.getConfig();
   const byId = new Map<string, DeviceInfo>();
-  // Always include this PC
+  // Always include this PC as online
   byId.set(cfg.deviceId, {
     deviceId: cfg.deviceId,
     deviceName: cfg.deviceName,
     role: "desktop",
+    platform: "windows",
     paused: cfg.paused,
     shareSnips: cfg.shareSnips,
     connectedAt: Date.now(),
     lastSeenAt: Date.now(),
+    online: true,
   });
   for (const d of relay.getState().devices) {
-    byId.set(d.deviceId, d);
-  }
-  for (const d of localServer?.getConnectedDevices() ?? []) {
-    if (!byId.has(d.deviceId)) {
-      byId.set(d.deviceId, d);
+    if (d.deviceId === cfg.deviceId) {
+      byId.set(d.deviceId, { ...d, online: true });
+    } else {
+      byId.set(d.deviceId, { ...d, online: d.online !== false });
     }
   }
-  return Array.from(byId.values());
+  for (const d of localServer?.getConnectedDevices() ?? []) {
+    const existing = byId.get(d.deviceId);
+    if (!existing) {
+      byId.set(d.deviceId, { ...d, online: true });
+    } else if (existing.online === false) {
+      byId.set(d.deviceId, { ...existing, online: true });
+    }
+  }
+  // Sort online devices first, then sleeping/offline devices
+  return Array.from(byId.values()).sort((a, b) => {
+    const aOn = a.online !== false ? 1 : 0;
+    const bOn = b.online !== false ? 1 : 0;
+    if (aOn !== bOn) return bOn - aOn;
+    return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+  });
 }
 
 function wireRelayEvents(): void {
@@ -1117,10 +1133,17 @@ async function sendFilesFromPaths(
     if (finalError) {
       showWindowsNotification("ClipDrop — Send Issue", finalError, true);
     } else if (deliveredCount > 0) {
-      const label =
+      const others = getMergedDevices().filter((d) => d.deviceId !== cfg.deviceId);
+      const otherOnlineCount = others.filter((d) => d.online !== false).length;
+      const sleepingNames = others.filter((d) => d.online === false).map((d) => d.deviceName);
+      const itemLabel =
         deliveredCount === 1
-          ? `Sent ${path.basename(validPaths[0])} to your phone ✓`
-          : `Sent ${deliveredCount} files to your phone ✓`;
+          ? path.basename(validPaths[0])
+          : `${deliveredCount} files`;
+      const label =
+        otherOnlineCount === 0 && sleepingNames.length > 0
+          ? `Queued ${itemLabel} for ${sleepingNames.join(", ")} (Asleep — will sync on open) ✓`
+          : `Sent ${itemLabel} to your devices ✓`;
       showWindowsNotification("ClipDrop", label, true);
     }
   }
@@ -1759,6 +1782,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipdrop:reconnect", async () => {
     relay.forceReconnect(store.getConfig());
     return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:forget-device", async (_event, deviceId: string) => {
+    const ok = relay.forgetDevice(deviceId);
+    return { ok };
   });
 
   ipcMain.handle("clipdrop:install-update", () => {
