@@ -642,16 +642,16 @@ async function run() {
   assert.ok(swPushText.includes('addEventListener("notificationclick"'), "sw.js must handle notificationclick");
   console.log("  [16/17] Zero-config auto-generated VAPID keys + /sw.js Web Push handlers OK");
 
-  // 17. Full 3-device mesh: iPhone (smart apostrophe name) + iPad + Buzzlap (Windows PC)
-  //     (a) iPhone -> iPad image & text delivery live over WebSocket while Buzzlap is online
-  //     (b) iPhone -> Buzzlap drop appears in iPhone's history_sync as direction: "sent"
+  // 17. Full 3-device mesh: iPhone (smart apostrophe name) + iPad + My-Laptop (Windows PC)
+  //     (a) iPhone -> iPad image & text delivery live over WebSocket while My-Laptop is online
+  //     (b) iPhone -> My-Laptop drop appears in iPhone's history_sync as direction: "sent"
   const meshRoom = `mesh_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const meshToken = `mesh_tok_${crypto.randomUUID().replace(/-/g, "")}`;
-  const smartIphoneName = "Svein\u2019s iPhone"; // includes iOS curly apostrophe U+2019
+  const smartIphoneName = "Alex\u2019s iPhone"; // includes iOS curly apostrophe U+2019
 
-  const buzzlap = await connectWs(meshRoom);
-  buzzlap.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "pc-buzzlap", deviceName: "Buzzlap", role: "desktop" }));
-  await buzzlap.nextJsonMatching((m) => m.type === "auth:ok");
+  const laptop = await connectWs(meshRoom);
+  laptop.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "pc-laptop", deviceName: "My-Laptop", role: "desktop" }));
+  await laptop.nextJsonMatching((m) => m.type === "auth:ok");
 
   const meshIphone = await connectWs(meshRoom);
   meshIphone.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "mob-iphone", deviceName: smartIphoneName, role: "mobile" }));
@@ -706,38 +706,38 @@ async function run() {
   meshIpad.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotIpadTxt.meta.dropId, status: "saved" }));
   assert.equal((await ipadTxtPost).status, 200);
 
-  // (b) iPhone -> Buzzlap drop appears in iPhone's history_sync as direction: "sent"
-  const buzzDropPromise = buzzlap.receiveDrop();
-  const buzzPostPromise = fetch(`${RELAY_URL}/api/drop`, {
+  // (b) iPhone -> My-Laptop drop appears in iPhone's history_sync as direction: "sent"
+  const laptopDropPromise = laptop.receiveDrop();
+  const laptopPostPromise = fetch(`${RELAY_URL}/api/drop`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${meshToken}`,
       "X-Room-Id": meshRoom,
-      "X-Target-Device": "pc-buzzlap",
+      "X-Target-Device": "pc-laptop",
       "X-Source": "mobile",
       "X-Device-Id": "mob-iphone",
       "X-Device-Name": encodeURIComponent(smartIphoneName),
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ text: "Sent to Buzzlap!" }),
+    body: JSON.stringify({ text: "Sent to My-Laptop!" }),
   });
-  const gotBuzzDrop = await buzzDropPromise;
-  buzzlap.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotBuzzDrop.meta.dropId, status: "copied" }));
-  const buzzPostBody = await (await buzzPostPromise).json();
-  assert.equal(buzzPostBody.status, "delivered");
+  const gotLaptopDrop = await laptopDropPromise;
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotLaptopDrop.meta.dropId, status: "copied" }));
+  const laptopPostBody = await (await laptopPostPromise).json();
+  assert.equal(laptopPostBody.status, "delivered");
 
-  // Reconnect iPhone and confirm history_sync tags the Buzzlap drop as direction: "sent"
+  // Reconnect iPhone and confirm history_sync tags the My-Laptop drop as direction: "sent"
   meshIphone.ws.close();
   await new Promise((r) => setTimeout(r, 120));
   const meshIphoneReconnected = await connectWs(meshRoom);
   meshIphoneReconnected.ws.send(JSON.stringify({ type: "auth", token: meshToken, deviceId: "mob-iphone", deviceName: smartIphoneName, role: "mobile" }));
   await meshIphoneReconnected.nextJsonMatching((m) => m.type === "auth:ok");
   const iphoneSync = await meshIphoneReconnected.nextJsonMatching((m) => m.type === "history_sync");
-  const sentBuzzItem = iphoneSync.items.find((it) => it.id === gotBuzzDrop.meta.dropId);
-  assert.ok(sentBuzzItem, "iPhone history_sync must contain drop sent to Buzzlap");
-  assert.equal(sentBuzzItem.direction, "sent");
-  assert.equal(sentBuzzItem.fromDeviceName, smartIphoneName);
-  console.log("  [17/18] 3-device mesh (iPhone -> iPad live image+text & iPhone -> Buzzlap sent history_sync) OK");
+  const sentLaptopItem = iphoneSync.items.find((it) => it.id === gotLaptopDrop.meta.dropId);
+  assert.ok(sentLaptopItem, "iPhone history_sync must contain drop sent to My-Laptop");
+  assert.equal(sentLaptopItem.direction, "sent");
+  assert.equal(sentLaptopItem.fromDeviceName, smartIphoneName);
+  console.log("  [17/18] 3-device mesh (iPhone -> iPad live image+text & iPhone -> My-Laptop sent history_sync) OK");
 
   // 18. System Check diagnostics: diag:ping -> diag:pong & POST /api/push/test
   const diagTs = Date.now();
@@ -780,9 +780,9 @@ async function run() {
   console.log("  [18/19] System Check diagnostics (GET /health, diag:ping->pong, POST /api/push/test) OK");
 
   // 19. v0.1.20: Untargeted Shortcut -> all + room_history, GET /api/history resume sync, live drop:ack -> drop:delivered
-  // (a) Untargeted iOS Shortcut POST /api/drop delivers live to BOTH Buzzlap (desktop) AND iPad/iPhone (mobile) + saves to room_history
+  // (a) Untargeted iOS Shortcut POST /api/drop delivers live to BOTH My-Laptop (desktop) AND iPad/iPhone (mobile) + saves to room_history
   const scAllBytes = crypto.getRandomValues(new Uint8Array(8 * 1024));
-  const buzzScPromise = buzzlap.receiveDrop();
+  const laptopScPromise = laptop.receiveDrop();
   const ipadScPromise = meshIpad.receiveDrop();
   const iphoneScPromise = meshIphoneReconnected.receiveDrop();
   const scAllPostPromise = fetch(`${RELAY_URL}/api/drop`, {
@@ -795,15 +795,15 @@ async function run() {
     },
     body: scAllBytes,
   });
-  const [buzzSc, ipadSc, iphoneSc] = await Promise.all([
-    buzzScPromise,
+  const [laptopSc, ipadSc, iphoneSc] = await Promise.all([
+    laptopScPromise,
     ipadScPromise,
     iphoneScPromise,
   ]);
-  assert.equal(buzzSc.meta.dropId, ipadSc.meta.dropId);
+  assert.equal(laptopSc.meta.dropId, ipadSc.meta.dropId);
   assert.equal(iphoneSc.meta.dropId, ipadSc.meta.dropId);
   assert.equal(ipadSc.bytes.byteLength, scAllBytes.byteLength);
-  buzzlap.ws.send(JSON.stringify({ type: "drop:ack", dropId: buzzSc.meta.dropId, status: "copied" }));
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: laptopSc.meta.dropId, status: "copied" }));
   const scAllRes = await scAllPostPromise;
   assert.equal(scAllRes.status, 200);
 
@@ -819,7 +819,7 @@ async function run() {
   const histAfterSc = await histAfterScRes.json();
   assert.equal(histAfterSc.ok, true);
   assert.ok(
-    histAfterSc.items.some((it) => it.id === buzzSc.meta.dropId),
+    histAfterSc.items.some((it) => it.id === laptopSc.meta.dropId),
     "Untargeted Shortcut drop must be persisted in room_history",
   );
 
@@ -933,7 +933,7 @@ async function run() {
   );
   console.log("  [19/19] Untargeted Shortcut -> all + GET /api/history resume sync + live drop:delivered receipts OK");
 
-  buzzlap.ws.close();
+  laptop.ws.close();
   meshIphoneReconnected.ws.close();
   mobile2.ws.close();
   console.log("\nAll ClipDrop relay checks passed!");

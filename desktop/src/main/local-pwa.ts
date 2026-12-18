@@ -196,7 +196,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         <button id="closeDeviceSettingsBtn" class="btn btn-sm" type="button">Done</button>
       </div>
       <div style="display:flex; gap:8px;">
-        <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, Svein's iPhone" autocomplete="off" />
+        <input id="deviceNameInput" class="input" type="text" maxlength="48" placeholder="e.g. iPad, My iPhone" autocomplete="off" />
         <button id="saveDeviceNameBtn" class="btn btn-primary" type="button" style="white-space:nowrap;">Save</button>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px;">
