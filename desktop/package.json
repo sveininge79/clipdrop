@@ -1,6 +1,6 @@
 {
   "name": "clipdrop-desktop",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "private": true,
   "description": "ClipDrop Windows 11 Electron system-tray app",
   "author": "ClipDrop",
@@ -13,7 +13,7 @@
     "build:renderer": "vite build",
     "build": "npm run clean && npm run build:main && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.json --noEmit",
-    "dist:win": "npm run generate:icon && npm run build && electron-builder --win nsis",
+    "dist:win": "npm run build && electron-builder --win nsis",
     "start": "npm run build && electron ."
   },
   "dependencies": {
@@ -45,6 +45,8 @@
     },
     "files": [
       "dist/**/*",
+      "build/icon.png",
+      "build/icon.ico",
       "package.json"
     ],
     "win": {

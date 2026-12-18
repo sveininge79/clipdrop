@@ -3,6 +3,11 @@ import { EventEmitter } from "node:events";
 import http from "node:http";
 import os from "node:os";
 import WebSocket, { WebSocketServer } from "ws";
+import {
+  LOCAL_APPLE_TOUCH_B64,
+  LOCAL_FAVICON_ICO_B64,
+  LOCAL_ICON_192_B64,
+} from "./local-icon";
 import { LOCAL_PWA_ICON_SVG, LOCAL_PWA_MANIFEST_JSON, renderLocalPwaHtml } from "./local-pwa";
 import {
   MAX_CHUNK_BYTES,
@@ -63,7 +68,7 @@ export class LocalLanServer extends EventEmitter {
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.11") {
+  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.12") {
     super();
     this.config = initialConfig;
     this.onIncomingDrop = onIncomingDrop;
@@ -244,6 +249,24 @@ export class LocalLanServer extends EventEmitter {
         "Cache-Control": "public, max-age=3600",
       });
       res.end(LOCAL_PWA_MANIFEST_JSON);
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/icon-192.png") {
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+      res.end(Buffer.from(LOCAL_ICON_192_B64, "base64"));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/apple-touch-icon.png") {
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+      res.end(Buffer.from(LOCAL_APPLE_TOUCH_B64, "base64"));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/favicon.ico") {
+      res.writeHead(200, { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=86400" });
+      res.end(Buffer.from(LOCAL_FAVICON_ICO_B64, "base64"));
       return;
     }
 

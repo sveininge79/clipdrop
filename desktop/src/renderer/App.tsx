@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import appIconUrl from "./assets/icon.png";
 import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
 import type { AppConfig, AppSnapshot, DropHistoryItem, TransferProgress } from "./types";
@@ -327,10 +328,10 @@ export function App() {
         </div>
       )}
 
-      {/* Header */}
-      <header className="header">
+      {/* Draggable Title Bar with Window Controls */}
+      <header className="header header-drag">
         <div className="brand">
-          <div className="logo-dot" />
+          <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
           <div>
             <h1>ClipDrop</h1>
             <div className="subtitle">
@@ -344,21 +345,14 @@ export function App() {
             </div>
           </div>
         </div>
-        <div className="header-actions">
+        <div className="header-actions header-no-drag">
           <button
-            className="chip"
-            onClick={() => void handleSendClipboard()}
-            title="Capture and send the current Windows clipboard image or text now"
-          >
-            Send Clipboard
-          </button>
-          <button
-            className={`icon-btn ${snapshot.popoverPinned ? "chip-active-amber" : ""}`}
+            className="icon-btn"
             style={
               snapshot.popoverPinned
                 ? {
-                    background: "rgba(56, 189, 248, 0.2)",
-                    borderColor: "rgba(56, 189, 248, 0.65)",
+                    background: "rgba(56, 189, 248, 0.22)",
+                    borderColor: "rgba(56, 189, 248, 0.7)",
                     color: "#38bdf8",
                   }
                 : undefined
@@ -366,27 +360,15 @@ export function App() {
             onClick={async () => {
               const next = !snapshot.popoverPinned;
               await window.clipdrop.setPinned(next);
-              showToast(next ? "Pinned — stays open for drag & drop" : "Unpinned");
+              showToast(next ? "Pinned Always on Top 📌" : "Unpinned");
             }}
             title={
               snapshot.popoverPinned
-                ? "Unpin window (auto-hides on click outside)"
-                : "Pin window open (stays visible while dragging files from Explorer)"
+                ? "Unpin Always on Top"
+                : "Pin Always on Top (great for drag & drop)"
             }
           >
             📌
-          </button>
-          <button
-            className={`chip ${config.paused ? "chip-active-amber" : ""}`}
-            onClick={() =>
-              void patchConfig(
-                { paused: !config.paused },
-                config.paused ? "Sync resumed" : "Sync paused",
-              )
-            }
-            title="Pause or resume incoming and outgoing sync"
-          >
-            {config.paused ? "Paused" : "Pause"}
           </button>
           <button
             className="icon-btn"
@@ -395,8 +377,46 @@ export function App() {
           >
             ↻
           </button>
+          <button
+            className="icon-btn"
+            onClick={() => void window.clipdrop.windowControl("minimize")}
+            title="Minimize to taskbar"
+          >
+            ─
+          </button>
+          <button
+            className="icon-btn icon-btn-close"
+            onClick={() => void window.clipdrop.hideToTray()}
+            title="Hide to system tray (ClipDrop keeps running in tray)"
+          >
+            ✕
+          </button>
         </div>
       </header>
+
+      {/* Quick Actions Bar */}
+      <div className="quick-bar">
+        <button
+          className="btn btn-primary"
+          style={{ flex: 1, padding: "5px 10px", fontSize: 12 }}
+          onClick={() => void handleSendClipboard()}
+          title="Capture and send the current Windows clipboard image or text now"
+        >
+          📤 Send Clipboard
+        </button>
+        <button
+          className={`chip ${config.paused ? "chip-active-amber" : ""}`}
+          onClick={() =>
+            void patchConfig(
+              { paused: !config.paused },
+              config.paused ? "Sync resumed" : "Sync paused",
+            )
+          }
+          title="Pause or resume incoming and outgoing sync"
+        >
+          {config.paused ? "Paused" : "Pause Sync"}
+        </button>
+      </div>
 
       {/* Surface any transfer error visibly */}
       {snapshot.lastTransferError && (
@@ -520,7 +540,7 @@ export function App() {
             ) : (
               <>
                 <div className="history-bar">
-                  <span className="muted">Click image to zoom • Copy button to re-copy</span>
+                  <span className="muted">Click to view • Right-click card for menu</span>
                   <button
                     className="link-btn"
                     onClick={async () => {
@@ -548,6 +568,10 @@ export function App() {
                               ? handleShowInFolder(item)
                               : handleOpenViewer(item))
                         }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          void window.clipdrop.showHistoryContextMenu(item.id);
+                        }}
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
@@ -562,10 +586,10 @@ export function App() {
                         }}
                         title={
                           isText
-                            ? item.textContent || "Text drop (click to copy)"
+                            ? `${item.textContent || "Text drop"} (click to copy, right-click for menu)`
                             : isFile
-                              ? `${item.filename} — click to show in folder`
-                              : `${item.filename} (${item.width}×${item.height}) — click to zoom`
+                              ? `${item.filename} (click to show in folder, right-click for menu)`
+                              : `${item.filename} (${item.width}×${item.height}) — click to view, right-click for menu`
                         }
                       >
                         {isText ? (
@@ -664,20 +688,33 @@ export function App() {
                               )}
                               <button
                                 className="link-btn"
-                                style={{ fontSize: 10.5, padding: "1px 3px" }}
+                                style={{ fontSize: 11, padding: "1px 3px" }}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void handleShowInFolder(item);
+                                  void window.clipdrop.showHistoryContextMenu(item.id);
                                 }}
-                                title="Show in Folder"
+                                title="More actions (right-click)"
                               >
-                                📁
+                                ⋯
                               </button>
                             </div>
                           ) : (
-                            <span className="thumb-dim">
-                              {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
-                            </span>
+                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                              <span className="thumb-dim">
+                                {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
+                              </span>
+                              <button
+                                className="link-btn"
+                                style={{ fontSize: 11, padding: "1px 3px" }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void window.clipdrop.showHistoryContextMenu(item.id);
+                                }}
+                                title="More actions (right-click)"
+                              >
+                                ⋯
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>
@@ -1018,6 +1055,47 @@ export function App() {
                   <option value="flat">Flat (no date subfolder)</option>
                 </select>
               </div>
+            </div>
+
+            {/* Windows Explorer Context Menu Integration */}
+            <div className="card toggles-card">
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Windows Explorer Context Menu</div>
+                  <div className="muted">Adds "Send to ClipDrop" when right-clicking files &amp; images</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={snapshot.explorerContextMenuEnabled}
+                  onChange={async (e) => {
+                    const res = await window.clipdrop.setContextMenuEnabled(e.target.checked);
+                    if (res.snapshot) setSnapshot(res.snapshot);
+                    showToast(
+                      res.ok
+                        ? e.target.checked
+                          ? "Explorer context menu enabled ✓"
+                          : "Explorer context menu removed"
+                        : res.error || "Registry update failed",
+                    );
+                  }}
+                />
+              </label>
+
+              <div className="win11-tip">
+                💡 Windows 11 Tip: Right-click any file → &quot;Vis flere alternativer&quot; (Show more options) → &quot;Send to ClipDrop&quot;
+              </div>
+
+              <button
+                className="btn btn-secondary"
+                style={{ alignSelf: "flex-start" }}
+                onClick={async () => {
+                  const res = await window.clipdrop.setContextMenuEnabled(true);
+                  if (res.snapshot) setSnapshot(res.snapshot);
+                  showToast(res.ok ? "Explorer context menu repaired ✓" : res.error || "Repair failed");
+                }}
+              >
+                Repair Context Menu
+              </button>
             </div>
 
             <div className="card">

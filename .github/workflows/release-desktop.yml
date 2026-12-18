@@ -34,9 +34,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Generate Windows icon & build NSIS installer
+      - name: Build Desktop app & NSIS installer
         run: |
-          npm run generate:icon
           npm run build
           npx electron-builder --win nsis --publish never
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import appIconUrl from "./assets/icon.png";
 import type { AppConfig, AppSnapshot } from "./types";
 
 const DEPLOY_CLOUDFLARE_URL =
@@ -107,9 +108,9 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
 
   return (
     <div className="shell">
-      <header className="header">
+      <header className="header header-drag">
         <div className="brand">
-          <div className="logo-dot" />
+          <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
           <div>
             <h1>ClipDrop Setup</h1>
             <div className="subtitle">
@@ -126,11 +127,13 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
             </div>
           </div>
         </div>
-        {config.setupCompleted && (
-          <button className="chip" onClick={onDone}>
-            Close
-          </button>
-        )}
+        <div className="header-actions header-no-drag">
+          {config.setupCompleted && (
+            <button className="chip" onClick={onDone}>
+              Close
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="content" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -373,6 +376,10 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
                   onChange={(e) => void patchConfig({ notifications: e.target.checked })}
                 />
               </label>
+
+              <div className="win11-tip">
+                💡 Windows 11 Tip: Right-click any file → &quot;Vis flere alternativer&quot; (Show more options) → &quot;Send to ClipDrop&quot;
+              </div>
             </div>
 
             <div className="footer-actions">

@@ -36,9 +36,15 @@ export const PWA_MANIFEST_JSON = JSON.stringify(
     theme_color: "#0b0f17",
     icons: [
       {
-        src: "/icon.svg",
-        sizes: "any",
-        type: "image/svg+xml",
+        src: "/icon-192.png",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any maskable",
+      },
+      {
+        src: "/icon-512.png",
+        sizes: "512x512",
+        type: "image/png",
         purpose: "any maskable",
       },
     ],
@@ -144,8 +150,9 @@ export const PWA_HTML = `<!doctype html>
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ClipDrop" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
   <title>ClipDrop</title>
   <style>
     :root {
@@ -191,11 +198,10 @@ export const PWA_HTML = `<!doctype html>
       gap: 10px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
-    .logo {
-      width: 34px; height: 34px; border-radius: 10px;
-      background: linear-gradient(135deg, var(--accent), #6366f1);
-      display: grid; place-items: center;
-      font-weight: 800; font-size: 16px; color: #06121d;
+    .logo-img {
+      width: 36px; height: 36px; border-radius: 10px;
+      display: block; object-fit: cover;
+      box-shadow: 0 2px 10px rgba(56, 189, 248, 0.28);
     }
     .brand h1 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
     .status-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
@@ -414,7 +420,7 @@ export const PWA_HTML = `<!doctype html>
   <div class="app">
     <header class="header">
       <div class="brand">
-        <div class="logo">C</div>
+        <img src="/icon-192.png" alt="ClipDrop" class="logo-img" />
         <div>
           <h1>ClipDrop <span style="font-size:11px; font-weight:600; color:var(--muted); margin-left:4px;">v${APP_VERSION}</span></h1>
           <div class="status-row" style="flex-wrap:wrap;">

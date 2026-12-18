@@ -1,5 +1,12 @@
 import { isValidRoomId, isValidToken } from "./protocol";
 import { PWA_HTML, PWA_ICON_SVG, PWA_MANIFEST_JSON, PWA_SW_JS } from "./pwa";
+import {
+  APPLE_TOUCH_ICON_B64,
+  FAVICON_ICO_B64,
+  ICON_192_B64,
+  ICON_512_B64,
+  base64ToUint8Array,
+} from "./pwa/assets";
 import { APP_VERSION } from "./version";
 export { RoomDO } from "./room-do";
 
@@ -201,6 +208,34 @@ export default {
           "Cache-Control": "no-cache",
           "Service-Worker-Allowed": "/",
         },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/icon-512.png") {
+      return new Response(base64ToUint8Array(ICON_512_B64), {
+        status: 200,
+        headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/icon-192.png") {
+      return new Response(base64ToUint8Array(ICON_192_B64), {
+        status: 200,
+        headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/apple-touch-icon.png") {
+      return new Response(base64ToUint8Array(APPLE_TOUCH_ICON_B64), {
+        status: 200,
+        headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/favicon.ico") {
+      return new Response(base64ToUint8Array(FAVICON_ICO_B64), {
+        status: 200,
+        headers: { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=86400" },
       });
     }
 

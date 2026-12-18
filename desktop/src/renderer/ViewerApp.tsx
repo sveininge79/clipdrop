@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import appIconUrl from "./assets/icon.png";
 import type { AppSnapshot, DropHistoryItem } from "./types";
 
 function parseInitialId(): string {
@@ -196,7 +197,11 @@ export function ViewerApp() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <div className="logo-dot" style={{ width: 18, height: 18, borderRadius: 5 }} />
+          <img
+            src={appIconUrl}
+            alt="ClipDrop"
+            style={{ width: 20, height: 20, borderRadius: 5, display: "block" }}
+          />
           <span
             style={{
               fontWeight: 600,

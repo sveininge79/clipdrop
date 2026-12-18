@@ -49,9 +49,51 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px 10px;
+  padding: 10px 12px 9px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+
+.header-drag {
+  -webkit-app-region: drag;
+}
+
+.header-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.app-logo-img {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 2px 10px rgba(56, 189, 248, 0.25);
+}
+
+.quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: #121824;
+  border-bottom: 1px solid var(--border);
+}
+
+.icon-btn-close:hover {
+  border-color: rgba(248, 113, 113, 0.65);
+  color: var(--red);
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.win11-tip {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #fde68a;
+  background: rgba(250, 204, 21, 0.09);
+  border: 1px solid rgba(250, 204, 21, 0.3);
+  border-radius: 8px;
+  padding: 7px 9px;
 }
 
 .brand {
@@ -292,11 +334,13 @@ body,
   padding: 0;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s ease, transform 0.1s ease;
+  transition: border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
 }
 
 .thumb-card:hover {
   border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 
 .thumb-card:active {

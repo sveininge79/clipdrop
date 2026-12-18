@@ -18,6 +18,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { ClipboardWatcher, type CapturedClipboardSnip } from "./clipboard-watcher";
 import {
+  isExplorerContextMenuEnabled,
+  registerExplorerContextMenu,
+  unregisterExplorerContextMenu,
+} from "./context-menu-reg";
+import {
   ClipboardHashGuard,
   createLocalTextDrop,
   processIncomingDrop,
@@ -36,11 +41,11 @@ import {
 import type { DeviceInfo, RelayedDropStartMessage, RtcSignalMessage } from "./protocol";
 import { RelayClient, type ConnectionState } from "./relay-client";
 import { ClipDropStore, type AppConfig, type DropHistoryItem } from "./store";
-import { createTrayIcon } from "./tray-icon";
+import { createTrayIcon, resolveAppIconPath } from "./tray-icon";
 import { ClipDropUpdater, type UpdateState } from "./updater";
 
-const POPOVER_WIDTH = 396;
-const POPOVER_HEIGHT = 590;
+const POPOVER_WIDTH = 420;
+const POPOVER_HEIGHT = 650;
 
 interface AppSnapshot {
   config: AppConfig;
@@ -49,6 +54,7 @@ interface AppSnapshot {
   localUrl: string;
   lanPeerCount: number;
   popoverPinned: boolean;
+  explorerContextMenuEnabled: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -194,18 +200,24 @@ if (!gotLock) {
 }
 
 function createPopoverWindow(): void {
+  const cfg = store.getConfig();
+  isPinned = Boolean(cfg.alwaysOnTop);
+  const iconPath = resolveAppIconPath() || undefined;
+
   popoverWindow = new BrowserWindow({
     width: POPOVER_WIDTH,
     height: POPOVER_HEIGHT,
     show: false,
     frame: false,
     resizable: false,
-    movable: false,
-    minimizable: false,
+    movable: true,
+    minimizable: true,
     maximizable: false,
     fullscreenable: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
+    skipTaskbar: false,
+    alwaysOnTop: isPinned,
+    title: "ClipDrop",
+    icon: iconPath,
     backgroundColor: "#0c1018",
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
@@ -216,6 +228,20 @@ function createPopoverWindow(): void {
     },
   });
 
+  // Position at saved desktop coordinates (if visible on a connected display), else above tray
+  positionWindowInitial();
+
+  let moveSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  popoverWindow.on("moved", () => {
+    if (!popoverWindow || popoverWindow.isDestroyed()) return;
+    if (moveSaveTimer) clearTimeout(moveSaveTimer);
+    moveSaveTimer = setTimeout(() => {
+      if (!popoverWindow || popoverWindow.isDestroyed()) return;
+      const [x, y] = popoverWindow.getPosition();
+      store.updateConfig({ lastWindowX: x, lastWindowY: y });
+    }, 250);
+  });
+
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     void popoverWindow.loadURL(devServerUrl);
@@ -223,19 +249,34 @@ function createPopoverWindow(): void {
     void popoverWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
   }
 
-  popoverWindow.on("blur", () => {
-    if (isPinned) return;
-    if (popoverWindow && !popoverWindow.webContents.isDevToolsOpened()) {
-      popoverWindow.hide();
-    }
-  });
-
   popoverWindow.on("close", (e) => {
     if (!isQuitting) {
       e.preventDefault();
       popoverWindow?.hide();
     }
   });
+}
+
+function positionWindowInitial(): void {
+  if (!popoverWindow) return;
+  const cfg = store.getConfig();
+  if (typeof cfg.lastWindowX === "number" && typeof cfg.lastWindowY === "number") {
+    const displays = screen.getAllDisplays();
+    const visible = displays.some((d) => {
+      const wa = d.workArea;
+      return (
+        cfg.lastWindowX! >= wa.x - POPOVER_WIDTH + 60 &&
+        cfg.lastWindowX! <= wa.x + wa.width - 60 &&
+        cfg.lastWindowY! >= wa.y - 20 &&
+        cfg.lastWindowY! <= wa.y + wa.height - 60
+      );
+    });
+    if (visible) {
+      popoverWindow.setPosition(cfg.lastWindowX, cfg.lastWindowY, false);
+      return;
+    }
+  }
+  positionPopoverAboveTray();
 }
 
 function openViewerWindow(dropId: string): void {
@@ -256,6 +297,7 @@ function openViewerWindow(dropId: string): void {
     center: true,
     show: false,
     frame: false,
+    icon: resolveAppIconPath() || undefined,
     backgroundColor: "#0a0e16",
     title: "ClipDrop Viewer",
     webPreferences: {
@@ -356,7 +398,7 @@ function buildTrayMenu(): Menu {
 
 function togglePopover(): void {
   if (!popoverWindow) return;
-  if (popoverWindow.isVisible()) {
+  if (popoverWindow.isVisible() && !popoverWindow.isMinimized()) {
     popoverWindow.hide();
   } else {
     showPopover();
@@ -365,7 +407,13 @@ function togglePopover(): void {
 
 function showPopover(): void {
   if (!popoverWindow) return;
-  positionPopoverAboveTray();
+  const cfg = store.getConfig();
+  if (typeof cfg.lastWindowX !== "number" || typeof cfg.lastWindowY !== "number") {
+    positionPopoverAboveTray();
+  }
+  if (popoverWindow.isMinimized()) {
+    popoverWindow.restore();
+  }
   popoverWindow.show();
   popoverWindow.focus();
   popoverWindow.moveTop();
@@ -824,6 +872,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     localUrl,
     lanPeerCount: activeLanPeers.size,
     popoverPinned: isPinned,
+    explorerContextMenuEnabled: isExplorerContextMenuEnabled(),
     lastTransferError,
     devices: getMergedDevices(),
     lastActiveDesktopId: relayState.lastActiveDesktopId,
@@ -1121,8 +1170,108 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:set-pinned", (_event, pinned: boolean) => {
     isPinned = Boolean(pinned);
+    store.updateConfig({ alwaysOnTop: isPinned });
+    if (popoverWindow && !popoverWindow.isDestroyed()) {
+      popoverWindow.setAlwaysOnTop(isPinned);
+    }
     void broadcastSnapshot();
     return { ok: true, pinned: isPinned };
+  });
+
+  ipcMain.handle("clipdrop:hide-to-tray", () => {
+    popoverWindow?.hide();
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:set-context-menu-enabled", async (_event, enabled: boolean) => {
+    const res = enabled
+      ? registerExplorerContextMenu(process.execPath)
+      : unregisterExplorerContextMenu();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return { ...res, snapshot };
+  });
+
+  ipcMain.handle("clipdrop:show-history-context-menu", (event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!item || !win) return { ok: false };
+
+    const isText = item.kind === "text";
+    const isFile = item.kind === "file";
+    const isImage = !isText && !isFile;
+
+    const template: Electron.MenuItemConstructorOptions[] = [];
+
+    if (isImage) {
+      template.push({
+        label: "Open in Viewer",
+        click: () => openViewerWindow(item.id),
+      });
+    }
+
+    if (!isFile) {
+      template.push({
+        label: "Copy to Clipboard",
+        accelerator: "CmdOrCtrl+C",
+        click: () => {
+          clipboardWatcher.suppressFor(1500);
+          const ok = recopyHistoryItemToClipboard(item, hashGuard);
+          if (ok && isImage) clipboardWatcher.syncAfterProgrammaticWrite(1500);
+        },
+      });
+    }
+
+    if (!isText) {
+      template.push({
+        label: "Show in Folder",
+        click: () => {
+          const targetPath =
+            item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
+          if (targetPath && fs.existsSync(targetPath)) {
+            shell.showItemInFolder(targetPath);
+          }
+        },
+      });
+    }
+
+    template.push({
+      label: "Send to Phone Again",
+      click: () => {
+        void resendHistoryItemToPhone(item);
+      },
+    });
+
+    if (!isText) {
+      template.push({
+        label: "Save As…",
+        click: async () => {
+          const sourcePath =
+            item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
+          if (!sourcePath || !fs.existsSync(sourcePath)) return;
+          const result = await dialog.showSaveDialog(win, {
+            title: "Save As",
+            defaultPath: path.join(app.getPath("pictures"), item.filename),
+          });
+          if (!result.canceled && result.filePath) {
+            fs.copyFileSync(sourcePath, result.filePath);
+          }
+        },
+      });
+    }
+
+    template.push({ type: "separator" });
+    template.push({
+      label: "Delete from History",
+      click: () => {
+        store.deleteHistoryItem(item.id);
+        void broadcastSnapshot();
+      },
+    });
+
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: win });
+    return { ok: true };
   });
 
   ipcMain.handle("clipdrop:window-control", (event, action: "minimize" | "maximize" | "close") => {
@@ -1289,6 +1438,50 @@ function registerIpcHandlers(): void {
     isQuitting = true;
     app.quit();
   });
+}
+
+async function resendHistoryItemToPhone(item: DropHistoryItem): Promise<void> {
+  const cfg = store.getConfig();
+  const newDropId = crypto.randomUUID();
+  try {
+    if (item.kind === "text" && item.textContent) {
+      const bytes = Buffer.from(item.textContent, "utf8");
+      const meta = {
+        dropId: newDropId,
+        mimeType: "text/plain; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+        filename: "clip.txt",
+        targetDeviceId: "all",
+        source: "desktop" as const,
+      };
+      localServer.broadcastDropToLocalPhones(bytes, meta);
+      if (cfg.relayUrl) relay.sendDrop(bytes, meta);
+      return;
+    }
+
+    const sourcePath =
+      item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      lastTransferError = "Cannot resend: file no longer exists on disk";
+      void broadcastSnapshot();
+      return;
+    }
+
+    const bytes = fs.readFileSync(sourcePath);
+    const meta = {
+      dropId: newDropId,
+      mimeType: item.mimeType || guessMimeFromPath(sourcePath),
+      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+      filename: item.filename,
+      targetDeviceId: "all",
+      source: "desktop" as const,
+    };
+    localServer.broadcastDropToLocalPhones(bytes, meta);
+    if (cfg.relayUrl) relay.sendDrop(bytes, meta);
+  } catch (err) {
+    lastTransferError = err instanceof Error ? `Resend failed: ${err.message}` : "Resend failed";
+    void broadcastSnapshot();
+  }
 }
 
 async function verifyCloudflareRelayHealth(baseUrl: string): Promise<boolean> {

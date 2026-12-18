@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.11");
+  assert.equal(health.version, "0.1.12");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -157,9 +157,12 @@ async function run() {
   const manifest = await manifestRes.json();
   assert.equal(manifest.short_name, "ClipDrop");
 
-  const iconRes = await fetch(`${RELAY_URL}/icon.svg`);
+  const iconRes = await fetch(`${RELAY_URL}/icon-512.png`);
   assert.equal(iconRes.status, 200);
-  console.log("  [1/8] GET /health + Mobile PWA (/, /manifest.webmanifest, /icon.svg) OK");
+  assert.equal((await fetch(`${RELAY_URL}/icon-192.png`)).status, 200);
+  assert.equal((await fetch(`${RELAY_URL}/apple-touch-icon.png`)).status, 200);
+  assert.equal((await fetch(`${RELAY_URL}/favicon.ico`)).status, 200);
+  console.log("  [1/12] GET /health + Mobile PWA + Nano Banana icons OK");
 
   // 2. Desktop connects + initializes room auth + verifies Hibernation auto-ping/pong
   const desktop = await connectWs(roomId);

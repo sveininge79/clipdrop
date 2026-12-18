@@ -22,6 +22,9 @@ export interface AppConfig {
   customFilesFolder: string;
   customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
+  alwaysOnTop: boolean;
+  lastWindowX?: number;
+  lastWindowY?: number;
 }
 
 export interface TransferProgress {
@@ -94,6 +97,7 @@ export interface AppSnapshot {
   localUrl: string;
   lanPeerCount: number;
   popoverPinned: boolean;
+  explorerContextMenuEnabled: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
   lastActiveDesktopId: string | null;
@@ -121,6 +125,9 @@ export interface ClipDropApi {
   deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
   openViewer: (dropId: string) => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
+  hideToTray: () => Promise<{ ok: boolean }>;
+  setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: AppSnapshot }>;
+  showHistoryContextMenu: (dropId: string) => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;

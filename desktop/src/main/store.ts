@@ -28,6 +28,9 @@ export interface AppConfig {
   customFilesFolder: string;
   customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
+  alwaysOnTop: boolean;
+  lastWindowX?: number;
+  lastWindowY?: number;
 }
 
 export interface DropHistoryItem {
@@ -176,6 +179,7 @@ export class ClipDropStore {
       customFilesFolder: "",
       customScreenshotsFolder: "",
       saveDateGrouping: "month",
+      alwaysOnTop: false,
     };
 
     if (!fs.existsSync(this.configPath)) {
