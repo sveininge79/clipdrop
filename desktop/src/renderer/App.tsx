@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ImageLightbox } from "./ImageLightbox";
 import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SetupWizard } from "./SetupWizard";
-import type { AppConfig, AppSnapshot, DropHistoryItem } from "./types";
+import type { AppConfig, AppSnapshot, DropHistoryItem, TransferProgress } from "./types";
 
 type Tab = "history" | "pair" | "settings";
 
@@ -13,7 +12,8 @@ export function App() {
   const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ item: DropHistoryItem; dataUrl: string } | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
   const [rtcDiag, setRtcDiag] = useState<RtcDiagnostics>({
     iceState: "idle",
     dcState: "none",
@@ -75,9 +75,13 @@ export function App() {
       setSnapshot(next);
       rtcRef.current?.setDeviceName(next.config.deviceName);
     });
+    const unsubProgress = window.clipdrop.onTransferProgress((prog) => {
+      setTransferProgress(prog.active ? prog : null);
+    });
     return () => {
       active = false;
       unsubscribe();
+      unsubProgress();
     };
   }, []);
 
@@ -112,12 +116,36 @@ export function App() {
     }
   };
 
-  const handleOpenLightbox = async (item: DropHistoryItem) => {
-    const res = await window.clipdrop.getHistoryImage(item.id);
-    setLightbox({
-      item,
-      dataUrl: res.ok && res.dataUrl ? res.dataUrl : item.thumbnailDataUrl,
-    });
+  const handleOpenViewer = async (item: DropHistoryItem) => {
+    await window.clipdrop.openViewer(item.id);
+  };
+
+  const handleFileDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length === 0) return;
+    const paths = files
+      .map((f) => {
+        try {
+          return window.clipdrop.getFilePath(f);
+        } catch {
+          return "";
+        }
+      })
+      .filter(Boolean);
+    if (paths.length === 0) {
+      showToast("Could not read dropped file path");
+      return;
+    }
+    const res = await window.clipdrop.sendFiles(paths);
+    if (res.ok) {
+      showToast(
+        res.sentCount === 1 ? "Sent 1 file to phone ✓" : `Sent ${res.sentCount} files to phone ✓`,
+      );
+    } else {
+      showToast(res.error || "Failed to send dropped files");
+    }
   };
 
   const handleShowInFolder = async (item: DropHistoryItem) => {
@@ -235,7 +263,70 @@ export function App() {
           : "amber";
 
   return (
-    <div className="shell">
+    <div
+      className="shell"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragOver) setIsDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDragOver(false);
+      }}
+      onDrop={(e) => void handleFileDrop(e)}
+    >
+      {isDragOver && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 90,
+            background: "rgba(11, 16, 27, 0.92)",
+            border: "2px dashed #38bdf8",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            pointerEvents: "none",
+          }}
+        >
+          <div style={{ fontSize: 34 }}>📤</div>
+          <div style={{ fontWeight: 700, fontSize: 15, color: "#38bdf8" }}>
+            Drop files or images to send to your phone
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Progress Bar */}
+      {transferProgress && (
+        <div
+          style={{
+            padding: "6px 14px",
+            background: "#121a2a",
+            borderBottom: "1px solid #252f44",
+            fontSize: 11.5,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              Sending {transferProgress.filename} ({transferProgress.current}/{transferProgress.total})
+            </span>
+            <span>{transferProgress.percent}%</span>
+          </div>
+          <div style={{ height: 4, borderRadius: 99, background: "#1e293b", overflow: "hidden" }}>
+            <div
+              style={{
+                width: `${transferProgress.percent}%`,
+                height: "100%",
+                background: "#38bdf8",
+                transition: "width 0.15s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <header className="header">
         <div className="brand">
@@ -431,7 +522,7 @@ export function App() {
                             ? handleRecopy(item)
                             : isFile
                               ? handleShowInFolder(item)
-                              : handleOpenLightbox(item))
+                              : handleOpenViewer(item))
                         }
                         role="button"
                         tabIndex={0}
@@ -442,7 +533,7 @@ export function App() {
                               ? handleRecopy(item)
                               : isFile
                                 ? handleShowInFolder(item)
-                                : handleOpenLightbox(item));
+                                : handleOpenViewer(item));
                           }
                         }}
                         title={
@@ -763,6 +854,30 @@ export function App() {
 
               <label className="toggle-row">
                 <div>
+                  <div className="toggle-title">Start minimized in tray</div>
+                  <div className="muted">Keep ClipDrop hidden in taskbar on startup</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.startMinimized !== false}
+                  onChange={(e) => void patchConfig({ startMinimized: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Auto-copy received images</div>
+                  <div className="muted">Place incoming photos straight on clipboard</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.autoCopyReceived !== false}
+                  onChange={(e) => void patchConfig({ autoCopyReceived: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
                   <div className="toggle-title">Windows Notifications</div>
                   <div className="muted">Show toast when an image or text lands on clipboard</div>
                 </div>
@@ -992,16 +1107,6 @@ export function App() {
             : "Local Wi-Fi"}
         </span>
       </footer>
-
-      {lightbox && (
-        <ImageLightbox
-          item={lightbox.item}
-          fullDataUrl={lightbox.dataUrl}
-          onClose={() => setLightbox(null)}
-          onCopy={() => void handleRecopy(lightbox.item)}
-          onShowInFolder={() => void handleShowInFolder(lightbox.item)}
-        />
-      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

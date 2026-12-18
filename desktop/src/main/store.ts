@@ -18,10 +18,15 @@ export interface AppConfig {
   paused: boolean;
   shareSnips: boolean;
   autoStart: boolean;
+  startMinimized: boolean;
+  autoCopyReceived: boolean;
   autoResize1080p: boolean;
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
+  customPhotosFolder: string;
+  customFilesFolder: string;
+  customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
 }
 
@@ -133,6 +138,22 @@ export class ClipDropStore {
     return this.history.find((h) => h.id === id);
   }
 
+  deleteHistoryItem(id: string): DropHistoryItem[] {
+    const existing = this.history.find((h) => h.id === id);
+    if (existing?.localFilePath && existing.localFilePath !== existing.savedPath) {
+      try {
+        if (fs.existsSync(existing.localFilePath)) {
+          fs.unlinkSync(existing.localFilePath);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.history = this.history.filter((h) => h.id !== id);
+    this.saveHistory();
+    return this.getHistory();
+  }
+
   private loadOrCreateConfig(): AppConfig {
     const defaultSaveDir = path.join(app.getPath("pictures"), "ClipDrop");
     const defaults: AppConfig = {
@@ -145,10 +166,15 @@ export class ClipDropStore {
       paused: false,
       shareSnips: true,
       autoStart: false,
+      startMinimized: true,
+      autoCopyReceived: true,
       autoResize1080p: true,
       notifications: true,
       saveToFolder: true,
       saveFolderPath: defaultSaveDir,
+      customPhotosFolder: "",
+      customFilesFolder: "",
+      customScreenshotsFolder: "",
       saveDateGrouping: "month",
     };
 

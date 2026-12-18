@@ -8,6 +8,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  nativeImage,
   powerMonitor,
   screen,
   shell,
@@ -75,6 +76,7 @@ class DropIdDeduplicator {
 
 let tray: Tray | null = null;
 let popoverWindow: BrowserWindow | null = null;
+let viewerWindow: BrowserWindow | null = null;
 let store: ClipDropStore;
 let relay: RelayClient;
 let localServer: LocalLanServer;
@@ -88,11 +90,30 @@ let relayVersion: string | undefined;
 let lastProbedClipboardUrl = "";
 let isQuitting = false;
 
+function extractSendPaths(argv: string[]): string[] {
+  const paths: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--send" && i + 1 < argv.length) {
+      const candidate = argv[i + 1].trim();
+      if (candidate && fs.existsSync(candidate)) {
+        paths.push(candidate);
+      }
+      i += 1;
+    }
+  }
+  return paths;
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, commandLine) => {
+    const sendPaths = extractSendPaths(commandLine);
+    if (sendPaths.length > 0) {
+      void sendFilesFromPaths(sendPaths, true);
+      return;
+    }
     showPopover();
   });
 
@@ -133,8 +154,13 @@ if (!gotLock) {
     updater.start();
     updateTrayVisuals();
 
-    // Open First-Run Setup Wizard automatically on brand-new installs
-    if (!store.getConfig().setupCompleted) {
+    // Handle Windows Explorer "Send to ClipDrop" cold launch (--send <filepath>)
+    const coldSendPaths = extractSendPaths(process.argv);
+    if (coldSendPaths.length > 0) {
+      // Wait briefly for relay WebSocket to connect on cold launch before sending
+      setTimeout(() => void sendFilesFromPaths(coldSendPaths, true), 1200);
+    } else if (!store.getConfig().setupCompleted || !store.getConfig().startMinimized) {
+      // Open First-Run Setup Wizard automatically on brand-new installs (or if startMinimized is OFF)
       setTimeout(() => showPopover(), 400);
     }
 
@@ -206,6 +232,47 @@ function createPopoverWindow(): void {
       e.preventDefault();
       popoverWindow?.hide();
     }
+  });
+}
+
+function openViewerWindow(dropId: string): void {
+  const hash = `#viewer?id=${encodeURIComponent(dropId)}`;
+  if (viewerWindow && !viewerWindow.isDestroyed()) {
+    viewerWindow.webContents.send("clipdrop:viewer-select", dropId);
+    if (viewerWindow.isMinimized()) viewerWindow.restore();
+    viewerWindow.show();
+    viewerWindow.focus();
+    return;
+  }
+
+  viewerWindow = new BrowserWindow({
+    width: 980,
+    height: 740,
+    minWidth: 640,
+    minHeight: 480,
+    center: true,
+    frame: false,
+    backgroundColor: "#0a0e16",
+    title: "ClipDrop Viewer",
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void viewerWindow.loadURL(`${devServerUrl}${hash}`);
+  } else {
+    void viewerWindow.loadFile(path.join(__dirname, "../renderer/index.html"), {
+      hash: `viewer?id=${encodeURIComponent(dropId)}`,
+    });
+  }
+
+  viewerWindow.on("closed", () => {
+    viewerWindow = null;
   });
 }
 
@@ -405,7 +472,7 @@ async function processIncomingDropUnified(
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-      showDropNotification(cfg, historyItem.fromDeviceName, true);
+      showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem);
       void broadcastSnapshot();
       return { ok: true };
     }
@@ -420,11 +487,13 @@ async function processIncomingDropUnified(
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
-      showDropNotification(cfg, historyItem.fromDeviceName, false);
+      showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem);
       void broadcastSnapshot();
       return { ok: true };
     }
 
+    // Suppress clipboard watcher before & immediately sync read-back hashes after write
+    clipboardWatcher.suppressFor(1500);
     const result = await processIncomingDrop(
       bytes,
       meta,
@@ -433,10 +502,13 @@ async function processIncomingDropUnified(
       hashGuard,
       fromCloudRelay,
     );
+    if (result.copiedToClipboard) {
+      clipboardWatcher.syncAfterProgrammaticWrite(1500);
+    }
     lastTransferError = undefined;
     store.addHistoryItem(result.historyItem);
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    showDropNotification(cfg, result.historyItem.fromDeviceName, false);
+    showDropNotification(cfg, result.historyItem.fromDeviceName, "image", result.historyItem);
     void broadcastSnapshot();
     return { ok: true };
   } catch (err) {
@@ -448,20 +520,208 @@ async function processIncomingDropUnified(
   }
 }
 
-function showDropNotification(cfg: AppConfig, fromDeviceName: string, isText: boolean): void {
+function showDropNotification(
+  cfg: AppConfig,
+  fromDeviceName: string,
+  kind: "image" | "text" | "file",
+  item?: DropHistoryItem,
+): void {
   if (!cfg.notifications) return;
   if (!Notification.isSupported()) return;
   try {
-    new Notification({
-      title: "ClipDrop",
-      body: isText
+    const body =
+      kind === "text"
         ? `Text copied from ${fromDeviceName} — ready to Ctrl+V`
-        : `Image copied from ${fromDeviceName} — ready to Ctrl+V`,
+        : kind === "file"
+          ? `Saved ${item?.filename || "file"} from ${fromDeviceName} — click to open folder`
+          : `Image received from ${fromDeviceName} — click to view`;
+    const notif = new Notification({
+      title: "ClipDrop",
+      body,
       silent: true,
-    }).show();
+    });
+    notif.on("click", () => {
+      if (kind === "image" && item) {
+        openViewerWindow(item.id);
+      } else if (kind === "file" && item?.savedPath && fs.existsSync(item.savedPath)) {
+        shell.showItemInFolder(item.savedPath);
+      } else {
+        showPopover();
+      }
+    });
+    notif.show();
   } catch {
     // Ignore OS notification failures
   }
+}
+
+function emitTransferProgress(payload: {
+  active: boolean;
+  current: number;
+  total: number;
+  filename: string;
+  percent: number;
+}): void {
+  if (popoverWindow && !popoverWindow.isDestroyed()) {
+    popoverWindow.webContents.send("clipdrop:transfer-progress", payload);
+  }
+}
+
+function guessMimeFromPath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".heic": "image/heic",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".json": "application/json",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+async function sendFilesFromPaths(
+  filePaths: string[],
+  notifyOnComplete = false,
+): Promise<{ ok: boolean; sentCount: number; error?: string }> {
+  const validPaths = filePaths.filter((p) => {
+    try {
+      return Boolean(p) && fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (validPaths.length === 0) {
+    return { ok: false, sentCount: 0, error: "No valid files selected" };
+  }
+
+  const cfg = store.getConfig();
+  let sentCount = 0;
+
+  for (let i = 0; i < validPaths.length; i++) {
+    const filePath = validPaths[i];
+    const filename = path.basename(filePath);
+    emitTransferProgress({
+      active: true,
+      current: i + 1,
+      total: validPaths.length,
+      filename,
+      percent: Math.round((i / validPaths.length) * 100),
+    });
+
+    try {
+      const rawBytes = fs.readFileSync(filePath);
+      const mimeType = guessMimeFromPath(filePath);
+      const dropId = crypto.randomUUID();
+      const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
+
+      const dropMeta = {
+        dropId,
+        mimeType,
+        sha256,
+        filename,
+        targetDeviceId: "all",
+        source: "desktop" as const,
+      };
+
+      localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
+      if (cfg.relayUrl) {
+        relay.sendDrop(rawBytes, dropMeta);
+      }
+
+      // Record in local History
+      if (mimeType.startsWith("image/")) {
+        const img = nativeImage.createFromBuffer(rawBytes);
+        if (!img.isEmpty()) {
+          const size = img.getSize();
+          const thumbW = Math.min(260, Math.max(1, size.width));
+          const thumbImg = size.width > thumbW ? img.resize({ width: thumbW }) : img;
+          const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+          const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}.png`);
+          fs.writeFileSync(localFilePath, img.toPNG());
+          store.addHistoryItem({
+            id: dropId,
+            kind: "image",
+            category: "Photos",
+            filename,
+            mimeType: "image/png",
+            width: size.width,
+            height: size.height,
+            byteLength: rawBytes.byteLength,
+            sha256,
+            fromDeviceName: cfg.deviceName,
+            source: "desktop",
+            createdAt: Date.now(),
+            savedPath: filePath,
+            localFilePath,
+            thumbnailDataUrl: `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`,
+          });
+        }
+      } else {
+        store.addHistoryItem({
+          id: dropId,
+          kind: "file",
+          category: "Files",
+          filename,
+          mimeType,
+          width: 0,
+          height: 0,
+          byteLength: rawBytes.byteLength,
+          sha256,
+          fromDeviceName: cfg.deviceName,
+          source: "desktop",
+          createdAt: Date.now(),
+          savedPath: filePath,
+          localFilePath: filePath,
+          thumbnailDataUrl: "",
+        });
+      }
+
+      sentCount += 1;
+      emitTransferProgress({
+        active: true,
+        current: i + 1,
+        total: validPaths.length,
+        filename,
+        percent: Math.round(((i + 1) / validPaths.length) * 100),
+      });
+    } catch (err) {
+      lastTransferError =
+        err instanceof Error ? `Failed to send ${filename}: ${err.message}` : `Failed to send ${filename}`;
+    }
+  }
+
+  emitTransferProgress({
+    active: false,
+    current: validPaths.length,
+    total: validPaths.length,
+    filename: "",
+    percent: 100,
+  });
+  void broadcastSnapshot();
+
+  if (notifyOnComplete && sentCount > 0 && cfg.notifications && Notification.isSupported()) {
+    try {
+      new Notification({
+        title: "ClipDrop",
+        body:
+          sentCount === 1
+            ? `Sent ${path.basename(validPaths[0])} to your phone ✓`
+            : `Sent ${sentCount} files to your phone ✓`,
+        silent: true,
+      }).show();
+    } catch {
+      // ignore
+    }
+  }
+
+  return { ok: sentCount > 0, sentCount };
 }
 
 function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
@@ -553,10 +813,14 @@ async function buildSnapshot(): Promise<AppSnapshot> {
 }
 
 async function broadcastSnapshot(): Promise<void> {
-  if (!popoverWindow || popoverWindow.isDestroyed()) return;
   try {
     const snapshot = await buildSnapshot();
-    popoverWindow.webContents.send("clipdrop:state", snapshot);
+    if (popoverWindow && !popoverWindow.isDestroyed()) {
+      popoverWindow.webContents.send("clipdrop:state", snapshot);
+    }
+    if (viewerWindow && !viewerWindow.isDestroyed()) {
+      viewerWindow.webContents.send("clipdrop:state", snapshot);
+    }
   } catch {
     // Ignore if renderer not ready yet
   }
@@ -812,9 +1076,73 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipdrop:recopy-history", async (_event, dropId: string) => {
     const item = store.findHistoryItem(dropId);
     if (!item) return { ok: false, error: "Item not found" };
+    clipboardWatcher.suppressFor(1500);
     const ok = recopyHistoryItemToClipboard(item, hashGuard);
+    if (ok && item.kind !== "text") {
+      clipboardWatcher.syncAfterProgrammaticWrite(1500);
+    }
     return ok ? { ok: true } : { ok: false, error: "Image file missing from local cache" };
   });
+
+  ipcMain.handle("clipdrop:delete-history-item", async (_event, dropId: string) => {
+    store.deleteHistoryItem(dropId);
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:open-viewer", (_event, dropId: string) => {
+    openViewerWindow(dropId);
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:window-control", (event, action: "minimize" | "maximize" | "close") => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return { ok: false };
+    if (action === "minimize") win.minimize();
+    else if (action === "maximize") {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    } else if (action === "close") {
+      win.close();
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:send-files", async (_event, filePaths: string[]) => {
+    return sendFilesFromPaths(filePaths, false);
+  });
+
+  ipcMain.handle(
+    "clipdrop:pick-category-folder",
+    async (_event, category: "Photos" | "Files" | "Screenshots") => {
+      const cfg = store.getConfig();
+      const current =
+        category === "Photos"
+          ? cfg.customPhotosFolder
+          : category === "Files"
+            ? cfg.customFilesFolder
+            : cfg.customScreenshotsFolder;
+      const result = await dialog.showOpenDialog({
+        title: `Select Custom ${category} Folder`,
+        defaultPath: current || path.join(cfg.saveFolderPath, category),
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { canceled: true };
+      }
+      const patch: Partial<AppConfig> =
+        category === "Photos"
+          ? { customPhotosFolder: result.filePaths[0] }
+          : category === "Files"
+            ? { customFilesFolder: result.filePaths[0] }
+            : { customScreenshotsFolder: result.filePaths[0] };
+      store.updateConfig(patch);
+      const snapshot = await buildSnapshot();
+      void broadcastSnapshot();
+      return { canceled: false, path: result.filePaths[0], snapshot };
+    },
+  );
 
   ipcMain.handle("clipdrop:get-history-image", async (_event, dropId: string) => {
     const item = store.findHistoryItem(dropId);

@@ -89,23 +89,32 @@ export function detectImageCategory(meta: RelayedDropStartMessage): "Photos" | "
 }
 
 function resolveCategoryFolder(
-  rootFolder: string,
+  config: AppConfig,
   category: DropCategory,
-  grouping: AppConfig["saveDateGrouping"],
   timestamp: number,
 ): string {
+  const customBase =
+    category === "Photos"
+      ? config.customPhotosFolder?.trim()
+      : category === "Screenshots"
+        ? config.customScreenshotsFolder?.trim()
+        : config.customFilesFolder?.trim();
+
+  const categoryBase = customBase || path.join(config.saveFolderPath, category);
+  const grouping = config.saveDateGrouping || "month";
+
   const d = new Date(timestamp || Date.now());
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
 
   if (grouping === "day") {
-    return path.join(rootFolder, category, `${yyyy}-${mm}-${dd}`);
+    return path.join(categoryBase, `${yyyy}-${mm}-${dd}`);
   }
   if (grouping === "month") {
-    return path.join(rootFolder, category, `${yyyy}-${mm}`);
+    return path.join(categoryBase, `${yyyy}-${mm}`);
   }
-  return path.join(rootFolder, category);
+  return categoryBase;
 }
 
 function buildTimestampedFilename(
@@ -167,9 +176,22 @@ export async function processIncomingDrop(
   const finalPng = img.toPNG();
   const sha256 = sha256Buffer(finalPng);
 
-  // Record hash BEFORE writing to clipboard to prevent sync loops
-  hashGuard.remember(sha256);
-  clipboard.writeImage(img);
+  // Record hash BEFORE writing to clipboard, and read back Windows' re-encoded PNG bytes
+  // immediately AFTER writing so ClipboardWatcher never echoes incoming drops as PC snips.
+  let copiedToClipboard = false;
+  if (config.autoCopyReceived !== false) {
+    hashGuard.remember(sha256);
+    clipboard.writeImage(img);
+    copiedToClipboard = true;
+    try {
+      const readBack = clipboard.readImage();
+      if (!readBack.isEmpty()) {
+        hashGuard.remember(sha256Buffer(readBack.toPNG()));
+      }
+    } catch {
+      // ignore transient clipboard lock
+    }
+  }
 
   // Save full PNG in app history cache for one-click re-copy & lightbox
   const safeId = meta.dropId.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -179,12 +201,7 @@ export async function processIncomingDrop(
   // Categorized auto-save to user-configured storage folder
   let savedPath: string | undefined;
   if (config.saveToFolder && config.saveFolderPath) {
-    const targetDir = resolveCategoryFolder(
-      config.saveFolderPath,
-      category,
-      config.saveDateGrouping || "month",
-      meta.createdAt,
-    );
+    const targetDir = resolveCategoryFolder(config, category, meta.createdAt);
     fs.mkdirSync(targetDir, { recursive: true });
     const fileName = buildTimestampedFilename(
       meta.createdAt,
@@ -221,7 +238,7 @@ export async function processIncomingDrop(
 
   return {
     historyItem,
-    copiedToClipboard: true,
+    copiedToClipboard,
   };
 }
 
@@ -239,12 +256,7 @@ export function processIncomingFileDrop(
     buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", safeExt);
 
   const targetDir = config.saveFolderPath
-    ? resolveCategoryFolder(
-        config.saveFolderPath,
-        "Files",
-        config.saveDateGrouping || "month",
-        meta.createdAt,
-      )
+    ? resolveCategoryFolder(config, "Files", meta.createdAt)
     : historyImagesDir;
   fs.mkdirSync(targetDir, { recursive: true });
   const savedPath = ensureUniquePath(path.join(targetDir, fileName));
@@ -345,6 +357,14 @@ export function recopyHistoryItemToClipboard(
   const sha256 = sha256Buffer(img.toPNG());
   hashGuard.remember(sha256);
   clipboard.writeImage(img);
+  try {
+    const readBack = clipboard.readImage();
+    if (!readBack.isEmpty()) {
+      hashGuard.remember(sha256Buffer(readBack.toPNG()));
+    }
+  } catch {
+    // ignore
+  }
   return true;
 }
 
@@ -379,12 +399,7 @@ export function processLocalClipboardSnip(
 
   let savedPath: string | undefined;
   if (config.saveToFolder && config.saveFolderPath) {
-    const targetDir = resolveCategoryFolder(
-      config.saveFolderPath,
-      "Screenshots",
-      config.saveDateGrouping || "month",
-      createdAt,
-    );
+    const targetDir = resolveCategoryFolder(config, "Screenshots", createdAt);
     fs.mkdirSync(targetDir, { recursive: true });
     const fileName = buildTimestampedFilename(createdAt, config.deviceName, ".png");
     const candidate = ensureUniquePath(path.join(targetDir, fileName));

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { AppSnapshot } from "./types";
+import type { AppConfig, AppSnapshot } from "./types";
 
 const DEPLOY_CLOUDFLARE_URL =
   "https://deploy.workers.cloudflare.com/?url=https://github.com/sveininge79/clipdrop/tree/main/worker";
@@ -10,111 +10,79 @@ interface SetupWizardProps {
   onDone: () => void;
 }
 
-type WizardStep = 1 | 2 | 3;
+type WizardStep = 1 | 2 | 3 | 4;
 
 export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardProps) {
   const [step, setStep] = useState<WizardStep>(1);
-  const [showJoinForm, setShowJoinForm] = useState(false);
-
-  // Join 2nd PC form
-  const [joinRelayUrl, setJoinRelayUrl] = useState(snapshot.config.relayUrl || "");
-  const [joinCode, setJoinCode] = useState("");
-  const [joinError, setJoinError] = useState<string | null>(null);
-  const [joining, setJoining] = useState(false);
-
-  // Step 2 Cloudflare verify
-  const [manualUrl, setManualUrl] = useState(snapshot.config.relayUrl || "");
+  const [deviceName, setDeviceName] = useState(snapshot.config.deviceName);
+  const [relayUrlDraft, setRelayUrlDraft] = useState(snapshot.config.relayUrl || "");
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
-  const [detectedUrl, setDetectedUrl] = useState<string | null>(null);
 
-  // Step 3 Pair iPhone
+  // Step 4 PIN
   const [pinState, setPinState] = useState<{ pin: string; expiresAt: number } | null>(null);
   const [pinLoading, setPinLoading] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
 
-  // Step 2: Gently watch clipboard for a copied https://*.workers.dev URL
+  const patchConfig = async (patch: Partial<AppConfig>) => {
+    const updated = await window.clipdrop.updateConfig(patch);
+    onSnapshotUpdate(updated);
+    return updated;
+  };
+
+  // Gently auto-detect copied *.workers.dev URL while on Step 4 or Step 1
   useEffect(() => {
-    if (step !== 2) return;
+    if (step !== 1) return;
     let active = true;
     void window.clipdrop.resetClipboardProbe();
-
     const interval = setInterval(async () => {
       if (!active) return;
       try {
         const res = await window.clipdrop.probeClipboardRelayUrl();
-        if (!active) return;
-        if (res.found && res.relayUrl && res.snapshot) {
-          setDetectedUrl(res.relayUrl);
-          setManualUrl(res.relayUrl);
+        if (active && res.found && res.relayUrl && res.snapshot) {
+          setRelayUrlDraft(res.relayUrl);
+          setVerifyMsg(`Verified ${res.relayUrl} ✓`);
           onSnapshotUpdate(res.snapshot);
-          setTimeout(() => {
-            if (active) setStep(3);
-          }, 600);
         }
       } catch {
-        // ignore transient errors
+        // ignore
       }
-    }, 1200);
-
+    }, 1500);
     return () => {
       active = false;
       clearInterval(interval);
     };
   }, [step, onSnapshotUpdate]);
 
-  const handleChooseLocalOnly = async () => {
-    const updated = await window.clipdrop.updateConfig({
-      relayUrl: "",
-      setupCompleted: true,
-    });
-    onSnapshotUpdate(updated);
-    setStep(3);
-  };
-
-  const handleStartCloudflare = () => {
-    void window.clipdrop.openExternal(DEPLOY_CLOUDFLARE_URL);
-    setVerifyError(null);
-    setDetectedUrl(null);
+  const handleSaveStep1 = async () => {
+    const patch: Partial<AppConfig> = {
+      deviceName: deviceName.trim() || snapshot.config.deviceName,
+    };
+    if (relayUrlDraft.trim() !== snapshot.config.relayUrl) {
+      if (relayUrlDraft.trim()) {
+        setVerifying(true);
+        setVerifyMsg(null);
+        try {
+          const res = await window.clipdrop.verifyRelayUrl(relayUrlDraft.trim());
+          if (!res.ok) {
+            setVerifyMsg(res.error || "Could not verify relay URL");
+            setVerifying(false);
+            return;
+          }
+          if (res.snapshot) onSnapshotUpdate(res.snapshot);
+        } catch (err) {
+          setVerifyMsg(err instanceof Error ? err.message : "Invalid URL");
+          setVerifying(false);
+          return;
+        } finally {
+          setVerifying(false);
+        }
+      } else {
+        patch.relayUrl = "";
+      }
+    }
+    await patchConfig(patch);
     setStep(2);
-  };
-
-  const handleManualVerify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setVerifyError(null);
-    setVerifying(true);
-    try {
-      const res = await window.clipdrop.verifyRelayUrl(manualUrl);
-      if (!res.ok || !res.snapshot) {
-        setVerifyError(res.error || "Could not verify relay URL");
-        return;
-      }
-      onSnapshotUpdate(res.snapshot);
-      setDetectedUrl(res.relayUrl || manualUrl);
-      setStep(3);
-    } catch (err) {
-      setVerifyError(err instanceof Error ? err.message : "Invalid URL");
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleJoinExisting = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setJoinError(null);
-    setJoining(true);
-    try {
-      if (joinRelayUrl.trim()) {
-        await window.clipdrop.updateConfig({ relayUrl: joinRelayUrl.trim() });
-      }
-      const updated = await window.clipdrop.joinRoom(joinCode);
-      onSnapshotUpdate(updated);
-      onDone();
-    } catch (err) {
-      setJoinError(err instanceof Error ? err.message : "Could not join room");
-    } finally {
-      setJoining(false);
-    }
   };
 
   const handleGeneratePin = async () => {
@@ -131,10 +99,11 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
   };
 
   const handleFinish = async () => {
-    const updated = await window.clipdrop.updateConfig({ setupCompleted: true });
-    onSnapshotUpdate(updated);
+    await patchConfig({ setupCompleted: true });
     onDone();
   };
+
+  const { config, pairing } = snapshot;
 
   return (
     <div className="shell">
@@ -144,14 +113,20 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
           <div>
             <h1>ClipDrop Setup</h1>
             <div className="subtitle">
-              <span className="pill pill-green">Step {step} of 3</span>
+              <span className="pill pill-green">Step {step} of 4</span>
               <span className="device-count">
-                {step === 1 ? "Choose Mode" : step === 2 ? "Cloudflare Relay" : "Pair iPhone"}
+                {step === 1
+                  ? "Welcome & Device"
+                  : step === 2
+                    ? "Storage Folders"
+                    : step === 3
+                      ? "Clipboard & Sync"
+                      : "Pair Your Phone"}
               </span>
             </div>
           </div>
         </div>
-        {snapshot.config.setupCompleted && (
+        {config.setupCompleted && (
           <button className="chip" onClick={onDone}>
             Close
           </button>
@@ -161,135 +136,187 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
       <main className="content" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {step === 1 && (
           <>
-            <div className="card" style={{ borderColor: "rgba(56, 189, 248, 0.45)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                <h3 style={{ margin: 0 }}>Local Wi-Fi Only</h3>
-                <span className="pill pill-green">Instant • Recommended</span>
-              </div>
+            <div className="card">
+              <h3>Welcome to ClipDrop</h3>
               <p className="muted">
-                Works immediately on your home/office Wi-Fi with zero accounts or cloud setup.
+                Name this Windows PC and choose how it launches. Local LAN P2P works automatically on Wi-Fi; add an optional free Cloudflare Relay for 5G/anywhere access.
               </p>
+              <label className="field-label" style={{ marginTop: 8 }}>
+                PC Display Name
+              </label>
+              <input
+                type="text"
+                className="input"
+                value={deviceName}
+                onChange={(e) => setDeviceName(e.target.value)}
+                placeholder="Workstation-11"
+              />
+            </div>
+
+            <div className="card toggles-card">
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Start with Windows</div>
+                  <div className="muted">Launch ClipDrop automatically on login</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.autoStart}
+                  onChange={(e) => void patchConfig({ autoStart: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Start minimized in tray</div>
+                  <div className="muted">Keep ClipDrop tucked quietly in the taskbar</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.startMinimized}
+                  onChange={(e) => void patchConfig({ startMinimized: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="card">
+              <label className="field-label">Cloudflare Relay URL (Optional — Works on 5G)</label>
+              <input
+                type="url"
+                className="input"
+                value={relayUrlDraft}
+                onChange={(e) => setRelayUrlDraft(e.target.value)}
+                placeholder="Leave blank for Local Wi-Fi Only, or paste *.workers.dev"
+              />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
+                <button
+                  className="link-btn"
+                  style={{ padding: 0 }}
+                  onClick={() => void window.clipdrop.openExternal(DEPLOY_CLOUDFLARE_URL)}
+                >
+                  Deploy Free Cloudflare Relay ↗
+                </button>
+                {verifyMsg && (
+                  <span style={{ fontSize: 11, color: verifyMsg.includes("✓") ? "#34d399" : "#f87171" }}>
+                    {verifyMsg}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="footer-actions" style={{ justifyContent: "flex-end" }}>
               <button
                 className="btn btn-primary"
-                style={{ width: "100%" }}
-                onClick={() => void handleChooseLocalOnly()}
+                disabled={verifying}
+                onClick={() => void handleSaveStep1()}
               >
-                Use Local Wi-Fi Now
+                {verifying ? "Verifying…" : "Next: Storage Folders →"}
               </button>
-            </div>
-
-            <div className="card">
-              <h3>Add Free Cloudflare Relay (Works Anywhere)</h3>
-              <p className="muted">
-                Sync over cellular &amp; restricted networks too. Cloudflare Workers Free Tier requires <strong>no credit card</strong> and keeps zero permanent images.
-              </p>
-              <button
-                className="btn btn-secondary"
-                style={{ width: "100%" }}
-                onClick={handleStartCloudflare}
-              >
-                Create Account &amp; Deploy to Cloudflare ↗
-              </button>
-              <button
-                className="link-btn"
-                style={{ marginTop: 6, padding: 0 }}
-                onClick={() => setStep(2)}
-              >
-                I already deployed a Worker URL →
-              </button>
-            </div>
-
-            <div className="card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <h3 style={{ margin: 0 }}>Join Existing Setup (2nd PC)</h3>
-                <button className="link-btn" onClick={() => setShowJoinForm((v) => !v)}>
-                  {showJoinForm ? "Hide" : "Expand"}
-                </button>
-              </div>
-              {showJoinForm && (
-                <form
-                  onSubmit={(e) => void handleJoinExisting(e)}
-                  style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}
-                >
-                  <input
-                    type="url"
-                    className="input"
-                    value={joinRelayUrl}
-                    onChange={(e) => setJoinRelayUrl(e.target.value)}
-                    placeholder="Relay URL (optional if in pairing code)"
-                  />
-                  <input
-                    type="text"
-                    className="input"
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value)}
-                    placeholder="clipdrop:... code or 6-char PIN"
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={joining || !joinCode.trim()}
-                  >
-                    {joining ? "Joining…" : "Join Sync Room"}
-                  </button>
-                  {joinError && <div className="error-text">{joinError}</div>}
-                </form>
-              )}
             </div>
           </>
         )}
 
         {step === 2 && (
           <>
-            <div className="card">
-              <h3>Waiting for Your Cloudflare Worker URL</h3>
-              <p className="muted">
-                Finish the 1-click deploy in your browser, then <strong>copy</strong> your new{" "}
-                <code>https://clipdrop-relay....workers.dev</code> URL. ClipDrop will detect and verify it automatically!
-              </p>
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: "#0b101b",
-                  border: "1px solid #252f44",
-                  fontSize: 12,
-                  color: detectedUrl ? "#34d399" : "#7dd3fc",
-                }}
-              >
-                {detectedUrl
-                  ? `✓ Verified ${detectedUrl}`
-                  : "👀 Watching clipboard for your copied *.workers.dev URL…"}
+            <div className="card toggles-card">
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Auto-save received items</div>
+                  <div className="muted">Automatically organize drops into Photos, Files &amp; Screenshots</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.saveToFolder}
+                  onChange={(e) => void patchConfig({ saveToFolder: e.target.checked })}
+                />
+              </label>
+
+              <div>
+                <div className="field-label">Root Storage Folder</div>
+                <div className="join-row">
+                  <div className="folder-path" style={{ padding: "6px 8px", background: "#0c1018", border: "1px solid #252f44", borderRadius: 6 }}>
+                    {config.saveFolderPath}
+                  </div>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={async () => {
+                      const res = await window.clipdrop.pickSaveFolder();
+                      if (!res.canceled && res.snapshot) onSnapshotUpdate(res.snapshot);
+                    }}
+                  >
+                    Change
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span className="muted">Date grouping</span>
+                <select
+                  className="input"
+                  style={{ width: "auto", padding: "4px 8px", fontSize: 11.5 }}
+                  value={config.saveDateGrouping || "month"}
+                  onChange={(e) =>
+                    void patchConfig({ saveDateGrouping: e.target.value as AppConfig["saveDateGrouping"] })
+                  }
+                >
+                  <option value="month">By Month (YYYY-MM)</option>
+                  <option value="day">By Day (YYYY-MM-DD)</option>
+                  <option value="flat">Flat</option>
+                </select>
               </div>
             </div>
 
-            <form className="card" onSubmit={(e) => void handleManualVerify(e)}>
-              <label className="field-label">Or paste your Worker URL manually</label>
-              <div className="join-row">
-                <input
-                  type="url"
-                  className="input"
-                  value={manualUrl}
-                  onChange={(e) => setManualUrl(e.target.value)}
-                  placeholder="https://clipdrop-relay.yourname.workers.dev"
-                />
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={verifying || !manualUrl.trim()}
-                >
-                  {verifying ? "Testing…" : "Test & Continue"}
-                </button>
-              </div>
-              {verifyError && <div className="error-text">{verifyError}</div>}
-            </form>
+            <div className="card toggles-card">
+              <div className="toggle-title">Optional Custom Category Overrides</div>
+              {(["Photos", "Files", "Screenshots"] as const).map((cat) => {
+                const val =
+                  cat === "Photos"
+                    ? config.customPhotosFolder
+                    : cat === "Files"
+                      ? config.customFilesFolder
+                      : config.customScreenshotsFolder;
+                return (
+                  <div key={cat} className="join-row" style={{ alignItems: "center" }}>
+                    <span style={{ width: 76, fontSize: 11.5, color: "#cbd5e1" }}>{cat}:</span>
+                    <span className="folder-path" title={val || `${config.saveFolderPath}\\${cat}`}>
+                      {val || `Default (${cat}\\...)`}
+                    </span>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 8px", fontSize: 11 }}
+                      onClick={async () => {
+                        const res = await window.clipdrop.pickCategoryFolder(cat);
+                        if (!res.canceled && res.snapshot) onSnapshotUpdate(res.snapshot);
+                      }}
+                    >
+                      Set
+                    </button>
+                    {val && (
+                      <button
+                        className="link-btn"
+                        onClick={() =>
+                          void patchConfig(
+                            cat === "Photos"
+                              ? { customPhotosFolder: "" }
+                              : cat === "Files"
+                                ? { customFilesFolder: "" }
+                                : { customScreenshotsFolder: "" },
+                          )
+                        }
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
             <div className="footer-actions">
               <button className="btn btn-secondary" onClick={() => setStep(1)}>
                 ← Back
               </button>
-              <button className="link-btn" onClick={() => void handleChooseLocalOnly()}>
-                Skip — Use Local Wi-Fi Only
+              <button className="btn btn-primary" onClick={() => setStep(3)}>
+                Next: Clipboard &amp; Sync →
               </button>
             </div>
           </>
@@ -297,31 +324,89 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
 
         {step === 3 && (
           <>
+            <div className="card toggles-card">
+              <h3>Clipboard &amp; Sync Behavior</h3>
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Auto-copy received images to clipboard</div>
+                  <div className="muted">Instant Ctrl+V into AI tools &amp; IDEs</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.autoCopyReceived !== false}
+                  onChange={(e) => void patchConfig({ autoCopyReceived: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Share PC Snips (Win+Shift+S)</div>
+                  <div className="muted">Send Windows screenshots to your phone &amp; other PCs</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.shareSnips}
+                  onChange={(e) => void patchConfig({ shareSnips: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">1080p Cloud optimization</div>
+                  <div className="muted">Applies to Cloud (5G) only — Local LAN is always full resolution</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.autoResize1080p}
+                  onChange={(e) => void patchConfig({ autoResize1080p: e.target.checked })}
+                />
+              </label>
+
+              <label className="toggle-row">
+                <div>
+                  <div className="toggle-title">Windows Notifications</div>
+                  <div className="muted">Subtle toast when drops arrive (click to open viewer)</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.notifications}
+                  onChange={(e) => void patchConfig({ notifications: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="footer-actions">
+              <button className="btn btn-secondary" onClick={() => setStep(2)}>
+                ← Back
+              </button>
+              <button className="btn btn-primary" onClick={() => setStep(4)}>
+                Next: Pair Your Phone →
+              </button>
+            </div>
+          </>
+        )}
+
+        {step === 4 && (
+          <>
             <div className="qr-card">
               <div style={{ marginBottom: 6 }}>
                 <span className="pill pill-green">
-                  {snapshot.pairing.mode === "hybrid"
-                    ? "Hybrid: Cloud + Local Wi-Fi"
+                  {pairing.mode === "hybrid"
+                    ? "Smart Auto-Switch: LAN + Cloud"
                     : "Local Wi-Fi Ready"}
                 </span>
               </div>
-              <img
-                src={snapshot.pairing.qrDataUrl}
-                alt="Pair iPhone QR Code"
-                className="qr-img"
-              />
+              <img src={pairing.qrDataUrl} alt="Pair Phone QR Code" className="qr-img" />
               <p className="qr-caption">
-                Scan with your iPhone Camera to start dropping screenshots straight to your clipboard.
+                <strong>iOS:</strong> Scan with Camera → Add to Home Screen.<br />
+                <strong>Android:</strong> Scan with Camera → Chrome ⋮ → Install app (adds to Share Sheet).
               </p>
-              <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
-                {snapshot.pairing.activeBaseUrl}
-              </div>
 
-              {pinState ? (
+              {pinState && (
                 <div
                   style={{
                     fontFamily: 'Consolas, "Cascadia Code", monospace',
-                    fontSize: 24,
+                    fontSize: 22,
                     fontWeight: 700,
                     letterSpacing: "0.24em",
                     color: "#38bdf8",
@@ -335,7 +420,7 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
                 >
                   {pinState.pin}
                 </div>
-              ) : null}
+              )}
 
               <div className="btn-row">
                 <button
@@ -346,10 +431,16 @@ export function SetupWizard({ snapshot, onSnapshotUpdate, onDone }: SetupWizardP
                   {pinLoading ? "Generating…" : pinState ? "New 6-Char PIN" : "Generate 6-Char PIN"}
                 </button>
                 <button className="btn btn-primary" onClick={() => void handleFinish()}>
-                  Done — Open ClipDrop
+                  Finish
                 </button>
               </div>
               {pinError && <div className="error-text">{pinError}</div>}
+            </div>
+
+            <div className="footer-actions">
+              <button className="btn btn-secondary" onClick={() => setStep(3)}>
+                ← Back
+              </button>
             </div>
           </>
         )}

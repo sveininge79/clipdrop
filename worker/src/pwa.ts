@@ -527,6 +527,16 @@ export const PWA_HTML = `<!doctype html>
           </div>
         </div>
 
+        <div id="transferProgressBox" class="card hidden" style="padding:10px 14px;">
+          <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
+            <span id="transferProgressLabel" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Sending…</span>
+            <span id="transferProgressPct" style="color:var(--accent); font-weight:600;">0%</span>
+          </div>
+          <div style="height:6px; border-radius:99px; background:#1e293b; overflow:hidden;">
+            <div id="transferProgressFill" style="width:0%; height:100%; background:var(--accent); transition:width 0.12s ease;"></div>
+          </div>
+        </div>
+
         <div id="uploadsCard" class="card hidden">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <h2 style="margin:0;">Recent Transfers</h2>
@@ -1130,7 +1140,7 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
-      async function sendViaLanPeer(peer, dropId, meta, rawBytes) {
+      async function sendViaLanPeer(peer, dropId, meta, rawBytes, onChunkProgress) {
         const dc = peer.dc;
         if (!dc || dc.readyState !== "open") throw new Error("LAN channel not open");
         const totalChunks = Math.max(1, Math.ceil(rawBytes.byteLength / RTC_CHUNK_SIZE));
@@ -1158,6 +1168,7 @@ export const PWA_HTML = `<!doctype html>
           createdAt: Date.now(),
         }));
 
+        let sentBytes = 0;
         for (let offset = 0; offset < rawBytes.byteLength; offset += RTC_CHUNK_SIZE) {
           // Simple backpressure so large 50MB+ original files never overflow WebRTC buffer
           while (dc.bufferedAmount > 4 * 1024 * 1024) {
@@ -1166,10 +1177,33 @@ export const PWA_HTML = `<!doctype html>
           }
           const slice = rawBytes.subarray(offset, Math.min(offset + RTC_CHUNK_SIZE, rawBytes.byteLength));
           dc.send(slice);
+          sentBytes += slice.byteLength;
+          if (onChunkProgress) onChunkProgress(sentBytes / Math.max(1, rawBytes.byteLength));
         }
 
         dc.send(JSON.stringify({ type: "drop:end", dropId }));
         return await ackPromise;
+      }
+
+      async function acquireWakeLock() {
+        try {
+          if ("wakeLock" in navigator && navigator.wakeLock && navigator.wakeLock.request) {
+            return await navigator.wakeLock.request("screen");
+          }
+        } catch {}
+        return null;
+      }
+
+      function setTransferProgress(active, label, pct) {
+        const box = $("transferProgressBox");
+        if (!box) return;
+        box.classList.toggle("hidden", !active);
+        if (active) {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+          $("transferProgressLabel").textContent = label;
+          $("transferProgressPct").textContent = clamped + "%";
+          $("transferProgressFill").style.width = clamped + "%";
+        }
       }
 
       function renderTargets() {
@@ -1646,129 +1680,151 @@ export const PWA_HTML = `<!doctype html>
           return;
         }
 
+        const wakeLock = await acquireWakeLock();
         const batchId = valid.length > 1 ? randomId("batch") : undefined;
-        for (let idx = 0; idx < valid.length; idx++) {
-          const file = valid[idx];
-          const localId = randomId("up");
-          const isImg = (file.type || "").startsWith("image/");
-          const previewUrl = isImg ? URL.createObjectURL(file) : "";
-          uploads.set(localId, {
-            filename: file.name || "file",
-            size: file.size,
-            previewUrl,
-            tone: "slate",
-            statusText: "Sending…",
-            errorDetail: "",
-          });
-          renderUploads();
+        try {
+          for (let idx = 0; idx < valid.length; idx++) {
+            const file = valid[idx];
+            const localId = randomId("up");
+            setTransferProgress(
+              true,
+              "Sending " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
+              (idx / valid.length) * 100,
+            );
+            const isImg = (file.type || "").startsWith("image/");
+            const previewUrl = isImg ? URL.createObjectURL(file) : "";
+            uploads.set(localId, {
+              filename: file.name || "file",
+              size: file.size,
+              previewUrl,
+              tone: "slate",
+              statusText: "Sending…",
+              errorDetail: "",
+            });
+            renderUploads();
 
-          // 1. Prefer direct WebRTC Local LAN DataChannel when open (Full Original Resolution, zero Cloud limits)
-          const activeLan = getActiveLanPeersForTarget();
-          if (activeLan.length > 0) {
-            try {
-              const rawBytes = new Uint8Array(await file.arrayBuffer());
-              const ackNames = [];
-              for (const { peer } of activeLan) {
-                const ack = await sendViaLanPeer(
-                  peer,
-                  localId,
-                  { mimeType: file.type || "application/octet-stream", filename: file.name || "file" },
-                  rawBytes,
-                );
-                if (ack && ack.status === "error") throw new Error(ack.error || "PC rejected drop");
-                if (ack && ack.deviceName) ackNames.push(ack.deviceName);
+            // 1. Prefer direct WebRTC Local LAN DataChannel when open (Full Original Resolution, zero Cloud limits)
+            const activeLan = getActiveLanPeersForTarget();
+            if (activeLan.length > 0) {
+              try {
+                const rawBytes = new Uint8Array(await file.arrayBuffer());
+                const ackNames = [];
+                for (const { peer } of activeLan) {
+                  const ack = await sendViaLanPeer(
+                    peer,
+                    localId,
+                    { mimeType: file.type || "application/octet-stream", filename: file.name || "file" },
+                    rawBytes,
+                    (frac) => {
+                      setTransferProgress(
+                        true,
+                        "LAN: " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
+                        ((idx + frac) / valid.length) * 100,
+                      );
+                    },
+                  );
+                  if (ack && ack.status === "error") throw new Error(ack.error || "PC rejected drop");
+                  if (ack && ack.deviceName) ackNames.push(ack.deviceName);
+                }
+                const u = uploads.get(localId);
+                if (u) {
+                  u.tone = "green";
+                  u.statusText = ackNames.length ? "LAN → " + ackNames.join(", ") + " ✓" : "Copied (LAN) ✓";
+                  renderUploads();
+                  void saveHistoryRecord({
+                    id: localId,
+                    bucket: "upload",
+                    kind: isImg ? "image" : "text",
+                    filename: u.filename,
+                    size: u.size,
+                    tone: u.tone,
+                    statusText: u.statusText,
+                    errorDetail: "",
+                    createdAt: Date.now(),
+                    blob: isImg ? file : null,
+                  });
+                }
+                setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
+                continue;
+              } catch {
+                // Fall through seamlessly to Cloudflare 5G Relay
               }
+            }
+
+            // 2. Fallback: Cloudflare Relay HTTPS POST /api/drop (works on 5G & restricted networks)
+            try {
+              const headers = {
+                Authorization: "Bearer " + creds.token,
+                "X-Room-Id": creds.roomId,
+                "X-Target-Device": selectedTarget,
+                "X-Source": "mobile",
+                "X-Device-Id": creds.deviceId,
+                "X-Device-Name": "iPhone",
+                "X-Filename": file.name || "photo.png",
+                "Content-Type": file.type || "application/octet-stream",
+              };
+              if (batchId) {
+                headers["X-Batch-Id"] = batchId;
+                headers["X-Batch-Index"] = String(idx);
+                headers["X-Batch-Total"] = String(valid.length);
+              }
+
+              const res = await fetch("/api/drop", {
+                method: "POST",
+                headers,
+                body: file,
+              });
+
+              let data = null;
+              try { data = await res.json(); } catch {}
+
+              const u = uploads.get(localId);
+              if (!u) continue;
+
+              if (res.ok && data && data.status === "delivered") {
+                const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
+                u.tone = "green";
+                u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+              } else if (res.status === 202 && data && data.status === "queued") {
+                u.tone = "amber";
+                u.statusText = "Queued (60s)";
+              } else if (res.status === 202 && data && data.status === "sent_unacked") {
+                u.tone = "amber";
+                u.statusText = "Sent (no ACK)";
+                u.errorDetail = data.message || "PC did not confirm clipboard write within 8s";
+              } else {
+                u.tone = "red";
+                u.statusText = "Failed";
+                u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+              }
+              renderUploads();
+              void saveHistoryRecord({
+                id: localId,
+                bucket: "upload",
+                kind: "image",
+                filename: u.filename,
+                size: u.size,
+                tone: u.tone,
+                statusText: u.statusText,
+                errorDetail: u.errorDetail,
+                createdAt: Date.now(),
+                blob: file,
+              });
+              setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
+            } catch (err) {
               const u = uploads.get(localId);
               if (u) {
-                u.tone = "green";
-                u.statusText = ackNames.length ? "LAN → " + ackNames.join(", ") + " ✓" : "Copied (LAN) ✓";
+                u.tone = "red";
+                u.statusText = "Failed";
+                u.errorDetail = err && err.message ? err.message : "Network upload error";
                 renderUploads();
-                void saveHistoryRecord({
-                  id: localId,
-                  bucket: "upload",
-                  kind: isImg ? "image" : "text",
-                  filename: u.filename,
-                  size: u.size,
-                  tone: u.tone,
-                  statusText: u.statusText,
-                  errorDetail: "",
-                  createdAt: Date.now(),
-                  blob: isImg ? file : null,
-                });
               }
-              continue;
-            } catch {
-              // Fall through seamlessly to Cloudflare 5G Relay
             }
           }
-
-          // 2. Fallback: Cloudflare Relay HTTPS POST /api/drop (works on 5G & restricted networks)
-          try {
-            const headers = {
-              Authorization: "Bearer " + creds.token,
-              "X-Room-Id": creds.roomId,
-              "X-Target-Device": selectedTarget,
-              "X-Source": "mobile",
-              "X-Device-Id": creds.deviceId,
-              "X-Device-Name": "iPhone",
-              "X-Filename": file.name || "photo.png",
-              "Content-Type": file.type || "application/octet-stream",
-            };
-            if (batchId) {
-              headers["X-Batch-Id"] = batchId;
-              headers["X-Batch-Index"] = String(idx);
-              headers["X-Batch-Total"] = String(valid.length);
-            }
-
-            const res = await fetch("/api/drop", {
-              method: "POST",
-              headers,
-              body: file,
-            });
-
-            let data = null;
-            try { data = await res.json(); } catch {}
-
-            const u = uploads.get(localId);
-            if (!u) continue;
-
-            if (res.ok && data && data.status === "delivered") {
-              const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
-              u.tone = "green";
-              u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
-            } else if (res.status === 202 && data && data.status === "queued") {
-              u.tone = "amber";
-              u.statusText = "Queued (60s)";
-            } else if (res.status === 202 && data && data.status === "sent_unacked") {
-              u.tone = "amber";
-              u.statusText = "Sent (no ACK)";
-              u.errorDetail = data.message || "PC did not confirm clipboard write within 8s";
-            } else {
-              u.tone = "red";
-              u.statusText = "Failed";
-              u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
-            }
-            renderUploads();
-            void saveHistoryRecord({
-              id: localId,
-              bucket: "upload",
-              kind: "image",
-              filename: u.filename,
-              size: u.size,
-              tone: u.tone,
-              statusText: u.statusText,
-              errorDetail: u.errorDetail,
-              createdAt: Date.now(),
-              blob: file,
-            });
-          } catch (err) {
-            const u = uploads.get(localId);
-            if (u) {
-              u.tone = "red";
-              u.statusText = "Failed";
-              u.errorDetail = err && err.message ? err.message : "Network upload error";
-              renderUploads();
-            }
+        } finally {
+          setTransferProgress(false, "", 0);
+          if (wakeLock) {
+            try { await wakeLock.release(); } catch {}
           }
         }
       }

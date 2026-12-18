@@ -12,11 +12,24 @@ export interface AppConfig {
   paused: boolean;
   shareSnips: boolean;
   autoStart: boolean;
+  startMinimized: boolean;
+  autoCopyReceived: boolean;
   autoResize1080p: boolean;
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
+  customPhotosFolder: string;
+  customFilesFolder: string;
+  customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
+}
+
+export interface TransferProgress {
+  active: boolean;
+  current: number;
+  total: number;
+  filename: string;
+  percent: number;
 }
 
 export interface DeviceInfo {
@@ -104,10 +117,16 @@ export interface ClipDropApi {
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
+  openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
+  getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   clearHistory: () => Promise<AppSnapshot>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
+  pickCategoryFolder: (category: "Photos" | "Files" | "Screenshots") => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
   openSaveFolder: () => Promise<{ ok: boolean; error?: string }>;
   resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: AppSnapshot }>;
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -118,6 +137,8 @@ export interface ClipDropApi {
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
   deliverLanDrop: (meta: Record<string, unknown>, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   onRtcSignal: (listener: (msg: RtcSignalMessage) => void) => () => void;
+  onViewerSelect: (listener: (dropId: string) => void) => () => void;
+  onTransferProgress: (listener: (progress: TransferProgress) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: AppSnapshot) => void) => () => void;
 }

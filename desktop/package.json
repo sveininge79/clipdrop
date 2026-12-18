@@ -1,6 +1,6 @@
 {
   "name": "clipdrop-desktop",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "description": "ClipDrop Windows 11 Electron system-tray app",
   "author": "ClipDrop",
@@ -64,7 +64,8 @@
       "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
       "shortcutName": "ClipDrop",
-      "runAfterFinish": true
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
     },
     "publish": [
       {

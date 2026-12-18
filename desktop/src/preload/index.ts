@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 export interface ClipDropBridge {
   getVersion: () => Promise<string>;
@@ -14,10 +14,16 @@ export interface ClipDropBridge {
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteHistoryItem: (dropId: string) => Promise<unknown>;
+  openViewer: (dropId: string) => Promise<{ ok: boolean }>;
+  windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
+  getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   clearHistory: () => Promise<unknown>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: unknown }>;
+  pickCategoryFolder: (category: "Photos" | "Files" | "Screenshots") => Promise<{ canceled: boolean; path?: string; snapshot?: unknown }>;
   openSaveFolder: () => Promise<{ ok: boolean; error?: string }>;
   resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: unknown }>;
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -28,6 +34,8 @@ export interface ClipDropBridge {
   setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
   deliverLanDrop: (meta: unknown, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   onRtcSignal: (listener: (msg: unknown) => void) => () => void;
+  onViewerSelect: (listener: (dropId: string) => void) => () => void;
+  onTransferProgress: (listener: (progress: unknown) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: unknown) => void) => () => void;
 }
@@ -46,10 +54,16 @@ const api: ClipDropBridge = {
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
+  deleteHistoryItem: (dropId) => ipcRenderer.invoke("clipdrop:delete-history-item", dropId),
+  openViewer: (dropId) => ipcRenderer.invoke("clipdrop:open-viewer", dropId),
+  windowControl: (action) => ipcRenderer.invoke("clipdrop:window-control", action),
+  sendFiles: (filePaths) => ipcRenderer.invoke("clipdrop:send-files", filePaths),
+  getFilePath: (file) => webUtils.getPathForFile(file),
   getHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image", dropId),
   saveHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:save-history-image", dropId),
   clearHistory: () => ipcRenderer.invoke("clipdrop:clear-history"),
   pickSaveFolder: () => ipcRenderer.invoke("clipdrop:pick-save-folder"),
+  pickCategoryFolder: (category) => ipcRenderer.invoke("clipdrop:pick-category-folder", category),
   openSaveFolder: () => ipcRenderer.invoke("clipdrop:open-save-folder"),
   resetSaveFolder: () => ipcRenderer.invoke("clipdrop:reset-save-folder"),
   showInFolder: (dropId) => ipcRenderer.invoke("clipdrop:show-in-folder", dropId),
@@ -66,6 +80,24 @@ const api: ClipDropBridge = {
     ipcRenderer.on("clipdrop:rtc-signal", handler);
     return () => {
       ipcRenderer.removeListener("clipdrop:rtc-signal", handler);
+    };
+  },
+  onViewerSelect: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, dropId: string) => {
+      listener(dropId);
+    };
+    ipcRenderer.on("clipdrop:viewer-select", handler);
+    return () => {
+      ipcRenderer.removeListener("clipdrop:viewer-select", handler);
+    };
+  },
+  onTransferProgress: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: unknown) => {
+      listener(progress);
+    };
+    ipcRenderer.on("clipdrop:transfer-progress", handler);
+    return () => {
+      ipcRenderer.removeListener("clipdrop:transfer-progress", handler);
     };
   },
   quit: () => ipcRenderer.invoke("clipdrop:quit"),
