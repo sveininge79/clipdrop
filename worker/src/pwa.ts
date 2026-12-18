@@ -414,6 +414,78 @@ export const PWA_HTML = `<!doctype html>
       transform: scale(2.2);
       cursor: zoom-out;
     }
+    .history-filter-bar {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .history-filter-pill {
+      flex: 1; min-width: 78px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 7px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .history-filter-pill.active {
+      background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.65); color: #e0f2fe;
+    }
+    .history-filter-count {
+      font-size: 11px; padding: 0 5px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16); color: inherit;
+    }
+    .history-filter-pill.active .history-filter-count {
+      background: rgba(56, 189, 248, 0.25); color: #7dd3fc;
+    }
+    .history-grid {
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .feed-card {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+    }
+    .feed-card img {
+      width: 100%; height: 220px; object-fit: cover;
+      background: #06090f; display: block;
+    }
+    .feed-actions {
+      display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+    }
+    .dashboard-layout {
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .tab-tablet-label { display: none; }
+    @media (min-width: 768px) {
+      .app {
+        max-width: 1100px;
+        min-height: 100vh;
+        padding: 18px 24px 36px;
+      }
+      .tabs {
+        grid-template-columns: repeat(2, minmax(120px, 180px));
+        justify-content: flex-start;
+        width: fit-content;
+      }
+      .tab-mobile-only { display: none !important; }
+      .tab-phone-label { display: none; }
+      .tab-tablet-label { display: inline; }
+      .dashboard-layout.workspace-active {
+        display: grid;
+        grid-template-columns: minmax(340px, 410px) minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      .dashboard-layout.workspace-active #tab-send,
+      .dashboard-layout.workspace-active #tab-history {
+        display: flex !important;
+      }
+      .mobile-only-card { display: none !important; }
+      .history-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+        gap: 12px;
+      }
+      .feed-card img {
+        height: 175px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -514,78 +586,99 @@ export const PWA_HTML = `<!doctype html>
     <!-- Paired Main View -->
     <div id="pairedView" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
       <nav class="tabs">
-        <button class="tab active" data-tab="send">Send</button>
-        <button class="tab" data-tab="feed">From PC <span id="feedBadge"></span></button>
+        <button class="tab active" data-tab="send">
+          <span class="tab-phone-label">Send</span>
+          <span class="tab-tablet-label">Workspace</span>
+        </button>
+        <button class="tab tab-mobile-only" data-tab="history">History <span id="historyTabBadge"></span></button>
         <button class="tab" data-tab="shortcut">Shortcut</button>
       </nav>
 
-      <!-- SEND TAB -->
-      <section id="tab-send" style="display:flex; flex-direction:column; gap:12px;">
-        <div class="card">
-          <h2>Target Windows PC</h2>
-          <div id="targetPills" class="targets"></div>
-        </div>
+      <div id="dashboardLayout" class="dashboard-layout workspace-active">
+        <!-- SEND PANEL (Left Column on iPad / Tablet) -->
+        <section id="tab-send" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card">
+            <h2>Target Device</h2>
+            <div id="targetPills" class="targets"></div>
+          </div>
 
-        <label id="dropZone" class="drop-zone">
-          <input id="fileInput" type="file" accept="image/*" multiple class="hidden" />
-          <div class="drop-icon">📸</div>
-          <div class="drop-title">Tap to Send Photos or Screenshots</div>
-          <div class="muted">Supports batch camera-roll uploads • Instant Ctrl+V on Windows</div>
-        </label>
-
-        <div style="display:flex; gap:8px;">
-          <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:13px 12px; font-size:14px;">
-            📋 Paste &amp; Send
-          </button>
-          <label class="btn" style="flex:1; padding:13px 10px; font-size:14px; text-align:center; cursor:pointer;">
-            <input id="anyFileInput" type="file" multiple class="hidden" />
-            📄 Files
+          <label id="dropZone" class="drop-zone">
+            <input id="fileInput" type="file" accept="image/*" multiple class="hidden" />
+            <div class="drop-icon">📸</div>
+            <div class="drop-title">Tap to Send Photos or Screenshots</div>
+            <div class="muted">Send between iPhone, iPad, Android &amp; Windows • Batch uploads supported</div>
           </label>
-        </div>
 
-        <div class="card">
-          <h2>Send Text or Link</h2>
-          <div style="display:flex; flex-direction:column; gap:8px;">
-            <textarea id="textDropInput" class="input" rows="2" placeholder="Paste a URL or text snippet to send to your PC…" style="resize:vertical; font-family:inherit;"></textarea>
-            <div style="display:flex; gap:8px;">
-              <button id="pasteAndSendBtn" class="btn btn-primary" style="flex:1;">Paste &amp; Send</button>
-              <button id="sendTextBtn" class="btn" style="flex:1;">Send Text</button>
+          <div style="display:flex; gap:8px;">
+            <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:13px 12px; font-size:14px;">
+              📋 Paste &amp; Send
+            </button>
+            <label class="btn" style="flex:1; padding:13px 10px; font-size:14px; text-align:center; cursor:pointer;">
+              <input id="anyFileInput" type="file" multiple class="hidden" />
+              📄 Files
+            </label>
+          </div>
+
+          <div class="card">
+            <h2>Send Text or Link</h2>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <textarea id="textDropInput" class="input" rows="2" placeholder="Paste a URL or text snippet to send to your devices…" style="resize:vertical; font-family:inherit;"></textarea>
+              <div style="display:flex; gap:8px;">
+                <button id="pasteAndSendBtn" class="btn btn-primary" style="flex:1;">Paste &amp; Send</button>
+                <button id="sendTextBtn" class="btn" style="flex:1;">Send Text</button>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div id="transferProgressBox" class="card hidden" style="padding:10px 14px;">
-          <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
-            <span id="transferProgressLabel" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Sending…</span>
-            <span id="transferProgressPct" style="color:var(--accent); font-weight:600;">0%</span>
+          <div id="transferProgressBox" class="card hidden" style="padding:10px 14px;">
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;">
+              <span id="transferProgressLabel" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Sending…</span>
+              <span id="transferProgressPct" style="color:var(--accent); font-weight:600;">0%</span>
+            </div>
+            <div style="height:6px; border-radius:99px; background:#1e293b; overflow:hidden;">
+              <div id="transferProgressFill" style="width:0%; height:100%; background:var(--accent); transition:width 0.12s ease;"></div>
+            </div>
           </div>
-          <div style="height:6px; border-radius:99px; background:#1e293b; overflow:hidden;">
-            <div id="transferProgressFill" style="width:0%; height:100%; background:var(--accent); transition:width 0.12s ease;"></div>
-          </div>
-        </div>
 
-        <div id="uploadsCard" class="card hidden">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <h2 style="margin:0;">Recent Transfers</h2>
-            <button id="clearUploadsHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+          <div id="uploadsCard" class="card hidden mobile-only-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <h2 style="margin:0;">Recent Transfers</h2>
+              <button id="clearUploadsHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+            </div>
+            <div id="uploadsList" class="list"></div>
           </div>
-          <div id="uploadsList" class="list"></div>
-        </div>
-      </section>
+        </section>
 
-      <!-- FROM PC LIVE FEED TAB -->
-      <section id="tab-feed" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div id="feedHeaderBar" class="hidden" style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="muted">Saved locally on this phone</span>
-          <button id="clearFeedHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
-        </div>
-        <div id="feedEmpty" class="card" style="text-align:center; padding:28px 16px;">
-          <div style="font-size:30px; margin-bottom:6px;">🖥️</div>
-          <div style="font-weight:600; margin-bottom:4px;">No PC Snips Yet</div>
-          <div class="muted">Screenshots taken with <strong>Win+Shift+S</strong> on your Windows PCs will appear here live so you can tap to save them.</div>
-        </div>
-        <div id="feedList" class="list"></div>
-      </section>
+        <!-- UNIFIED PERSISTENT HISTORY PANEL (Right Column on iPad / Tablet) -->
+        <section id="tab-history" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div>
+                <h2 style="margin:0;">History <span id="historyHeaderCount" class="muted" style="font-weight:500;"></span></h2>
+                <div class="muted" style="font-size:12px;">Saved locally in IndexedDB &amp; synced with your room</div>
+              </div>
+              <button id="clearFeedHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+            </div>
+            <div class="history-filter-bar" role="tablist" aria-label="Filter history">
+              <button id="histFilterAll" class="history-filter-pill active" type="button" data-filter="all">
+                All <span id="histCountAll" class="history-filter-count">0</span>
+              </button>
+              <button id="histFilterReceived" class="history-filter-pill" type="button" data-filter="received">
+                Received <span id="histCountReceived" class="history-filter-count">0</span>
+              </button>
+              <button id="histFilterSent" class="history-filter-pill" type="button" data-filter="sent">
+                Sent <span id="histCountSent" class="history-filter-count">0</span>
+              </button>
+            </div>
+          </div>
+          <div id="historyEmpty" class="card" style="text-align:center; padding:32px 16px;">
+            <div style="font-size:30px; margin-bottom:6px;">🗂️</div>
+            <div id="historyEmptyTitle" style="font-weight:600; margin-bottom:4px;">No Drops Yet</div>
+            <div id="historyEmptySub" class="muted">Photos, files, text, and Windows <strong>Win+Shift+S</strong> snips sent between your devices will appear here automatically.</div>
+          </div>
+          <div id="historyList" class="history-grid"></div>
+        </section>
+      </div>
 
       <!-- SHORTCUT & PLATFORM SETUP TAB -->
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
@@ -709,7 +802,7 @@ export const PWA_HTML = `<!doctype html>
       const SHARE_CACHE = "clipdrop-share-v1";
       const HISTORY_DB_NAME = "clipdrop-history-db";
       const HISTORY_STORE_NAME = "items";
-      const MAX_HISTORY_RECORDS = 50;
+      const MAX_HISTORY_RECORDS = 30;
       const ICLOUD_SHORTCUT_URL = "${ICLOUD_SHORTCUT_URL}";
       const enc = new TextEncoder();
       const dec = new TextDecoder();
@@ -722,8 +815,9 @@ export const PWA_HTML = `<!doctype html>
       let pingTimer = null;
       let devices = [];
       let selectedTarget = "all";
+      let historyFilter = "all"; // "all" | "received" | "sent"
       const uploads = new Map();
-      const feedItems = [];
+      const historyItems = [];
       const inFlight = new Map();
       // WebRTC Local LAN P2P peers: desktopDeviceId -> { pc, dc, open, connecting, remoteDescSet, pendingIce, timer, pendingAcks }
       const lanPeers = new Map();
@@ -1289,34 +1383,42 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
+      function getOtherOnlineDevices() {
+        const selfId = creds ? creds.deviceId : "";
+        return devices.filter((d) => d.deviceId !== selfId);
+      }
+
       function renderTargets() {
         const container = $("targetPills");
-        const pcs = devices.filter((d) => d.role === "desktop");
-        if (selectedTarget !== "all" && !pcs.some((p) => p.deviceId === selectedTarget)) {
+        const others = getOtherOnlineDevices();
+        if (selectedTarget !== "all" && !others.some((d) => d.deviceId === selectedTarget)) {
           selectedTarget = "all";
         }
 
+        const activeOthers = others.filter((d) => !(d.role === "desktop" && d.paused));
         container.innerHTML = "";
 
         const allBtn = document.createElement("button");
         allBtn.className = "target-pill" + (selectedTarget === "all" ? " selected" : "");
-        allBtn.textContent = "All Online PCs (" + pcs.filter((p) => !p.paused).length + ")";
+        allBtn.textContent = "All Online Devices (" + activeOthers.length + ")";
         allBtn.onclick = () => { selectedTarget = "all"; renderTargets(); updateTransportBadge(); };
         container.appendChild(allBtn);
 
-        for (const pc of pcs) {
+        for (const dev of others) {
           const btn = document.createElement("button");
-          btn.className = "target-pill" + (selectedTarget === pc.deviceId ? " selected" : "") + (pc.paused ? " paused" : "");
-          btn.textContent = "💻 " + pc.deviceName + (pc.paused ? " (Paused)" : "");
-          btn.onclick = () => { selectedTarget = pc.deviceId; renderTargets(); updateTransportBadge(); };
+          const isPaused = dev.role === "desktop" && dev.paused;
+          btn.className = "target-pill" + (selectedTarget === dev.deviceId ? " selected" : "") + (isPaused ? " paused" : "");
+          const iconHtml = dev.role === "desktop" ? "💻" : getDeviceIconHtml(dev.deviceName);
+          btn.innerHTML = iconHtml + " " + escapeHtml(dev.deviceName) + (isPaused ? " (Paused)" : "");
+          btn.onclick = () => { selectedTarget = dev.deviceId; renderTargets(); updateTransportBadge(); };
           container.appendChild(btn);
         }
 
-        if (pcs.length === 0) {
+        if (others.length === 0) {
           const hint = document.createElement("div");
           hint.className = "muted";
           hint.style.width = "100%";
-          hint.textContent = "No Windows PC online right now — drops will buffer for 60s until your PC wakes.";
+          hint.textContent = "No other devices online right now — drops will save to room history & buffer for 60s.";
           container.appendChild(hint);
         }
       }
@@ -1417,6 +1519,48 @@ export const PWA_HTML = `<!doctype html>
         } catch {}
       }
 
+      function upsertHistoryItem(item, persist = true) {
+        const existingIdx = historyItems.findIndex((h) => h.id === item.id);
+        if (existingIdx >= 0) {
+          const prev = historyItems[existingIdx];
+          if (prev.url && item.url && prev.url !== item.url) {
+            try { URL.revokeObjectURL(prev.url); } catch {}
+          }
+          historyItems[existingIdx] = { ...prev, ...item };
+        } else {
+          historyItems.unshift(item);
+        }
+        historyItems.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        while (historyItems.length > MAX_HISTORY_RECORDS) {
+          const evicted = historyItems.pop();
+          if (evicted && evicted.url) {
+            try { URL.revokeObjectURL(evicted.url); } catch {}
+          }
+        }
+        if (persist) {
+          const rec = historyItems.find((h) => h.id === item.id);
+          if (rec) {
+            void saveHistoryRecord({
+              id: rec.id,
+              direction: rec.direction,
+              kind: rec.kind,
+              filename: rec.filename,
+              mimeType: rec.mimeType,
+              textContent: rec.textContent || "",
+              fromDeviceName: rec.fromDeviceName || "",
+              fromRole: rec.fromRole || "mobile",
+              size: rec.size || 0,
+              tone: rec.tone || "green",
+              statusText: rec.statusText || "",
+              errorDetail: rec.errorDetail || "",
+              createdAt: rec.createdAt || Date.now(),
+              blob: rec.blob || null,
+            });
+          }
+        }
+        renderHistory();
+      }
+
       async function restorePersistedHistory() {
         const db = await openHistoryDb();
         if (!db) return;
@@ -1427,51 +1571,128 @@ export const PWA_HTML = `<!doctype html>
             req.onsuccess = () => resolve(req.result || []);
             req.onerror = () => resolve([]);
           });
-          records.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-          for (const rec of records) {
-            if (rec.bucket === "feed") {
-              if (feedItems.some((f) => f.id === rec.id)) continue;
-              const url = rec.blob ? URL.createObjectURL(rec.blob) : "";
-              feedItems.unshift({
-                id: rec.id,
-                kind: rec.kind || "image",
-                textContent: rec.textContent || "",
-                fromDeviceName: rec.fromDeviceName || "Windows PC",
-                filename: rec.filename || "snip.png",
-                mimeType: rec.mimeType || "image/png",
-                createdAt: rec.createdAt || Date.now(),
-                blob: rec.blob || null,
-                url,
-              });
-            } else if (rec.bucket === "upload") {
-              const previewUrl = rec.blob ? URL.createObjectURL(rec.blob) : "";
-              uploads.set(rec.id, {
-                id: rec.id,
-                filename: rec.filename || "photo.png",
-                size: rec.size || 0,
-                subtitle: rec.subtitle || "",
-                isUrl: Boolean(rec.isUrl),
-                previewUrl,
-                tone: rec.tone || "green",
-                statusText: rec.statusText || "Copied ✓",
-                errorDetail: rec.errorDetail || "",
-                createdAt: rec.createdAt || Date.now(),
-                blob: rec.blob || null,
-              });
-            }
+          records.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          for (const rec of records.slice(0, MAX_HISTORY_RECORDS)) {
+            if (!rec || !rec.id) continue;
+            if (historyItems.some((h) => h.id === rec.id)) continue;
+            // Support migrating older bucket ("feed" | "upload") records seamlessly
+            const direction =
+              rec.direction === "sent" || rec.direction === "received"
+                ? rec.direction
+                : rec.bucket === "upload"
+                  ? "sent"
+                  : "received";
+            const url = rec.blob ? URL.createObjectURL(rec.blob) : "";
+            const kind =
+              rec.kind === "text" || rec.kind === "file"
+                ? rec.kind
+                : rec.mimeType && !String(rec.mimeType).startsWith("image/") && !rec.blob
+                  ? "file"
+                  : "image";
+            historyItems.push({
+              id: rec.id,
+              direction,
+              kind,
+              filename: rec.filename || (kind === "text" ? "clip.txt" : "drop.png"),
+              mimeType: rec.mimeType || (kind === "text" ? "text/plain" : "image/png"),
+              textContent: rec.textContent || (kind === "text" ? rec.filename || "" : ""),
+              fromDeviceName: rec.fromDeviceName || (direction === "sent" ? getDeviceName() : "Device"),
+              fromRole: rec.fromRole || (direction === "sent" ? "mobile" : "desktop"),
+              size: rec.size || (rec.blob ? rec.blob.size : 0),
+              tone: rec.tone || "green",
+              statusText: rec.statusText || "",
+              errorDetail: rec.errorDetail || "",
+              createdAt: rec.createdAt || Date.now(),
+              blob: rec.blob || null,
+              url,
+            });
           }
-          renderUploads();
-          renderFeed();
+          historyItems.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          renderHistory();
         } catch {}
       }
 
-      async function clearPersistedHistory() {
-        for (const item of feedItems) {
-          if (item.url) URL.revokeObjectURL(item.url);
+      async function fetchCachedHistoryBlob(itemId) {
+        if (!creds) return;
+        try {
+          const res = await fetch("/api/history/" + encodeURIComponent(itemId), {
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+            },
+          });
+          if (!res.ok) return;
+          const blob = await res.blob();
+          const existing = historyItems.find((h) => h.id === itemId);
+          if (!existing) return;
+          const url = URL.createObjectURL(blob);
+          upsertHistoryItem({
+            id: itemId,
+            blob,
+            url,
+            size: blob.size,
+            loadingBlob: false,
+          }, true);
+        } catch {
+          const existing = historyItems.find((h) => h.id === itemId);
+          if (existing) {
+            existing.loadingBlob = false;
+            renderHistory();
+          }
         }
-        feedItems.length = 0;
+      }
+
+      function syncRoomHistoryFromServer(serverItems) {
+        if (!Array.isArray(serverItems) || !creds) return;
+        const toFetch = [];
+        for (const s of serverItems) {
+          if (!s || !s.id) continue;
+          const existing = historyItems.find((h) => h.id === s.id);
+          if (existing) {
+            if (s.hasBlob && s.kind !== "text" && !existing.blob && !existing.loadingBlob) {
+              existing.loadingBlob = true;
+              toFetch.push(s.id);
+            }
+            continue;
+          }
+          const direction = s.fromDeviceId === creds.deviceId ? "sent" : "received";
+          const needsBlob = Boolean(s.hasBlob && s.kind !== "text");
+          upsertHistoryItem({
+            id: s.id,
+            direction,
+            kind: s.kind || "image",
+            filename: s.filename || "drop",
+            mimeType: s.mimeType || "application/octet-stream",
+            textContent: s.textContent || "",
+            fromDeviceName: s.fromDeviceName || (s.fromRole === "desktop" ? "Windows PC" : "Mobile Device"),
+            fromRole: s.fromRole || "mobile",
+            size: s.byteLength || 0,
+            tone: "green",
+            statusText: direction === "sent" ? "Synced ✓" : "",
+            errorDetail: "",
+            createdAt: s.createdAt || Date.now(),
+            blob: null,
+            url: "",
+            loadingBlob: needsBlob,
+          }, !needsBlob);
+          if (needsBlob) toFetch.push(s.id);
+        }
+        for (const id of toFetch) {
+          void fetchCachedHistoryBlob(id);
+        }
+      }
+
+      async function clearPersistedHistory() {
+        for (const item of historyItems) {
+          if (item.url) {
+            try { URL.revokeObjectURL(item.url); } catch {}
+          }
+        }
+        historyItems.length = 0;
         for (const u of uploads.values()) {
-          if (u.previewUrl) URL.revokeObjectURL(u.previewUrl);
+          if (u.previewUrl) {
+            try { URL.revokeObjectURL(u.previewUrl); } catch {}
+          }
         }
         uploads.clear();
         const db = await openHistoryDb();
@@ -1485,39 +1706,131 @@ export const PWA_HTML = `<!doctype html>
             });
           } catch {}
         }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: "history:clear" })); } catch {}
+        }
         renderUploads();
-        renderFeed();
+        renderHistory();
         showToast("History cleared");
       }
 
-      function renderFeed() {
-        $("feedBadge").textContent = feedItems.length > 0 ? "(" + feedItems.length + ")" : "";
-        $("feedEmpty").classList.toggle("hidden", feedItems.length > 0);
-        $("feedHeaderBar").classList.toggle("hidden", feedItems.length === 0);
-        const list = $("feedList");
+      async function copyImageBlobToClipboard(blob) {
+        if (!blob) {
+          showToast("Image not available locally");
+          return;
+        }
+        if (!window.isSecureContext || !navigator.clipboard || typeof navigator.clipboard.write !== "function" || typeof ClipboardItem === "undefined") {
+          showToast("Tap Save to copy/share on this browser");
+          return;
+        }
+        try {
+          let pngBlob = blob;
+          if (blob.type !== "image/png") {
+            const bmp = await createImageBitmap(blob);
+            const canvas = document.createElement("canvas");
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+            canvas.getContext("2d").drawImage(bmp, 0, 0);
+            pngBlob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+          }
+          if (!pngBlob) throw new Error("Encode failed");
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+          showToast("Image copied ✓");
+        } catch {
+          showToast("Tap Save / Share to save image");
+        }
+      }
+
+      async function saveOrShareHistoryBlob(item) {
+        if (!item.blob || !item.url) {
+          showToast("File unavailable locally");
+          return;
+        }
+        try {
+          const file = new File([item.blob], item.filename || "clipdrop-file", {
+            type: item.mimeType || item.blob.type || "application/octet-stream",
+          });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: item.filename || "ClipDrop" });
+            return;
+          }
+        } catch (e) {
+          if (e && e.name === "AbortError") return;
+        }
+        const a = document.createElement("a");
+        a.href = item.url;
+        a.download = item.filename || "clipdrop-file";
+        a.click();
+      }
+
+      function renderHistory() {
+        const allCount = historyItems.length;
+        const recvCount = historyItems.filter((h) => h.direction !== "sent").length;
+        const sentCount = historyItems.filter((h) => h.direction === "sent").length;
+
+        $("historyTabBadge").textContent = allCount > 0 ? "(" + allCount + ")" : "";
+        $("historyHeaderCount").textContent = allCount > 0 ? "(" + allCount + ")" : "";
+        $("histCountAll").textContent = String(allCount);
+        $("histCountReceived").textContent = String(recvCount);
+        $("histCountSent").textContent = String(sentCount);
+
+        ["all", "received", "sent"].forEach((f) => {
+          const el = $("histFilter" + f.charAt(0).toUpperCase() + f.slice(1));
+          if (el) el.classList.toggle("active", historyFilter === f);
+        });
+
+        const visible = historyItems.filter((h) => {
+          if (historyFilter === "received") return h.direction !== "sent";
+          if (historyFilter === "sent") return h.direction === "sent";
+          return true;
+        });
+
+        $("historyEmpty").classList.toggle("hidden", visible.length > 0);
+        if (visible.length === 0) {
+          $("historyEmptyTitle").textContent =
+            historyFilter === "received"
+              ? "No Received Drops Yet"
+              : historyFilter === "sent"
+                ? "No Sent Drops Yet"
+                : "No Drops Yet";
+          $("historyEmptySub").textContent =
+            historyFilter === "sent"
+              ? "Photos, files, and links you send from this device will appear here."
+              : "Photos, files, text, and Windows Win+Shift+S snips sent between your devices will appear here automatically.";
+        }
+
+        const list = $("historyList");
         list.innerHTML = "";
-        for (const item of feedItems) {
+        for (const item of visible) {
           const card = document.createElement("div");
           card.className = "feed-card";
 
+          const senderIcon =
+            item.fromRole === "desktop" ? "💻" : getDeviceIconHtml(item.fromDeviceName);
+          const dirBadge =
+            item.direction === "sent"
+              ? '<span class="pill pill-' + escapeHtml(item.tone || "green") + '" style="font-size:10.5px; padding:1px 6px;">' + escapeHtml(item.statusText || "Sent") + "</span>"
+              : '<span class="pill pill-blue" style="font-size:10.5px; padding:1px 6px;">Received</span>';
+
           if (item.kind === "text") {
             const textBox = document.createElement("div");
-            textBox.style.cssText = "padding:12px 14px; background:#0b101b; font-size:13.5px; line-height:1.45; word-break:break-word; max-height:180px; overflow-y:auto; white-space:pre-wrap; border-bottom:1px solid var(--border);";
-            textBox.textContent = item.textContent;
+            textBox.style.cssText = "padding:12px 14px; background:#0b101b; font-size:13.5px; line-height:1.45; word-break:break-word; max-height:165px; overflow-y:auto; white-space:pre-wrap; border-bottom:1px solid var(--border); flex:1;";
+            textBox.textContent = item.textContent || item.filename;
             card.appendChild(textBox);
 
             const footer = document.createElement("div");
             footer.className = "feed-footer";
             const info = document.createElement("div");
+            info.style.minWidth = "0";
             info.innerHTML =
-              '<div style="font-weight:600; font-size:13.5px;">💻 ' +
-              escapeHtml(item.fromDeviceName) +
-              '</div><div class="muted" style="font-size:12px;">' +
+              '<div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>' +
+              senderIcon + " " + escapeHtml(item.fromDeviceName) +
+              "</span> " + dirBadge + '</div><div class="muted" style="font-size:11.5px; margin-top:2px;">' +
               new Date(item.createdAt).toLocaleTimeString() +
               "</div>";
 
             const actions = document.createElement("div");
-            actions.style.cssText = "display:flex; gap:6px;";
+            actions.className = "feed-actions";
             if (isHttpUrl(item.textContent)) {
               const openLink = document.createElement("a");
               openLink.href = item.textContent.trim();
@@ -1525,13 +1838,13 @@ export const PWA_HTML = `<!doctype html>
               openLink.rel = "noopener noreferrer";
               openLink.className = "btn btn-sm";
               openLink.style.textDecoration = "none";
-              openLink.textContent = "Open Link";
+              openLink.textContent = "Open ↗";
               actions.appendChild(openLink);
             }
             const copyBtn = document.createElement("button");
             copyBtn.className = "btn btn-sm btn-primary";
             copyBtn.textContent = "Copy";
-            copyBtn.onclick = () => copyText(item.textContent, "Text");
+            copyBtn.onclick = () => copyText(item.textContent || item.filename, "Text");
             actions.appendChild(copyBtn);
 
             footer.append(info, actions);
@@ -1540,42 +1853,53 @@ export const PWA_HTML = `<!doctype html>
             continue;
           }
 
-          const img = document.createElement("img");
-          img.src = item.url;
-          img.style.cursor = "zoom-in";
-          img.onclick = () => openLightbox(item.url, item.filename || item.fromDeviceName);
+          if (item.kind === "image" && item.url) {
+            const img = document.createElement("img");
+            img.src = item.url;
+            img.alt = item.filename || "Drop image";
+            img.style.cursor = "zoom-in";
+            img.onclick = () => openLightbox(item.url, item.filename || item.fromDeviceName);
+            card.appendChild(img);
+          } else {
+            const fileTile = document.createElement("div");
+            fileTile.style.cssText = "height:140px; padding:14px; background:#0b101b; border-bottom:1px solid var(--border); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; text-align:center;";
+            fileTile.innerHTML =
+              '<div style="font-size:28px;">' + (item.loadingBlob ? "⏳" : item.kind === "image" ? "🖼️" : "📄") + "</div>" +
+              '<div style="font-size:12.5px; font-weight:600; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.filename) + "</div>" +
+              '<div class="muted" style="font-size:11.5px;">' + (item.loadingBlob ? "Loading preview…" : Math.max(1, Math.round((item.size || 0) / 1024)) + " KB") + "</div>";
+            card.appendChild(fileTile);
+          }
+
           const footer = document.createElement("div");
           footer.className = "feed-footer";
           const info = document.createElement("div");
+          info.style.minWidth = "0";
           info.innerHTML =
-            '<div style="font-weight:600; font-size:13.5px;">💻 ' +
-            escapeHtml(item.fromDeviceName) +
-            '</div><div class="muted" style="font-size:12px;">' +
-            new Date(item.createdAt).toLocaleTimeString() +
+            '<div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>' +
+            senderIcon + " " + escapeHtml(item.fromDeviceName) +
+            "</span> " + dirBadge + '</div><div class="muted" style="font-size:11.5px; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
+            escapeHtml(item.filename) + " • " + new Date(item.createdAt).toLocaleTimeString() +
             "</div>";
 
-          const saveBtn = document.createElement("button");
-          saveBtn.className = "btn btn-sm btn-primary";
-          saveBtn.textContent = "Save / Share";
-          saveBtn.onclick = async () => {
-            try {
-              const file = new File([item.blob], item.filename || "clipdrop-snip.png", {
-                type: item.mimeType || "image/png",
-              });
-              if (navigator.canShare && navigator.canShare({ files: [file] })) {
-                await navigator.share({ files: [file], title: "ClipDrop Snip" });
-                return;
-              }
-            } catch (e) {
-              if (e && e.name === "AbortError") return;
-            }
-            const a = document.createElement("a");
-            a.href = item.url;
-            a.download = item.filename || "clipdrop-snip.png";
-            a.click();
-          };
-          footer.append(info, saveBtn);
-          card.append(img, footer);
+          const actions = document.createElement("div");
+          actions.className = "feed-actions";
+          if (item.kind === "image" && item.blob) {
+            const copyBtn = document.createElement("button");
+            copyBtn.className = "btn btn-sm";
+            copyBtn.textContent = "Copy";
+            copyBtn.onclick = () => void copyImageBlobToClipboard(item.blob);
+            actions.appendChild(copyBtn);
+          }
+          if (item.blob && item.url) {
+            const saveBtn = document.createElement("button");
+            saveBtn.className = "btn btn-sm btn-primary";
+            saveBtn.textContent = "Save";
+            saveBtn.onclick = () => void saveOrShareHistoryBlob(item);
+            actions.appendChild(saveBtn);
+          }
+
+          footer.append(info, actions);
+          card.appendChild(footer);
           list.appendChild(card);
         }
       }
@@ -1663,6 +1987,8 @@ export const PWA_HTML = `<!doctype html>
             devices = msg.devices || [];
             renderTargets();
             attemptLanPeeringForOnlinePcs();
+          } else if (msg.type === "history_sync") {
+            syncRoomHistoryFromServer(msg.items || []);
           } else if (msg.type === "rtc-answer" || msg.type === "rtc-ice") {
             void handleIncomingRtcSignal(msg);
           } else if (msg.type === "drop:start") {
@@ -1675,59 +2001,60 @@ export const PWA_HTML = `<!doctype html>
             const entry = inFlight.get(msg.dropId);
             inFlight.delete(msg.dropId);
             if (!entry || entry.received !== entry.chunks.length) return;
+            // Always send ACK back to the relay so iPhone <-> iPad / PC confirms delivery immediately
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: "drop:ack", dropId: entry.meta.dropId, status: "saved" }));
+              } catch {}
+            }
             // Deduplicate replayed items by ID on WebSocket reconnect
-            if (feedItems.some((f) => f.id === entry.meta.dropId)) return;
+            const existingRec = historyItems.find((h) => h.id === entry.meta.dropId);
+            if (existingRec && (existingRec.kind === "text" || existingRec.blob)) return;
             const mime = (entry.meta.mimeType || "image/png").toLowerCase();
             const createdAt = entry.meta.createdAt || Date.now();
+            const fromRole = entry.meta.source === "desktop" ? "desktop" : "mobile";
+            const fromName = entry.meta.fromDeviceName || (fromRole === "desktop" ? "Windows PC" : "Mobile Device");
             if (mime.startsWith("text/")) {
               const totalLen = entry.chunks.reduce((s, c) => s + c.byteLength, 0);
               const combined = new Uint8Array(totalLen);
               let off = 0;
               for (const c of entry.chunks) { combined.set(c, off); off += c.byteLength; }
               const textContent = dec.decode(combined);
-              const item = {
+              upsertHistoryItem({
                 id: entry.meta.dropId,
+                direction: "received",
                 kind: "text",
+                filename: entry.meta.filename || "clip.txt",
+                mimeType: entry.meta.mimeType || "text/plain; charset=utf-8",
                 textContent,
-                fromDeviceName: entry.meta.fromDeviceName || "Windows PC",
+                fromDeviceName: fromName,
+                fromRole,
+                size: totalLen,
                 createdAt,
-              };
-              feedItems.unshift(item);
-              if (feedItems.length > MAX_HISTORY_RECORDS) feedItems.pop();
-              void saveHistoryRecord({ ...item, bucket: "feed" });
-              renderFeed();
-              showToast("New text from " + item.fromDeviceName);
+                blob: null,
+                url: "",
+              }, true);
+              showToast("New text from " + fromName);
               return;
             }
-            const blob = new Blob(entry.chunks, { type: entry.meta.mimeType || "image/png" });
+            const isImg = mime.startsWith("image/");
+            const blob = new Blob(entry.chunks, { type: entry.meta.mimeType || "application/octet-stream" });
             const url = URL.createObjectURL(blob);
-            const item = {
+            upsertHistoryItem({
               id: entry.meta.dropId,
-              kind: "image",
-              fromDeviceName: entry.meta.fromDeviceName || "Windows PC",
-              filename: entry.meta.filename || "snip.png",
-              mimeType: entry.meta.mimeType || "image/png",
+              direction: "received",
+              kind: isImg ? "image" : "file",
+              fromDeviceName: fromName,
+              fromRole,
+              filename: entry.meta.filename || (isImg ? "drop.png" : "file"),
+              mimeType: entry.meta.mimeType || "application/octet-stream",
+              size: blob.size,
               createdAt,
               blob,
               url,
-            };
-            feedItems.unshift(item);
-            if (feedItems.length > MAX_HISTORY_RECORDS) {
-              const removed = feedItems.pop();
-              if (removed && removed.url) URL.revokeObjectURL(removed.url);
-            }
-            void saveHistoryRecord({
-              id: item.id,
-              bucket: "feed",
-              kind: "image",
-              fromDeviceName: item.fromDeviceName,
-              filename: item.filename,
-              mimeType: item.mimeType,
-              createdAt: item.createdAt,
-              blob,
-            });
-            renderFeed();
-            showToast("New snip from " + item.fromDeviceName);
+              loadingBlob: false,
+            }, true);
+            showToast((isImg ? "New photo from " : "New file from ") + fromName);
           }
         };
 
@@ -1786,9 +2113,13 @@ export const PWA_HTML = `<!doctype html>
             });
             renderUploads();
 
-            // 1. Prefer direct WebRTC Local LAN DataChannel when open (Full Original Resolution, zero Cloud limits)
+            // 1. Prefer direct WebRTC Local LAN DataChannel when ALL online targets are LAN-connected PCs
             const activeLan = getActiveLanPeersForTarget();
-            if (activeLan.length > 0) {
+            const otherMobilesOnline = getOtherOnlineDevices().some((d) => d.role === "mobile");
+            const canUsePureLan =
+              activeLan.length > 0 &&
+              (selectedTarget !== "all" || !otherMobilesOnline);
+            if (canUsePureLan) {
               try {
                 const rawBytes = new Uint8Array(await file.arrayBuffer());
                 const ackNames = [];
@@ -1814,18 +2145,22 @@ export const PWA_HTML = `<!doctype html>
                   u.tone = "green";
                   u.statusText = ackNames.length ? "LAN → " + ackNames.join(", ") + " ✓" : "Copied (LAN) ✓";
                   renderUploads();
-                  void saveHistoryRecord({
+                  upsertHistoryItem({
                     id: localId,
-                    bucket: "upload",
-                    kind: isImg ? "image" : "text",
+                    direction: "sent",
+                    kind: isImg ? "image" : "file",
                     filename: u.filename,
+                    mimeType: file.type || "application/octet-stream",
+                    fromDeviceName: getDeviceName(),
+                    fromRole: "mobile",
                     size: u.size,
                     tone: u.tone,
                     statusText: u.statusText,
                     errorDetail: "",
                     createdAt: Date.now(),
-                    blob: isImg ? file : null,
-                  });
+                    blob: file,
+                    url: previewUrl || URL.createObjectURL(file),
+                  }, true);
                 }
                 setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
                 continue;
@@ -1867,32 +2202,37 @@ export const PWA_HTML = `<!doctype html>
               if (res.ok && data && data.status === "delivered") {
                 const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
                 u.tone = "green";
-                u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+                u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
               } else if (res.status === 202 && data && data.status === "queued") {
                 u.tone = "amber";
-                u.statusText = "Queued (60s)";
+                u.statusText = "Saved to Room";
               } else if (res.status === 202 && data && data.status === "sent_unacked") {
                 u.tone = "amber";
                 u.statusText = "Sent (no ACK)";
-                u.errorDetail = data.message || "PC did not confirm clipboard write within 8s";
+                u.errorDetail = data.message || "Target did not confirm within 8s";
               } else {
                 u.tone = "red";
                 u.statusText = "Failed";
                 u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
               }
               renderUploads();
-              void saveHistoryRecord({
-                id: localId,
-                bucket: "upload",
-                kind: "image",
+              const finalId = (data && data.dropId) || localId;
+              upsertHistoryItem({
+                id: finalId,
+                direction: "sent",
+                kind: isImg ? "image" : "file",
                 filename: u.filename,
+                mimeType: file.type || "application/octet-stream",
+                fromDeviceName: getDeviceName(),
+                fromRole: "mobile",
                 size: u.size,
                 tone: u.tone,
                 statusText: u.statusText,
                 errorDetail: u.errorDetail,
                 createdAt: Date.now(),
                 blob: file,
-              });
+                url: previewUrl || URL.createObjectURL(file),
+              }, true);
               setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
             } catch (err) {
               const u = uploads.get(localId);
@@ -1958,29 +2298,34 @@ export const PWA_HTML = `<!doctype html>
           if (res.ok && data && data.status === "delivered") {
             const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
             u.tone = "green";
-            u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+            u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
           } else if (res.status === 202 && data && data.status === "queued") {
             u.tone = "amber";
-            u.statusText = "Queued (60s)";
+            u.statusText = "Saved to Room";
           } else {
             u.tone = "red";
             u.statusText = "Failed";
             u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
           }
           renderUploads();
-          void saveHistoryRecord({
-            id: localId,
-            bucket: "upload",
+          const finalId = (data && data.dropId) || localId;
+          upsertHistoryItem({
+            id: finalId,
+            direction: "sent",
             kind: "text",
             filename: u.filename,
+            mimeType: "text/plain; charset=utf-8",
+            textContent: text,
+            fromDeviceName: getDeviceName(),
+            fromRole: "mobile",
             size: u.size,
-            subtitle: u.subtitle,
-            isUrl: u.isUrl,
             tone: u.tone,
             statusText: u.statusText,
             errorDetail: u.errorDetail,
             createdAt: Date.now(),
-          });
+            blob: null,
+            url: "",
+          }, true);
         } catch (err) {
           const u = uploads.get(localId);
           if (u) {
@@ -1997,9 +2342,21 @@ export const PWA_HTML = `<!doctype html>
         btn.addEventListener("click", () => {
           const target = btn.dataset.tab;
           document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
-          ["send", "feed", "shortcut"].forEach((name) => {
-            $("tab-" + name).classList.toggle("hidden", name !== target);
-          });
+          const isShortcut = target === "shortcut";
+          $("dashboardLayout").classList.toggle("hidden", isShortcut);
+          $("dashboardLayout").classList.toggle("workspace-active", !isShortcut);
+          $("tab-shortcut").classList.toggle("hidden", !isShortcut);
+          if (!isShortcut) {
+            $("tab-send").classList.toggle("hidden", target !== "send");
+            $("tab-history").classList.toggle("hidden", target !== "history");
+          }
+        });
+      });
+
+      document.querySelectorAll(".history-filter-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          historyFilter = btn.dataset.filter || "all";
+          renderHistory();
         });
       });
 

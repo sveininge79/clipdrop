@@ -104,13 +104,18 @@ export interface RtcIceMessage {
 
 export type RtcSignalMessage = RtcOfferMessage | RtcAnswerMessage | RtcIceMessage;
 
+export interface HistoryClearMessage {
+  type: "history:clear";
+}
+
 export type ClientControlMessage =
   | AuthMessage
   | DeviceUpdateMessage
   | DropStartMessage
   | DropEndMessage
   | DropAckMessage
-  | RtcSignalMessage;
+  | RtcSignalMessage
+  | HistoryClearMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> Client JSON Control Messages
@@ -158,6 +163,25 @@ export interface ErrorMessage {
   dropId?: string;
 }
 
+export interface RoomHistorySyncItem {
+  id: string;
+  kind: "image" | "text" | "file";
+  mimeType: string;
+  filename: string;
+  textContent?: string;
+  byteLength: number;
+  fromDeviceId: string;
+  fromDeviceName: string;
+  fromRole: DeviceRole;
+  createdAt: number;
+  hasBlob: boolean;
+}
+
+export interface HistorySyncMessage {
+  type: "history_sync";
+  items: RoomHistorySyncItem[];
+}
+
 export type ServerControlMessage =
   | AuthOkMessage
   | AuthErrorMessage
@@ -165,6 +189,7 @@ export type ServerControlMessage =
   | RelayedDropStartMessage
   | DropEndMessage
   | DropStatusMessage
+  | HistorySyncMessage
   | ErrorMessage
   | RtcSignalMessage;
 

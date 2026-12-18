@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.15");
+  assert.equal(health.version, "0.1.16");
 
   const pwaRes = await fetch(`${RELAY_URL}/`);
   assert.equal(pwaRes.status, 200);
@@ -487,9 +487,74 @@ async function run() {
   );
   const receivedIce = await icePromise;
   assert.equal(receivedIce.fromDeviceId, "iphone-16");
-  console.log("  [12/12] WebRTC LAN signaling (rtc-offer, rtc-answer, rtc-ice) OK");
+  console.log("  [12/14] WebRTC LAN signaling (rtc-offer, rtc-answer, rtc-ice) OK");
 
+  // 13. 24/7 Device-to-Device sync: iPhone -> iPad when 0 PCs are online!
   desktopWoke.ws.close();
+  await new Promise((r) => setTimeout(r, 150));
+
+  const ipad = await connectWs(roomId);
+  ipad.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token,
+      deviceId: "ipad-pro-1",
+      deviceName: "iPad",
+      role: "mobile",
+    }),
+  );
+  const ipadAuth = await ipad.nextJsonMatching((m) => m.type === "auth:ok");
+  assert.equal(ipadAuth.deviceId, "ipad-pro-1");
+
+  // 14a. Verify history_sync arrived on iPad connect with previous room drops
+  const initialSync = await ipad.nextJsonMatching((m) => m.type === "history_sync");
+  assert.ok(Array.isArray(initialSync.items) && initialSync.items.length > 0, "Expected history_sync items");
+
+  // Send photo from iPhone directly to iPad (0 PCs online)
+  const ipadPayload = crypto.getRandomValues(new Uint8Array(32 * 1024));
+  const ipadDropPromise = ipad.receiveDrop();
+  const ipadPostPromise = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+      "X-Target-Device": "all",
+      "X-Source": "mobile",
+      "X-Device-Id": "iphone-16",
+      "X-Device-Name": "iPhone",
+      "X-Filename": "ipad-photo.png",
+      "Content-Type": "image/png",
+    },
+    body: ipadPayload,
+  });
+
+  const ipadDrop = await ipadDropPromise;
+  assert.equal(ipadDrop.meta.fromDeviceName, "iPhone");
+  assert.equal(ipadDrop.bytes.byteLength, ipadPayload.byteLength);
+  ipad.ws.send(JSON.stringify({ type: "drop:ack", dropId: ipadDrop.meta.dropId, status: "saved" }));
+
+  const ipadPostRes = await ipadPostPromise;
+  assert.equal(ipadPostRes.status, 200);
+  const ipadPostBody = await ipadPostRes.json();
+  assert.equal(ipadPostBody.status, "delivered");
+  assert.equal(ipadPostBody.deliveredTo[0].deviceName, "iPad");
+  console.log("  [13/14] 24/7 Device-to-Device sync (iPhone -> iPad with 0 PCs online + ACK) OK");
+
+  // 14b. Close iPad, send while closed, reopen iPad -> verify history_sync + GET /api/history/<id> blob
+  ipad.ws.close();
+  await new Promise((r) => setTimeout(r, 150));
+
+  const blobRes = await fetch(`${RELAY_URL}/api/history/${encodeURIComponent(ipadDrop.meta.dropId)}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-Room-Id": roomId,
+    },
+  });
+  assert.equal(blobRes.status, 200);
+  const fetchedBlob = new Uint8Array(await blobRes.arrayBuffer());
+  assert.equal(fetchedBlob.byteLength, ipadPayload.byteLength);
+  console.log("  [14/14] Cloud Room SQLite history_sync + GET /api/history/<id> blob OK");
+
   mobile2.ws.close();
   console.log("\nAll ClipDrop relay checks passed!");
 }

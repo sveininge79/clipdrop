@@ -20,9 +20,13 @@ import {
   type DropAckMessage,
   type DropStartMessage,
   type RelayedDropStartMessage,
+  type RoomHistorySyncItem,
   type RtcSignalMessage,
   type ServerControlMessage,
 } from "./protocol";
+
+const MAX_ROOM_HISTORY_ITEMS = 20;
+const MAX_SQLITE_BLOB_BYTES = 1_500_000; // 1.5 MiB cap per SQLite cached blob (safely under 2 MiB DO row limit)
 
 interface SocketAttachment {
   authenticated: boolean;
@@ -80,7 +84,21 @@ export class RoomDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS room_meta (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
-        )
+        );
+        CREATE TABLE IF NOT EXISTS room_history (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          text_content TEXT,
+          byte_length INTEGER NOT NULL,
+          from_device_id TEXT NOT NULL,
+          from_device_name TEXT NOT NULL,
+          from_role TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          payload BLOB
+        );
+        CREATE INDEX IF NOT EXISTS idx_room_history_created ON room_history (created_at DESC);
       `);
     });
   }
@@ -102,6 +120,11 @@ export class RoomDO extends DurableObject<Env> {
 
     if (request.method === "GET" && url.pathname.endsWith("/status")) {
       return this.handleRoomStatus(request);
+    }
+
+    const historyBlobMatch = /^\/api\/history\/([a-zA-Z0-9_-]{4,80})$/.exec(url.pathname);
+    if (request.method === "GET" && historyBlobMatch) {
+      return this.handleHistoryBlobFetch(request, historyBlobMatch[1]);
     }
 
     if (request.method === "POST" && url.pathname === "/pin/store") {
@@ -304,6 +327,9 @@ export class RoomDO extends DurableObject<Env> {
       case "rtc-ice":
         this.handleRtcSignal(att, msg);
         break;
+      case "history:clear":
+        this.handleHistoryClear();
+        break;
       default:
         this.sendJson(ws, {
           type: "error",
@@ -399,8 +425,14 @@ export class RoomDO extends DurableObject<Env> {
 
     this.broadcastPresence();
 
-    // If a desktop just reconnected and is not paused, flush any matching 60s buffered drops
-    if (att.role === "desktop" && !att.paused) {
+    // Sync the last 20 room history items so reopened phones/tablets pull missed drops immediately
+    this.sendJson(ws, {
+      type: "history_sync",
+      items: this.listRoomHistory(),
+    });
+
+    // Flush any matching 60s buffered drops for any unpaused device (desktop or mobile)
+    if (!att.paused) {
       this.flushBufferedDropsForDevice(ws, att);
     }
   }
@@ -576,9 +608,15 @@ export class RoomDO extends DurableObject<Env> {
     senderWs: WebSocket | null,
     senderAtt: SocketAttachment | null,
   ): Promise<{ deliveredNow: number; queuedFor: string[] }> {
+    const fromRole: DeviceRole =
+      senderAtt?.role ?? (meta.source === "desktop" ? "desktop" : "mobile");
+
+    // Persist in SQLite room_history (last 20 drops) so offline phones/tablets sync on reopen
+    this.recordRoomHistory(meta, chunks, byteLength, fromRole);
+
     const targets = this.resolveTargets(meta, senderWs);
 
-    // Desktop -> Other PCs + Mobile PWA live feed
+    // Desktop -> Other PCs + Mobile/Tablet PWAs
     if (meta.source === "desktop") {
       if (targets.length === 0) {
         if (senderWs) {
@@ -587,7 +625,7 @@ export class RoomDO extends DurableObject<Env> {
             dropId: meta.dropId,
             status: "no_targets",
             deliveredTo: [],
-            message: "No other active devices connected",
+            message: "Saved to room history — no other active devices connected right now",
           });
         }
         return { deliveredNow: 0, queuedFor: [] };
@@ -614,7 +652,7 @@ export class RoomDO extends DurableObject<Env> {
       return { deliveredNow: targets.length, queuedFor: [] };
     }
 
-    // Mobile PWA or iOS Shortcut -> Desktop PC(s)
+    // Mobile PWA or iOS Shortcut -> Any targeted device(s): PC, iPad, iPhone, Android
     const desiredTarget = meta.targetDeviceId || "all";
 
     if (targets.length > 0) {
@@ -642,7 +680,7 @@ export class RoomDO extends DurableObject<Env> {
       return { deliveredNow: targets.length, queuedFor: [] };
     }
 
-    // No matching desktop online right now -> store in ~60s ephemeral memory buffer
+    // No matching target online right now -> store in ~60s ephemeral memory buffer
     await this.enqueueBufferedDrop({
       meta,
       chunks,
@@ -661,7 +699,7 @@ export class RoomDO extends DurableObject<Env> {
         status: "queued",
         deliveredTo: [],
         queuedFor,
-        message: "Target PC offline — buffered for 60s",
+        message: "Target device offline — cached in room history & buffered for 60s",
       });
     }
 
@@ -682,35 +720,21 @@ export class RoomDO extends DurableObject<Env> {
     const allSockets = this.ctx.getWebSockets();
     const result: Array<{ ws: WebSocket; att: SocketAttachment }> = [];
 
-    if (meta.source === "desktop") {
-      // Send to all other unpaused desktops AND all connected mobile PWAs (live feed)
-      for (const ws of allSockets) {
-        if (ws === senderWs) continue;
-        const att = this.getAttachment(ws);
-        if (!att?.authenticated) continue;
-        if (att.role === "desktop" && att.paused) continue;
-        if (meta.targetDeviceId && meta.targetDeviceId !== "all" && att.deviceId !== meta.targetDeviceId) {
-          continue;
-        }
-        result.push({ ws, att });
-      }
-      return result;
-    }
-
-    // Mobile or Shortcut -> Desktop(s)
-    const activeDesktops: Array<{ ws: WebSocket; att: SocketAttachment }> = [];
+    // Universal device-to-device routing: PC <-> iPhone <-> iPad <-> Android
     for (const ws of allSockets) {
       if (ws === senderWs) continue;
       const att = this.getAttachment(ws);
-      if (!att?.authenticated || att.role !== "desktop" || att.paused) continue;
-      activeDesktops.push({ ws, att });
+      if (!att?.authenticated) continue;
+      // Never echo a drop back to the exact sending device (including HTTP POST /api/drop)
+      if (meta.fromDeviceId && att.deviceId === meta.fromDeviceId) continue;
+      if (att.role === "desktop" && att.paused) continue;
+      if (meta.targetDeviceId && meta.targetDeviceId !== "all" && att.deviceId !== meta.targetDeviceId) {
+        continue;
+      }
+      result.push({ ws, att });
     }
 
-    if (meta.targetDeviceId && meta.targetDeviceId !== "all") {
-      return activeDesktops.filter((d) => d.att.deviceId === meta.targetDeviceId);
-    }
-
-    return activeDesktops;
+    return result;
   }
 
   private streamDropToSocket(
@@ -761,6 +785,10 @@ export class RoomDO extends DurableObject<Env> {
     for (const [dropId, buffered] of this.bufferedDrops) {
       if (buffered.expiresAt <= now) {
         this.bufferedDrops.delete(dropId);
+        continue;
+      }
+
+      if (buffered.senderDeviceId && buffered.senderDeviceId === att.deviceId) {
         continue;
       }
 
@@ -939,7 +967,7 @@ export class RoomDO extends DurableObject<Env> {
           dropId,
           queuedFor,
           expiresInSeconds: Math.round(OFFLINE_BUFFER_TTL_MS / 1000),
-          message: "No target PC online right now — buffered for 60s",
+          message: "No target device online right now — saved to room history & buffered for 60s",
         },
         { status: 202 },
       );
@@ -993,6 +1021,168 @@ export class RoomDO extends DurableObject<Env> {
           resolve(delivery.acks);
         }
       }, timeoutMs);
+    });
+  }
+
+  private recordRoomHistory(
+    meta: RelayedDropStartMessage,
+    chunks: Uint8Array[],
+    byteLength: number,
+    fromRole: DeviceRole,
+  ): void {
+    try {
+      const mime = (meta.mimeType || "application/octet-stream").toLowerCase();
+      const kind: "image" | "text" | "file" = mime.startsWith("text/")
+        ? "text"
+        : mime.startsWith("image/")
+          ? "image"
+          : "file";
+
+      let textContent: string | null = null;
+      let payload: Uint8Array | null = null;
+
+      if (kind === "text") {
+        const combined = new Uint8Array(byteLength);
+        let offset = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        textContent = new TextDecoder().decode(combined).slice(0, 65_536);
+      } else if (byteLength > 0 && byteLength <= MAX_SQLITE_BLOB_BYTES) {
+        const combined = new Uint8Array(byteLength);
+        let offset = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        payload = combined;
+      }
+
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO room_history
+         (id, kind, mime_type, filename, text_content, byte_length, from_device_id, from_device_name, from_role, created_at, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        meta.dropId,
+        kind,
+        meta.mimeType || "application/octet-stream",
+        meta.filename || (kind === "text" ? "clip.txt" : kind === "image" ? "photo.png" : "file"),
+        textContent,
+        byteLength,
+        meta.fromDeviceId || "unknown",
+        meta.fromDeviceName || (fromRole === "desktop" ? "Windows PC" : "Mobile Device"),
+        fromRole,
+        meta.createdAt || Date.now(),
+        payload,
+      );
+
+      this.ctx.storage.sql.exec(
+        `DELETE FROM room_history
+         WHERE id NOT IN (
+           SELECT id FROM room_history ORDER BY created_at DESC LIMIT ?
+         )`,
+        MAX_ROOM_HISTORY_ITEMS,
+      );
+    } catch {
+      // Never block live delivery if SQLite history caching hits a row/storage limit
+    }
+  }
+
+  private listRoomHistory(): RoomHistorySyncItem[] {
+    try {
+      const rows = this.ctx.storage.sql
+        .exec<{
+          id: string;
+          kind: string;
+          mime_type: string;
+          filename: string;
+          text_content: string | null;
+          byte_length: number;
+          from_device_id: string;
+          from_device_name: string;
+          from_role: string;
+          created_at: number;
+          has_blob: number;
+        }>(
+          `SELECT id, kind, mime_type, filename, text_content, byte_length,
+                  from_device_id, from_device_name, from_role, created_at,
+                  CASE WHEN payload IS NOT NULL THEN 1 ELSE 0 END AS has_blob
+           FROM room_history
+           ORDER BY created_at DESC
+           LIMIT ?`,
+          MAX_ROOM_HISTORY_ITEMS,
+        )
+        .toArray();
+
+      return rows.map((r) => ({
+        id: r.id,
+        kind: r.kind === "text" || r.kind === "file" ? r.kind : "image",
+        mimeType: r.mime_type,
+        filename: r.filename,
+        textContent: r.text_content ?? undefined,
+        byteLength: r.byte_length,
+        fromDeviceId: r.from_device_id,
+        fromDeviceName: r.from_device_name,
+        fromRole: r.from_role === "desktop" ? "desktop" : "mobile",
+        createdAt: r.created_at,
+        hasBlob: Boolean(r.has_blob),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private handleHistoryClear(): void {
+    try {
+      this.ctx.storage.sql.exec(`DELETE FROM room_history`);
+    } catch {
+      // ignore
+    }
+    const serialized = JSON.stringify({ type: "history_sync", items: [] });
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (att?.authenticated) {
+        try {
+          ws.send(serialized);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private async handleHistoryBlobFetch(request: Request, dropId: string): Promise<Response> {
+    const token = extractBearerToken(request);
+    if (!isValidToken(token)) {
+      return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    }
+    const storedHash = this.getMeta("token_hash");
+    if (!storedHash) {
+      return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+    }
+    const candidateHash = await sha256Hex(token);
+    if (!timingSafeEqualHex(storedHash, candidateHash)) {
+      return Response.json({ ok: false, error: "Unauthorized" }, { status: 403 });
+    }
+
+    const row = this.ctx.storage.sql
+      .exec<{ mime_type: string; filename: string; payload: ArrayBuffer | null }>(
+        `SELECT mime_type, filename, payload FROM room_history WHERE id = ?`,
+        dropId,
+      )
+      .toArray()[0];
+
+    if (!row || !row.payload) {
+      return Response.json({ ok: false, error: "Cached file not found" }, { status: 404 });
+    }
+
+    return new Response(row.payload, {
+      status: 200,
+      headers: {
+        "Content-Type": row.mime_type || "application/octet-stream",
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": `inline; filename="${row.filename.replace(/"/g, "")}"`,
+      },
     });
   }
 
