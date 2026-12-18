@@ -155,6 +155,21 @@ export interface DropStatusMessage {
   message?: string;
 }
 
+export interface DeliveredReceipt {
+  deviceId: string;
+  deviceName: string;
+  ackedAt: number;
+}
+
+export interface DropDeliveredMessage {
+  type: "drop:delivered";
+  dropId: string;
+  byDeviceId: string;
+  byDeviceName: string;
+  ackedAt: number;
+  deliveredTo: DeliveredReceipt[];
+}
+
 export interface ErrorMessage {
   type: "error";
   code: string;
@@ -169,6 +184,7 @@ export interface DiagPongMessage {
   historyCount: number;
   knownDevicesCount: number;
   vapidReady: boolean;
+  lastPushStatus?: string;
 }
 
 export type ServerControlMessage =
@@ -178,6 +194,7 @@ export type ServerControlMessage =
   | RelayedDropStartMessage
   | DropEndMessage
   | DropStatusMessage
+  | DropDeliveredMessage
   | DiagPongMessage
   | ErrorMessage
   | RtcSignalMessage;

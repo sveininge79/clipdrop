@@ -14,6 +14,7 @@ import {
   splitIntoChunks,
   timingSafeEqualHex,
   type ClientControlMessage,
+  type DeliveredReceipt,
   type DeviceAck,
   type DeviceInfo,
   type DeviceRole,
@@ -104,7 +105,8 @@ export class RoomDO extends DurableObject<Env> {
           from_device_name TEXT NOT NULL,
           from_role TEXT NOT NULL,
           created_at INTEGER NOT NULL,
-          payload BLOB
+          payload BLOB,
+          delivered_to TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_room_history_created ON room_history (created_at DESC);
         CREATE TABLE IF NOT EXISTS known_devices (
@@ -116,6 +118,14 @@ export class RoomDO extends DurableObject<Env> {
           push_subscription_json TEXT
         );
       `);
+      // Safe schema migration for existing rooms created before v0.1.20
+      try {
+        this.ctx.storage.sql.exec(
+          `ALTER TABLE room_history ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]'`,
+        );
+      } catch {
+        // Column already exists
+      }
     });
   }
 
@@ -136,6 +146,14 @@ export class RoomDO extends DurableObject<Env> {
 
     if (request.method === "GET" && url.pathname.endsWith("/status")) {
       return this.handleRoomStatus(request);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/history") {
+      return this.handleGetHistory(request, url);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/drop/ack") {
+      return this.handleHttpDropAck(request);
     }
 
     const historyBlobMatch = /^\/api\/history\/([a-zA-Z0-9_-]{4,80})$/.exec(url.pathname);
@@ -660,6 +678,7 @@ export class RoomDO extends DurableObject<Env> {
     byteLength: number,
     senderWs: WebSocket | null,
     senderAtt: SocketAttachment | null,
+    awaitPush = false,
   ): Promise<{
     deliveredNow: number;
     queuedFor: string[];
@@ -676,13 +695,15 @@ export class RoomDO extends DurableObject<Env> {
     const onlineTargetIds = new Set(targets.map((t) => t.att.deviceId));
     const desiredTarget = meta.targetDeviceId || "all";
 
-    // Find sleeping/offline known devices matching this drop (for Web Push + friendly status)
+    // Find sleeping/offline known devices matching this drop (for Web Push + wake buffer + friendly status)
     const sleepingTargets = this.findSleepingTargets(meta, onlineTargetIds);
     const pushTargets = sleepingTargets.filter((d) => Boolean(d.pushSubscriptionJson));
     if (pushTargets.length > 0) {
-      this.ctx.waitUntil(
-        this.notifySleepingTargetsWithPush(meta, historyPreview, pushTargets),
-      );
+      const pushPromise = this.notifySleepingTargetsWithPush(meta, historyPreview, pushTargets);
+      this.ctx.waitUntil(pushPromise);
+      if (awaitPush) {
+        await pushPromise;
+      }
     }
 
     // Desktop -> Other PCs + Mobile/Tablet PWAs (online + sleeping)
@@ -751,6 +772,19 @@ export class RoomDO extends DurableObject<Env> {
         if (target.att.role === "desktop") {
           this.setMeta("last_active_desktop_id", target.att.deviceId);
         }
+      }
+
+      // If there are ALSO sleeping targets matching "all", buffer for 60s excluding already-delivered online IDs
+      if (sleepingTargets.length > 0 && desiredTarget === "all") {
+        await this.enqueueBufferedDrop({
+          meta,
+          chunks,
+          byteLength,
+          targetDeviceId: "all",
+          senderDeviceId: senderAtt?.deviceId ?? meta.fromDeviceId,
+          deliveredDeviceIds: new Set<string>(onlineTargetIds),
+          expiresAt: Date.now() + OFFLINE_BUFFER_TTL_MS,
+        });
       }
 
       this.logEvent("drop_relayed", {
@@ -938,19 +972,27 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private handleDropAck(att: SocketAttachment, msg: DropAckMessage): void {
-    const delivery = this.activeDeliveries.get(msg.dropId);
+    const ackDeviceId = (msg.deviceId || att.deviceId || "").slice(0, 64);
+    const ackDeviceName = (msg.deviceName || att.deviceName || "Device").slice(0, 64);
+    const now = Date.now();
     const ack: DeviceAck = {
-      deviceId: att.deviceId,
-      deviceName: att.deviceName,
+      deviceId: ackDeviceId,
+      deviceName: ackDeviceName,
       status: msg.status,
       error: msg.error,
-      ackedAt: Date.now(),
+      ackedAt: now,
     };
 
     if (att.role === "desktop") {
       this.setMeta("last_active_desktop_id", att.deviceId);
     }
 
+    // Persist delivery receipt in room_history & notify original sender live (even after DO hibernation!)
+    if (msg.status !== "error" && msg.dropId) {
+      this.recordDeliveryReceiptAndNotifySender(msg.dropId, ackDeviceId, ackDeviceName, now);
+    }
+
+    const delivery = this.activeDeliveries.get(msg.dropId);
     if (!delivery) {
       return;
     }
@@ -966,7 +1008,7 @@ export class RoomDO extends DurableObject<Env> {
       message: msg.error,
     });
 
-    // Resolve pending HTTP POST /api/drop waiter (e.g. iOS Shortcut)
+    // Resolve pending HTTP POST /api/drop waiter (e.g. iOS Shortcut / Mobile PWA)
     if (delivery.httpResolve) {
       if (delivery.httpTimer) clearTimeout(delivery.httpTimer);
       const resolve = delivery.httpResolve;
@@ -976,9 +1018,57 @@ export class RoomDO extends DurableObject<Env> {
 
     this.logEvent("drop_ack", {
       dropId: msg.dropId,
-      deviceId: att.deviceId,
+      deviceId: ackDeviceId,
       status: msg.status,
     });
+  }
+
+  private recordDeliveryReceiptAndNotifySender(
+    dropId: string,
+    byDeviceId: string,
+    byDeviceName: string,
+    ackedAt: number,
+  ): void {
+    try {
+      const row = this.ctx.storage.sql
+        .exec<{ from_device_id: string; delivered_to: string | null }>(
+          `SELECT from_device_id, delivered_to FROM room_history WHERE id = ?`,
+          dropId,
+        )
+        .toArray()[0];
+      if (!row) return;
+      if (row.from_device_id === byDeviceId) return;
+
+      let existing: DeliveredReceipt[] = [];
+      try {
+        const parsed = JSON.parse(row.delivered_to || "[]");
+        if (Array.isArray(parsed)) existing = parsed as DeliveredReceipt[];
+      } catch {
+        existing = [];
+      }
+
+      const idx = existing.findIndex((r) => r.deviceId === byDeviceId);
+      const receipt: DeliveredReceipt = { deviceId: byDeviceId, deviceName: byDeviceName, ackedAt };
+      if (idx >= 0) existing[idx] = receipt;
+      else existing.push(receipt);
+
+      this.ctx.storage.sql.exec(
+        `UPDATE room_history SET delivered_to = ? WHERE id = ?`,
+        JSON.stringify(existing),
+        dropId,
+      );
+
+      // Broadcast live receipt back to the original sender so "Queued" flips to "Delivered ✓"
+      this.notifySenderStatus(row.from_device_id, {
+        type: "drop:delivered",
+        dropId,
+        byDeviceId,
+        byDeviceName,
+        deliveredTo: existing,
+      });
+    } catch {
+      // ignore
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1008,27 +1098,12 @@ export class RoomDO extends DurableObject<Env> {
     const chunks = splitIntoChunks(bytes, MAX_CHUNK_BYTES);
     const dropId = crypto.randomUUID();
 
-    // Target resolution: explicit header/query -> last_active_desktop_id -> "all"
+    // Target resolution: explicit header/query if provided; otherwise "all" (desktop + mobile, never desktop-only)
     const requestedTarget =
       request.headers.get("X-Target-Device")?.trim() ||
       url.searchParams.get("target")?.trim() ||
       "";
-    const lastActive = this.getMeta("last_active_desktop_id");
-
-    let resolvedTarget = requestedTarget;
-    if (!resolvedTarget) {
-      // Prefer last active desktop if it is currently online & unpaused; otherwise any online desktop
-      const onlineDesktops = this.listConnectedDevices().filter(
-        (d) => d.online !== false && d.role === "desktop" && !d.paused,
-      );
-      if (lastActive && onlineDesktops.some((d) => d.deviceId === lastActive)) {
-        resolvedTarget = lastActive;
-      } else if (onlineDesktops.length > 0) {
-        resolvedTarget = onlineDesktops[0].deviceId;
-      } else {
-        resolvedTarget = lastActive || "all";
-      }
-    }
+    const resolvedTarget = requestedTarget || "all";
 
     const batchId = request.headers.get("X-Batch-Id") || undefined;
     const batchIndexHeader = request.headers.get("X-Batch-Index");
@@ -1056,7 +1131,7 @@ export class RoomDO extends DurableObject<Env> {
     };
 
     const { deliveredNow, queuedFor, queuedDeviceNames, pushTargetedCount } =
-      await this.dispatchDrop(meta, chunks, bytes.byteLength, null, null);
+      await this.dispatchDrop(meta, chunks, bytes.byteLength, null, null, true);
 
     if (deliveredNow === 0) {
       const targetLabel =
@@ -1211,10 +1286,12 @@ export class RoomDO extends DurableObject<Env> {
           from_role: string;
           created_at: number;
           has_blob: number;
+          delivered_to: string | null;
         }>(
           `SELECT id, kind, mime_type, filename, text_content, byte_length,
                   from_device_id, from_device_name, from_role, created_at,
-                  CASE WHEN payload IS NOT NULL THEN 1 ELSE 0 END AS has_blob
+                  CASE WHEN payload IS NOT NULL THEN 1 ELSE 0 END AS has_blob,
+                  delivered_to
            FROM room_history
            ORDER BY created_at DESC
            LIMIT ?`,
@@ -1222,23 +1299,69 @@ export class RoomDO extends DurableObject<Env> {
         )
         .toArray();
 
-      return rows.map((r) => ({
-        id: r.id,
-        direction: viewerDeviceId && r.from_device_id === viewerDeviceId ? "sent" : "received",
-        kind: r.kind === "text" || r.kind === "file" ? r.kind : "image",
-        mimeType: r.mime_type,
-        filename: r.filename,
-        textContent: r.text_content ?? undefined,
-        byteLength: r.byte_length,
-        fromDeviceId: r.from_device_id,
-        fromDeviceName: r.from_device_name,
-        fromRole: r.from_role === "desktop" ? "desktop" : "mobile",
-        createdAt: r.created_at,
-        hasBlob: Boolean(r.has_blob),
-      }));
+      return rows.map((r) => {
+        let deliveredTo: DeliveredReceipt[] = [];
+        try {
+          const parsed = JSON.parse(r.delivered_to || "[]");
+          if (Array.isArray(parsed)) deliveredTo = parsed as DeliveredReceipt[];
+        } catch {
+          deliveredTo = [];
+        }
+        return {
+          id: r.id,
+          direction: viewerDeviceId && r.from_device_id === viewerDeviceId ? "sent" : "received",
+          kind: r.kind === "text" || r.kind === "file" ? r.kind : "image",
+          mimeType: r.mime_type,
+          filename: r.filename,
+          textContent: r.text_content ?? undefined,
+          byteLength: r.byte_length,
+          fromDeviceId: r.from_device_id,
+          fromDeviceName: r.from_device_name,
+          fromRole: r.from_role === "desktop" ? "desktop" : "mobile",
+          createdAt: r.created_at,
+          hasBlob: Boolean(r.has_blob),
+          deliveredTo,
+        };
+      });
     } catch {
       return [];
     }
+  }
+
+  private async handleGetHistory(request: Request, url: URL): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+    const viewerDeviceId =
+      request.headers.get("X-Device-Id")?.trim() ||
+      url.searchParams.get("deviceId")?.trim() ||
+      undefined;
+    return Response.json({
+      ok: true,
+      items: this.listRoomHistory(viewerDeviceId),
+    });
+  }
+
+  private async handleHttpDropAck(request: Request): Promise<Response> {
+    const authErr = await this.verifyHttpAuth(request);
+    if (authErr) return authErr;
+    let body: { dropId?: string; deviceId?: string; deviceName?: string };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 });
+    }
+    const dropId = (body.dropId || "").trim();
+    const deviceId = (body.deviceId || request.headers.get("X-Device-Id") || "").trim().slice(0, 64);
+    const deviceName = (
+      body.deviceName ||
+      safeDecodeHeader(request.headers.get("X-Device-Name")) ||
+      "Device"
+    ).slice(0, 64);
+    if (!dropId || !deviceId) {
+      return Response.json({ ok: false, error: "dropId and deviceId required" }, { status: 400 });
+    }
+    this.recordDeliveryReceiptAndNotifySender(dropId, deviceId, deviceName, Date.now());
+    return Response.json({ ok: true });
   }
 
   private handleHistoryClear(): void {
@@ -1429,40 +1552,48 @@ export class RoomDO extends DurableObject<Env> {
               : "Photo received"
             : `File: ${meta.filename || "Attachment"}`;
 
-      for (const target of targets) {
-        if (!target.pushSubscriptionJson) continue;
-        let sub: WebPushSubscription;
-        try {
-          const parsed = JSON.parse(target.pushSubscriptionJson);
-          if (!isValidPushSubscription(parsed)) continue;
-          sub = parsed;
-        } catch {
-          continue;
-        }
-
-        const res = await sendWebPush(
-          sub,
-          { title, body, dropId: meta.dropId, url: "/?view=history" },
-          vapid,
-        );
-        if (res.expired) {
+      await Promise.allSettled(
+        targets.map(async (target) => {
+          if (!target.pushSubscriptionJson) return;
+          let sub: WebPushSubscription;
           try {
-            this.ctx.storage.sql.exec(
-              `UPDATE known_devices SET push_subscription_json = NULL WHERE device_id = ?`,
-              target.deviceId,
-            );
+            const parsed = JSON.parse(target.pushSubscriptionJson);
+            if (!isValidPushSubscription(parsed)) return;
+            sub = parsed;
           } catch {
-            // ignore
+            return;
           }
-          this.logEvent("push_subscription_expired_cleared", { deviceId: target.deviceId });
-        } else {
-          this.logEvent("push_sent", {
-            deviceId: target.deviceId,
-            ok: res.ok,
-            status: res.status,
-          });
-        }
-      }
+
+          const res = await sendWebPush(
+            sub,
+            { title, body, dropId: meta.dropId, url: "/?view=history" },
+            vapid,
+          );
+          const timeStr = new Date().toISOString().slice(11, 19) + "Z";
+          const summary = res.ok
+            ? `HTTP ${res.status} OK -> ${target.name} (${timeStr})`
+            : `HTTP ${res.status} ${res.error || (res.expired ? "Expired" : "Rejected")} -> ${target.name} (${timeStr})`;
+          this.setMeta("last_push_status", summary);
+
+          if (res.expired) {
+            try {
+              this.ctx.storage.sql.exec(
+                `UPDATE known_devices SET push_subscription_json = NULL WHERE device_id = ?`,
+                target.deviceId,
+              );
+            } catch {
+              // ignore
+            }
+            this.logEvent("push_subscription_expired_cleared", { deviceId: target.deviceId });
+          } else {
+            this.logEvent("push_sent", {
+              deviceId: target.deviceId,
+              ok: res.ok,
+              status: res.status,
+            });
+          }
+        }),
+      );
     } catch {
       // Never fail drops due to push delivery errors
     }
@@ -1558,6 +1689,7 @@ export class RoomDO extends DurableObject<Env> {
       // ignore
     }
     const vapidReady = Boolean(this.getMeta("vapid_keys_json"));
+    const lastPushStatus = this.getMeta("last_push_status") || "none yet";
     this.sendJson(ws, {
       type: "diag:pong",
       ts,
@@ -1565,6 +1697,7 @@ export class RoomDO extends DurableObject<Env> {
       historyCount,
       knownDevicesCount,
       vapidReady,
+      lastPushStatus,
     });
   }
 
@@ -1629,6 +1762,13 @@ export class RoomDO extends DurableObject<Env> {
         url: "/?view=history",
       },
       vapid,
+    );
+    const timeStr = new Date().toISOString().slice(11, 19) + "Z";
+    this.setMeta(
+      "last_push_status",
+      res.ok
+        ? `HTTP ${res.status} OK -> ${row.name} [test] (${timeStr})`
+        : `HTTP ${res.status} ${res.error || (res.expired ? "Expired" : "Rejected")} -> ${row.name} [test] (${timeStr})`,
     );
 
     if (res.expired) {

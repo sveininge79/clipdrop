@@ -55,6 +55,7 @@ export class RelayClient extends EventEmitter {
         historyCount: number;
         knownDevicesCount: number;
         vapidReady: boolean;
+        lastPushStatus?: string;
       }) => void)
     | null = null;
 
@@ -162,6 +163,7 @@ export class RelayClient extends EventEmitter {
     historyCount?: number;
     knownDevicesCount?: number;
     vapidReady?: boolean;
+    lastPushStatus?: string;
     error?: string;
   }> {
     if (this.state !== "connected" || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -181,6 +183,7 @@ export class RelayClient extends EventEmitter {
           historyCount: pong.historyCount,
           knownDevicesCount: pong.knownDevicesCount,
           vapidReady: pong.vapidReady,
+          lastPushStatus: pong.lastPushStatus,
         });
       };
       this.sendJson({ type: "diag:ping", ts });
@@ -437,6 +440,7 @@ export class RelayClient extends EventEmitter {
 
       case "error":
       case "drop:status":
+      case "drop:delivered":
         break;
     }
   }

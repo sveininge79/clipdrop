@@ -103,6 +103,25 @@ export default {
       return withCors(await stub.fetch(request));
     }
 
+    // Authenticated Cloud Room History list (GET /api/history) & HTTP drop ACK (POST /api/drop/ack)
+    if (
+      (request.method === "GET" && url.pathname === "/api/history") ||
+      (request.method === "POST" && url.pathname === "/api/drop/ack")
+    ) {
+      const roomId =
+        request.headers.get("X-Room-Id")?.trim() || url.searchParams.get("room")?.trim();
+      if (!isValidRoomId(roomId)) {
+        return withCors(
+          Response.json(
+            { ok: false, error: "Valid X-Room-Id header or ?room= parameter required" },
+            { status: 400 },
+          ),
+        );
+      }
+      const stub = env.CLIPDROP_ROOM.getByName(roomId);
+      return withCors(await stub.fetch(request));
+    }
+
     // Authenticated Cloud Room History cached blob download: GET /api/history/<dropId>
     const historyBlobRoute = /^\/api\/history\/([a-zA-Z0-9_-]{4,80})$/.exec(url.pathname);
     if (request.method === "GET" && historyBlobRoute) {

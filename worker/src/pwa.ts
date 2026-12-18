@@ -1953,26 +1953,133 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
+      let lastHttpHistoryPullAt = 0;
+
+      function sendDropReceiptAck(dropId) {
+        if (!creds || !dropId) return;
+        const payload = {
+          type: "drop:ack",
+          dropId,
+          status: "saved",
+          deviceId: creds.deviceId,
+          deviceName: getDeviceName(),
+        };
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify(payload));
+            return;
+          } catch {}
+        }
+        void fetch("/api/drop/ack", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + creds.token,
+            "X-Room-Id": creds.roomId,
+            "X-Device-Id": creds.deviceId,
+            "X-Device-Name": encodeHeaderValue(getDeviceName()),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            dropId,
+            deviceId: creds.deviceId,
+            deviceName: getDeviceName(),
+          }),
+        }).catch(() => {});
+      }
+
+      async function pullRoomHistoryHttp(force) {
+        if (!creds) return;
+        const now = Date.now();
+        if (!force && now - lastHttpHistoryPullAt < 1200) return;
+        lastHttpHistoryPullAt = now;
+        try {
+          const res = await fetch("/api/history", {
+            cache: "no-store",
+            headers: {
+              Authorization: "Bearer " + creds.token,
+              "X-Room-Id": creds.roomId,
+              "X-Device-Id": creds.deviceId,
+            },
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data && data.ok && Array.isArray(data.items)) {
+            syncRoomHistoryFromServer(data.items);
+          }
+        } catch {
+          // ignore transient offline pull errors
+        }
+      }
+
+      function handleDropDeliveredReceipt(dropId, deliveredTo, byDeviceName) {
+        if (!dropId) return;
+        const names =
+          Array.isArray(deliveredTo) && deliveredTo.length > 0
+            ? deliveredTo.map((r) => r.deviceName).filter(Boolean).join(", ")
+            : byDeviceName || "Device";
+        const nextStatus = "Delivered to " + names + " ✓";
+
+        // Update Recent Transfers card if present
+        let updatedUpload = false;
+        for (const [k, u] of uploads.entries()) {
+          if (k === dropId || u.serverDropId === dropId) {
+            u.tone = "green";
+            u.statusText = nextStatus;
+            u.errorDetail = "";
+            updatedUpload = true;
+          }
+        }
+        if (updatedUpload) renderUploads();
+
+        // Update unified History & IndexedDB
+        const existing = historyItems.find((h) => h.id === dropId);
+        if (existing) {
+          upsertHistoryItem({
+            id: dropId,
+            tone: "green",
+            statusText: nextStatus,
+            errorDetail: "",
+          }, true);
+        }
+      }
+
       function syncRoomHistoryFromServer(serverItems) {
         if (!Array.isArray(serverItems) || !creds) return;
         const toFetch = [];
         for (const s of serverItems) {
           if (!s || !s.id) continue;
-          const existing = historyItems.find((h) => h.id === s.id);
-          if (existing) {
-            if (s.hasBlob && s.kind !== "text" && !existing.blob && !existing.loadingBlob) {
-              existing.loadingBlob = true;
-              toFetch.push(s.id);
-            }
-            continue;
-          }
           const direction =
             s.direction === "sent" || s.direction === "received"
               ? s.direction
               : s.fromDeviceId === creds.deviceId
                 ? "sent"
                 : "received";
+          const receipts = Array.isArray(s.deliveredTo) ? s.deliveredTo : [];
+          const deliveredNames = receipts.map((r) => r.deviceName).filter(Boolean).join(", ");
+          const alreadyAckedByMe = receipts.some((r) => r.deviceId === creds.deviceId);
+
+          // If this is a received drop not yet acknowledged by this device, send ACK so sender flips Queued -> Delivered
+          if (direction === "received" && !alreadyAckedByMe) {
+            sendDropReceiptAck(s.id);
+          }
+
+          const existing = historyItems.find((h) => h.id === s.id);
+          if (existing) {
+            if (direction === "sent" && deliveredNames) {
+              const deliveredLabel = "Delivered to " + deliveredNames + " ✓";
+              if (existing.statusText !== deliveredLabel || existing.tone !== "green") {
+                handleDropDeliveredReceipt(s.id, receipts, deliveredNames);
+              }
+            }
+            if (s.hasBlob && s.kind !== "text" && !existing.blob && !existing.loadingBlob) {
+              existing.loadingBlob = true;
+              toFetch.push(s.id);
+            }
+            continue;
+          }
+
           const needsBlob = Boolean(s.hasBlob && s.kind !== "text");
+          const sentStatus = deliveredNames ? "Delivered to " + deliveredNames + " ✓" : "Synced ✓";
           upsertHistoryItem({
             id: s.id,
             direction,
@@ -1984,7 +2091,7 @@ export const PWA_HTML = `<!doctype html>
             fromRole: s.fromRole || "mobile",
             size: s.byteLength || 0,
             tone: "green",
-            statusText: direction === "sent" ? "Synced ✓" : "",
+            statusText: direction === "sent" ? sentStatus : "",
             errorDetail: "",
             createdAt: s.createdAt || Date.now(),
             blob: null,
@@ -2313,6 +2420,11 @@ export const PWA_HTML = `<!doctype html>
             attemptLanPeeringForOnlinePcs();
           } else if (msg.type === "history_sync") {
             syncRoomHistoryFromServer(msg.items || []);
+          } else if (msg.type === "drop:delivered") {
+            handleDropDeliveredReceipt(msg.dropId, msg.deliveredTo, msg.byDeviceName);
+            if (msg.byDeviceName) {
+              showToast("Delivered to " + msg.byDeviceName + " ✓");
+            }
           } else if (msg.type === "diag:pong") {
             if (diagPingWaiter) {
               const resolve = diagPingWaiter;
@@ -2334,11 +2446,7 @@ export const PWA_HTML = `<!doctype html>
             // Ignore any accidental self-echo
             if (creds && entry.meta.fromDeviceId === creds.deviceId) return;
             // Always send ACK back to the relay so iPhone <-> iPad / PC confirms delivery immediately
-            if (ws && ws.readyState === WebSocket.OPEN) {
-              try {
-                ws.send(JSON.stringify({ type: "drop:ack", dropId: entry.meta.dropId, status: "saved" }));
-              } catch {}
-            }
+            sendDropReceiptAck(entry.meta.dropId);
             // Deduplicate replayed items by ID on WebSocket reconnect
             const existingRec = historyItems.find((h) => h.id === entry.meta.dropId);
             if (existingRec && (existingRec.kind === "text" || existingRec.blob)) return;
@@ -2584,8 +2692,9 @@ export const PWA_HTML = `<!doctype html>
                 u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
                 showToast("Send failed: " + u.errorDetail);
               }
-              renderUploads();
               const finalId = (data && data.dropId) || localId;
+              u.serverDropId = finalId;
+              renderUploads();
               replaceHistoryItemId(localId, finalId, {
                 tone: u.tone,
                 statusText: u.statusText,
@@ -2705,8 +2814,9 @@ export const PWA_HTML = `<!doctype html>
             u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
             showToast("Send failed: " + u.errorDetail);
           }
-          renderUploads();
           const finalId = (data && data.dropId) || localId;
+          u.serverDropId = finalId;
+          renderUploads();
           replaceHistoryItemId(localId, finalId, {
             tone: u.tone,
             statusText: u.statusText,
@@ -3026,15 +3136,34 @@ export const PWA_HTML = `<!doctype html>
         void sendFiles(Array.from(e.dataTransfer?.files || []));
       });
 
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && creds) {
-          if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
-          else attemptLanPeeringForOnlinePcs();
+      function handleAppResume() {
+        if (!creds) return;
+        // Immediately pull any drops missed while iOS suspended the PWA
+        void pullRoomHistoryHttp(false);
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          connectWs();
+        } else {
+          attemptLanPeeringForOnlinePcs();
         }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          handleAppResume();
+        }
+      });
+
+      window.addEventListener("pageshow", () => {
+        handleAppResume();
+      });
+
+      window.addEventListener("focus", () => {
+        handleAppResume();
       });
 
       window.addEventListener("online", () => {
         if (creds) {
+          void pullRoomHistoryHttp(true);
           if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
           else {
             closeAllLanPeers();
@@ -3330,7 +3459,8 @@ export const PWA_HTML = `<!doctype html>
                 "Live DO • " +
                 pong.historyCount + " cached drops • " +
                 pong.knownDevicesCount + " known devices • VAPID " +
-                (pong.vapidReady ? "ready" : "on-demand"),
+                (pong.vapidReady ? "ready" : "on-demand") +
+                (pong.lastPushStatus ? " • Last push: " + pong.lastPushStatus : ""),
             });
           } catch (err) {
             checks.push({
@@ -3535,6 +3665,7 @@ export const PWA_HTML = `<!doctype html>
       }
       if (creds) {
         connectWs();
+        void pullRoomHistoryHttp(true);
         void processPendingAndroidShare();
       }
     })();

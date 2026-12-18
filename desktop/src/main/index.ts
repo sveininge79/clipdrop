@@ -1858,11 +1858,12 @@ function registerIpcHandlers(): void {
     } else {
       const ping = await relay.pingDiagnostics(5000);
       if (ping.ok) {
+        const pushBit = ping.lastPushStatus ? ` • Last push: ${ping.lastPushStatus}` : "";
         checks.push({
           name: "Room WebSocket & DO",
           status: "pass",
           latencyMs: ping.rttMs,
-          detail: `Connected • ${onlineCnt} online, ${asleepCnt} asleep • ${ping.historyCount ?? 0} cached drops • VAPID ${ping.vapidReady ? "ready" : "on-demand"}`,
+          detail: `Connected • ${onlineCnt} online, ${asleepCnt} asleep • ${ping.historyCount ?? 0} cached drops • VAPID ${ping.vapidReady ? "ready" : "on-demand"}${pushBit}`,
         });
       } else {
         checks.push({

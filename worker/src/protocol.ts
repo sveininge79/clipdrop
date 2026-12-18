@@ -88,6 +88,8 @@ export interface DropAckMessage {
   type: "drop:ack";
   dropId: string;
   status: "copied" | "saved" | "error";
+  deviceId?: string;
+  deviceName?: string;
   error?: string;
 }
 
@@ -180,6 +182,20 @@ export interface ErrorMessage {
   dropId?: string;
 }
 
+export interface DeliveredReceipt {
+  deviceId: string;
+  deviceName: string;
+  ackedAt: number;
+}
+
+export interface DropDeliveredMessage {
+  type: "drop:delivered";
+  dropId: string;
+  byDeviceId: string;
+  byDeviceName: string;
+  deliveredTo: DeliveredReceipt[];
+}
+
 export interface RoomHistorySyncItem {
   id: string;
   direction?: "sent" | "received";
@@ -193,6 +209,7 @@ export interface RoomHistorySyncItem {
   fromRole: DeviceRole;
   createdAt: number;
   hasBlob: boolean;
+  deliveredTo?: DeliveredReceipt[];
 }
 
 export interface HistorySyncMessage {
@@ -207,6 +224,7 @@ export interface DiagPongMessage {
   historyCount: number;
   knownDevicesCount: number;
   vapidReady: boolean;
+  lastPushStatus?: string;
 }
 
 export type ServerControlMessage =
@@ -216,6 +234,7 @@ export type ServerControlMessage =
   | RelayedDropStartMessage
   | DropEndMessage
   | DropStatusMessage
+  | DropDeliveredMessage
   | HistorySyncMessage
   | DiagPongMessage
   | ErrorMessage

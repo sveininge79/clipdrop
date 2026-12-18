@@ -116,7 +116,7 @@ async function buildVapidAuthHeader(
       JSON.stringify({
         aud,
         exp,
-        sub: "mailto:clipdrop@clipdrop.local",
+        sub: "https://github.com/sveininge79/clipdrop",
       }),
     ),
   );

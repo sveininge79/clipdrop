@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.19");
+  assert.equal(health.version, "0.1.20");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
@@ -260,9 +260,10 @@ async function run() {
   assert.equal(status.deliveredTo[0].deviceId, "pc-main-1");
   console.log("  [5/8] 1.2 MiB chunked Mobile -> Desktop relay + ACK OK");
 
-  // 6. iOS Shortcut POST /api/drop -> Desktop ACK -> 200 OK
+  // 6. iOS Shortcut POST /api/drop (untargeted -> ALL devices: Desktop + Mobile) -> ACK -> 200 OK
   const shortcutPayload = crypto.randomBytes(32_000);
   const shortcutDropPromise = desktop.receiveDrop();
+  const shortcutMobilePromise = mobile.receiveDrop();
   const httpDropPromise = fetch(`${RELAY_URL}/api/drop`, {
     method: "POST",
     headers: {
@@ -274,8 +275,13 @@ async function run() {
     body: shortcutPayload,
   });
 
-  const shortcutReceived = await shortcutDropPromise;
+  const [shortcutReceived, shortcutMobileReceived] = await Promise.all([
+    shortcutDropPromise,
+    shortcutMobilePromise,
+  ]);
   assert.equal(Buffer.compare(Buffer.from(shortcutReceived.bytes), shortcutPayload), 0);
+  assert.equal(Buffer.compare(Buffer.from(shortcutMobileReceived.bytes), shortcutPayload), 0);
+  assert.equal(shortcutMobileReceived.meta.dropId, shortcutReceived.meta.dropId);
   desktop.ws.send(
     JSON.stringify({
       type: "drop:ack",
@@ -288,7 +294,7 @@ async function run() {
   assert.equal(httpRes.status, 200);
   const httpBody = await httpRes.json();
   assert.equal(httpBody.status, "delivered");
-  console.log("  [6/8] iOS Shortcut POST /api/drop -> ACK -> 200 OK");
+  console.log("  [6/19] iOS Shortcut POST /api/drop (untargeted -> desktop+mobile) -> ACK -> 200 OK");
 
   // 7. 60s Offline Buffer: Desktop disconnects -> POST queues -> Desktop reconnects -> Flushed!
   desktop.ws.close(1000, "Simulating Windows sleep");
@@ -300,6 +306,7 @@ async function run() {
     headers: {
       Authorization: `Bearer ${token}`,
       "X-Room-Id": roomId,
+      "X-Target-Device": "pc-main-1",
       "Content-Type": "image/png",
     },
     body: queuedPayload,
@@ -767,10 +774,163 @@ async function run() {
   const noSubBody = await noSubPushTest.json();
   assert.equal(noSubBody.ok, false);
   assert.ok(noSubBody.error.includes("No saved push subscription"));
-  console.log("  [18/18] System Check diagnostics (GET /health, diag:ping->pong, POST /api/push/test) OK");
+  console.log("  [18/19] System Check diagnostics (GET /health, diag:ping->pong, POST /api/push/test) OK");
+
+  // 19. v0.1.20: Untargeted Shortcut -> all + room_history, GET /api/history resume sync, live drop:ack -> drop:delivered
+  // (a) Untargeted iOS Shortcut POST /api/drop delivers live to BOTH Buzzlap (desktop) AND iPad/iPhone (mobile) + saves to room_history
+  const scAllBytes = crypto.getRandomValues(new Uint8Array(8 * 1024));
+  const buzzScPromise = buzzlap.receiveDrop();
+  const ipadScPromise = meshIpad.receiveDrop();
+  const iphoneScPromise = meshIphoneReconnected.receiveDrop();
+  const scAllPostPromise = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "Content-Type": "image/png",
+      "X-Filename": "shortcut-all.png",
+    },
+    body: scAllBytes,
+  });
+  const [buzzSc, ipadSc, iphoneSc] = await Promise.all([
+    buzzScPromise,
+    ipadScPromise,
+    iphoneScPromise,
+  ]);
+  assert.equal(buzzSc.meta.dropId, ipadSc.meta.dropId);
+  assert.equal(iphoneSc.meta.dropId, ipadSc.meta.dropId);
+  assert.equal(ipadSc.bytes.byteLength, scAllBytes.byteLength);
+  buzzlap.ws.send(JSON.stringify({ type: "drop:ack", dropId: buzzSc.meta.dropId, status: "copied" }));
+  const scAllRes = await scAllPostPromise;
+  assert.equal(scAllRes.status, 200);
+
+  // Confirm the untargeted Shortcut drop was persisted in room_history via GET /api/history
+  const histAfterScRes = await fetch(`${RELAY_URL}/api/history`, {
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Device-Id": "mob-ipad",
+    },
+  });
+  assert.equal(histAfterScRes.status, 200);
+  const histAfterSc = await histAfterScRes.json();
+  assert.equal(histAfterSc.ok, true);
+  assert.ok(
+    histAfterSc.items.some((it) => it.id === buzzSc.meta.dropId),
+    "Untargeted Shortcut drop must be persisted in room_history",
+  );
+
+  // (b) Close iPad, send drop from iPhone to sleeping iPad, then fetch GET /api/history as iPad on wake
+  meshIpad.ws.close();
+  await new Promise((r) => setTimeout(r, 150));
+
+  const missedPostRes = await fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "mob-ipad",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: "Missed drop while iPad slept!" }),
+  });
+  assert.equal(missedPostRes.status, 202);
+  const missedPostBody = await missedPostRes.json();
+  assert.equal(missedPostBody.status, "queued");
+  const missedDropId = missedPostBody.dropId;
+
+  // Woken iPad pulls GET /api/history over HTTP immediately on visibilitychange
+  const wakeHistRes = await fetch(`${RELAY_URL}/api/history`, {
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Device-Id": "mob-ipad",
+    },
+  });
+  assert.equal(wakeHistRes.status, 200);
+  const wakeHist = await wakeHistRes.json();
+  const pulledMissed = wakeHist.items.find((it) => it.id === missedDropId);
+  assert.ok(pulledMissed, "GET /api/history must return missed drop for newly woken device");
+  assert.equal(pulledMissed.direction, "received");
+  assert.equal(pulledMissed.textContent, "Missed drop while iPad slept!");
+
+  // (c) Woken iPad reconnects and sends WS drop:ack -> records delivered_to & broadcasts drop:delivered to iPhone!
+  const meshIpadWoke = await connectWs(meshRoom);
+  meshIpadWoke.ws.send(
+    JSON.stringify({
+      type: "auth",
+      token: meshToken,
+      deviceId: "mob-ipad",
+      deviceName: "iPad",
+      role: "mobile",
+    }),
+  );
+  await meshIpadWoke.nextJsonMatching((m) => m.type === "auth:ok");
+
+  const deliveredEvtPromise = meshIphoneReconnected.nextJsonMatching(
+    (m) => m.type === "drop:delivered" && m.dropId === missedDropId,
+  );
+  meshIpadWoke.ws.send(
+    JSON.stringify({
+      type: "drop:ack",
+      dropId: missedDropId,
+      deviceId: "mob-ipad",
+      deviceName: "iPad",
+      status: "saved",
+    }),
+  );
+
+  const deliveredEvt = await deliveredEvtPromise;
+  assert.equal(deliveredEvt.byDeviceId, "mob-ipad");
+  assert.equal(deliveredEvt.byDeviceName, "iPad");
+  assert.ok(
+    Array.isArray(deliveredEvt.deliveredTo) &&
+      deliveredEvt.deliveredTo.some((r) => r.deviceId === "mob-ipad" && r.deviceName === "iPad"),
+    "drop:delivered must include deliveredTo receipt for iPad",
+  );
+
+  // Also verify HTTP POST /api/drop/ack endpoint works cleanly
+  const ackHttpRes = await fetch(`${RELAY_URL}/api/drop/ack`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      dropId: missedDropId,
+      deviceId: "mob-ipad",
+      deviceName: "iPad",
+      status: "saved",
+    }),
+  });
+  assert.equal(ackHttpRes.status, 200);
+  meshIpadWoke.ws.close();
+
+  // Confirm deliveredTo is persisted in SQLite room_history when iPhone pulls GET /api/history later
+  const senderHistRes = await fetch(`${RELAY_URL}/api/history`, {
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Device-Id": "mob-iphone",
+    },
+  });
+  assert.equal(senderHistRes.status, 200);
+  const senderHist = await senderHistRes.json();
+  const senderItem = senderHist.items.find((it) => it.id === missedDropId);
+  assert.ok(senderItem, "Sender history must contain the sent drop");
+  assert.equal(senderItem.direction, "sent");
+  assert.ok(
+    Array.isArray(senderItem.deliveredTo) &&
+      senderItem.deliveredTo.some((r) => r.deviceId === "mob-ipad"),
+    "Persisted room_history item must retain deliveredTo after reopen",
+  );
+  console.log("  [19/19] Untargeted Shortcut -> all + GET /api/history resume sync + live drop:delivered receipts OK");
 
   buzzlap.ws.close();
-  meshIpad.ws.close();
   meshIphoneReconnected.ws.close();
   mobile2.ws.close();
   console.log("\nAll ClipDrop relay checks passed!");
