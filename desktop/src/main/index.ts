@@ -10,6 +10,7 @@ import {
   ipcMain,
   nativeImage,
   powerMonitor,
+  protocol,
   screen,
   shell,
 } from "electron";
@@ -57,6 +58,20 @@ if (process.platform === "win32") {
 // Memory optimization: eliminate Chromium's dedicated GPU process on Windows
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("disable-direct-composition");
+
+// Register custom protocol for safe, zero-copy local media streaming in Viewer & Photo Editor
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "clipdrop-media",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
 
 type HistorySourceFilter = "all" | "mobile" | "pc";
 
@@ -343,6 +358,48 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     store = new ClipDropStore();
+
+    // Serve local history images safely via clipdrop-media://history/<dropId>
+    // Avoids file:// restrictions, Windows path/Unicode quirks, and Blob URL revocation races.
+    protocol.handle("clipdrop-media", (request) => {
+      try {
+        const parsed = new URL(request.url);
+        const rawId = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+        const item = store.findHistoryItem(rawId);
+        if (!item) {
+          return new Response("Not Found", { status: 404 });
+        }
+        const candidates = [item.localFilePath, item.savedPath].filter(
+          (p): p is string => Boolean(p && fs.existsSync(p)),
+        );
+        if (candidates.length === 0) {
+          return new Response("File Not Found", { status: 404 });
+        }
+        const buf = fs.readFileSync(candidates[0]);
+        const mimeType =
+          buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+            ? "image/jpeg"
+            : buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+              ? "image/png"
+              : buf.length >= 12 &&
+                  buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+                  buf.subarray(8, 12).toString("ascii") === "WEBP"
+                ? "image/webp"
+                : buf.length >= 6 && buf.subarray(0, 3).toString("ascii") === "GIF"
+                  ? "image/gif"
+                  : item.mimeType || "image/png";
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            "Content-Type": mimeType,
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      } catch {
+        return new Response("Internal Error", { status: 500 });
+      }
+    });
     relay = new RelayClient(store.getConfig());
     localServer = new LocalLanServer(
       store.getConfig(),

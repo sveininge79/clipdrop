@@ -28,8 +28,8 @@ export function ViewerApp() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [selectedId, setSelectedId] = useState<string>(initialParams.id);
   const [sourceFilter, setSourceFilter] = useState<HistorySourceFilter>(initialParams.filter);
-  const [fullDataUrl, setFullDataUrl] = useState<string>("");
-  const [viewerBlobUrl, setViewerBlobUrl] = useState<string>("");
+  const [imageUrl, setImageUrl] = useState<string>("");
+  const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
   const [editing, setEditing] = useState<boolean>(false);
   const [scale, setScale] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
@@ -37,7 +37,6 @@ export function ViewerApp() {
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
-  const viewerBlobUrlRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -75,54 +74,19 @@ export function ViewerApp() {
   const currentItem = currentIndex >= 0 ? imageItems[currentIndex] : null;
 
   useEffect(() => {
-    let active = true;
-    let createdBlobUrl: string | null = null;
-
     if (!currentItem) {
-      setFullDataUrl("");
-      setViewerBlobUrl("");
+      setImageUrl("");
+      setImageLoadFailed(false);
       setEditing(false);
       return;
     }
     setEditing(false);
+    setImageLoadFailed(false);
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
-    setFullDataUrl(currentItem.thumbnailDataUrl || "");
-
-    void (async () => {
-      try {
-        const bytesRes = await window.clipdrop.getHistoryImageBytes(currentItem.id);
-        if (!active) return;
-        if (bytesRes.ok && bytesRes.bytes && bytesRes.bytes.byteLength > 0) {
-          const copy = new Uint8Array(bytesRes.bytes.byteLength);
-          copy.set(bytesRes.bytes);
-          const blob = new Blob([copy], { type: bytesRes.mimeType || "image/png" });
-          createdBlobUrl = URL.createObjectURL(blob);
-          viewerBlobUrlRef.current = createdBlobUrl;
-          setViewerBlobUrl(createdBlobUrl);
-          return;
-        }
-      } catch {
-        // fall through to dataUrl
-      }
-      const res = await window.clipdrop.getHistoryImage(currentItem.id);
-      if (!active) return;
-      const src = res.ok && res.dataUrl ? res.dataUrl : currentItem.thumbnailDataUrl;
-      setFullDataUrl(src);
-      setViewerBlobUrl(src);
-    })();
-
-    return () => {
-      active = false;
-      if (createdBlobUrl) {
-        URL.revokeObjectURL(createdBlobUrl);
-        if (viewerBlobUrlRef.current === createdBlobUrl) {
-          viewerBlobUrlRef.current = null;
-        }
-      }
-    };
-  }, [currentItem?.id]);
+    setImageUrl(`clipdrop-media://history/${encodeURIComponent(currentItem.id)}?v=${currentItem.createdAt}`);
+  }, [currentItem?.id, currentItem?.createdAt]);
 
   const goPrev = useCallback(() => {
     if (imageItems.length <= 1 || currentIndex < 0) return;
@@ -317,7 +281,7 @@ export function ViewerApp() {
       {editing && currentItem ? (
         <PhotoEditor
           dropId={currentItem.id}
-          fallbackDataUrl={fullDataUrl || currentItem.thumbnailDataUrl}
+          fallbackDataUrl={currentItem.thumbnailDataUrl}
           filename={currentItem.filename}
           onClose={() => setEditing(false)}
           onToast={showToast}
@@ -411,11 +375,16 @@ export function ViewerApp() {
               zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
             }}
           >
-            {currentItem && (viewerBlobUrl || fullDataUrl) ? (
+            {currentItem && imageUrl ? (
               <img
-                src={viewerBlobUrl || fullDataUrl}
+                src={imageLoadFailed ? currentItem.thumbnailDataUrl : imageUrl}
                 alt={currentItem.filename}
                 draggable={false}
+                onError={() => {
+                  if (!imageLoadFailed && currentItem.thumbnailDataUrl) {
+                    setImageLoadFailed(true);
+                  }
+                }}
                 onMouseDown={handleMouseDown}
                 onDoubleClick={() => (scale > 1 ? resetFit() : setScale(2.25))}
                 style={{

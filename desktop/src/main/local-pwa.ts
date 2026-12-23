@@ -896,8 +896,9 @@ export const LOCAL_PWA_HTML = `<!doctype html>
             let data = null; try { data = await res.json(); } catch {}
             const u = uploads.get(localId); if (!u) continue;
             if (res.ok && data && data.status === "delivered") {
-              const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
-              u.tone = "green"; u.statusText = names ? "Copied to " + names + " ✓" : "Copied ✓";
+              u.tone = "green";
+              u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
+              showToast("Sent via Local Wi-Fi (Full Res) ✓");
             } else {
               u.tone = "red"; u.statusText = "Failed"; u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
             }

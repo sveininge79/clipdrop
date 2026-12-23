@@ -1900,17 +1900,23 @@ export const PWA_HTML = `<!doctype html>
         return match ? match.deviceName : "Device";
       }
 
+      const CLOUD_COMPRESS_THRESHOLD_BYTES = 4 * 1024 * 1024; // Only compress on Cloud Relay if > 4 MiB
+
       async function optimizeImageForCloud(file) {
         try {
           const mime = (file.type || "").toLowerCase();
           if (!mime.startsWith("image/") || mime === "image/gif" || mime === "image/svg+xml") {
-            return file;
+            return { file, compressed: false };
           }
-          // Keep small images untouched; optimize large > 900 KB photos to 1080p max width for Cloud Relay & SQLite cache
-          if (file.size <= 900 * 1024) return file;
-          if (typeof createImageBitmap !== "function") return file;
+          // Only compress when actually exceeding Cloud threshold; keep smaller photos untouched
+          if (file.size <= CLOUD_COMPRESS_THRESHOLD_BYTES) {
+            return { file, compressed: false };
+          }
+          if (typeof createImageBitmap !== "function") {
+            return { file, compressed: false };
+          }
           const bmp = await createImageBitmap(file);
-          const maxDim = 1920;
+          const maxDim = 2560;
           const scale = bmp.width > maxDim || bmp.height > maxDim
             ? Math.min(maxDim / bmp.width, maxDim / bmp.height)
             : 1;
@@ -1920,15 +1926,20 @@ export const PWA_HTML = `<!doctype html>
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
-          if (!ctx) { bmp.close(); return file; }
+          if (!ctx) { bmp.close(); return { file, compressed: false }; }
           ctx.drawImage(bmp, 0, 0, w, h);
           bmp.close();
-          const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
-          if (!jpegBlob || jpegBlob.size >= file.size) return file;
+          const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.90));
+          if (!jpegBlob || jpegBlob.size >= file.size) {
+            return { file, compressed: false };
+          }
           const baseName = (file.name || "photo").replace(/\\.[^.]+$/, "");
-          return new File([jpegBlob], baseName + ".jpg", { type: "image/jpeg" });
+          return {
+            file: new File([jpegBlob], baseName + ".jpg", { type: "image/jpeg" }),
+            compressed: true,
+          };
         } catch {
-          return file;
+          return { file, compressed: false };
         }
       }
 
@@ -2770,17 +2781,16 @@ export const PWA_HTML = `<!doctype html>
               url: previewUrl || URL.createObjectURL(localBlob),
             }, true);
 
-            // 1. Prefer direct WebRTC Local LAN DataChannel only when ALL targeted devices are online LAN PCs
+            // 1. Always prefer direct WebRTC Local Wi-Fi DataChannel for open LAN PCs (untouched full-res bytes)
             const activeLan = getActiveLanPeersForTarget();
             const otherDevices = getOtherKnownDevices();
             const hasNonLanTargets =
               selectedTarget === "all"
                 ? otherDevices.some((d) => d.role === "mobile" || d.online === false)
                 : false;
-            const canUsePureLan = activeLan.length > 0 && !hasNonLanTargets;
-            if (canUsePureLan) {
+            let lanDeliveredNames = [];
+            if (activeLan.length > 0) {
               try {
-                const ackNames = [];
                 for (const { peer } of activeLan) {
                   const ack = await sendViaLanPeer(
                     peer,
@@ -2790,37 +2800,47 @@ export const PWA_HTML = `<!doctype html>
                     (frac) => {
                       setTransferProgress(
                         true,
-                        "LAN: " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
+                        "Local Wi-Fi: " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
                         ((idx + frac) / valid.length) * 100,
                       );
                     },
                   );
                   if (ack && ack.status === "error") throw new Error(ack.error || "PC rejected drop");
-                  if (ack && ack.deviceName) ackNames.push(ack.deviceName);
+                  if (ack && ack.deviceName) lanDeliveredNames.push(ack.deviceName);
                 }
-                const u = uploads.get(localId);
-                if (u) {
-                  u.tone = "green";
-                  u.statusText = ackNames.length ? "LAN → " + ackNames.join(", ") + " ✓" : "Copied (LAN) ✓";
-                  renderUploads();
-                  upsertHistoryItem({
-                    id: localId,
-                    tone: u.tone,
-                    statusText: u.statusText,
-                    errorDetail: "",
-                  }, true);
+                if (!hasNonLanTargets) {
+                  const u = uploads.get(localId);
+                  if (u) {
+                    u.tone = "green";
+                    u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
+                    renderUploads();
+                    upsertHistoryItem({
+                      id: localId,
+                      tone: u.tone,
+                      statusText: u.statusText,
+                      errorDetail: "",
+                    }, true);
+                  }
+                  showToast(
+                    lanDeliveredNames.length
+                      ? "Sent via Local Wi-Fi (Full Res) → " + lanDeliveredNames.join(", ") + " ✓"
+                      : "Sent via Local Wi-Fi (Full Res) ✓",
+                  );
+                  setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
+                  continue;
                 }
-                showToast(ackNames.length ? "Sent to " + ackNames.join(", ") + " (LAN) ✓" : "Sent over Local LAN ✓");
-                setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
-                continue;
               } catch {
-                // Fall through seamlessly to Cloudflare 5G Relay
+                lanDeliveredNames = [];
+                // Fall through seamlessly to Cloudflare Cloud Relay
               }
             }
 
-            // 2. Cloudflare Relay HTTPS POST /api/drop (works across iPhone, iPad, Android, & PCs on 5G/Wi-Fi)
+            // 2. Cloudflare Relay HTTPS POST /api/drop (only compresses if > 4 MiB on Cloud Relay)
             try {
-              const cloudFile = isImg ? await optimizeImageForCloud(file) : localBlob;
+              const cloudOpt = isImg ? await optimizeImageForCloud(file) : { file: localBlob, compressed: false };
+              const cloudFile = cloudOpt.file;
+              const wasCompressed = cloudOpt.compressed;
+              const cloudTag = wasCompressed ? "Cloud Relay (Compressed)" : "Cloud Relay (Full Res)";
               const cloudFilename = (cloudFile && cloudFile.name) || file.name || (isImg ? "photo.jpg" : "file");
               const cloudMime = (cloudFile && cloudFile.type) || inferredMime;
               const headers = {
@@ -2852,26 +2872,31 @@ export const PWA_HTML = `<!doctype html>
               if (!u) continue;
 
               if (res.ok && data && data.status === "delivered") {
-                const names = (data.deliveredTo || []).map((a) => a.deviceName).join(", ");
                 u.tone = "green";
-                u.statusText = names ? "Sent to " + names + " ✓" : "Delivered ✓";
+                u.statusText =
+                  lanDeliveredNames.length > 0
+                    ? "Sent via Local Wi-Fi (Full Res) + Cloud ✓"
+                    : "Sent via " + cloudTag + " ✓";
                 showToast(u.statusText);
               } else if (res.status === 202 && data && data.status === "queued") {
                 const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
-                u.tone = "blue";
-                u.statusText = qNames.length
-                  ? "Queued for " + qNames.join(", ") + " ✓"
-                  : "Saved to Room ✓";
+                u.tone = lanDeliveredNames.length > 0 ? "green" : "blue";
+                u.statusText =
+                  lanDeliveredNames.length > 0
+                    ? "Sent via Local Wi-Fi (Full Res) + Queued ✓"
+                    : qNames.length
+                      ? "Queued via " + cloudTag + " ✓"
+                      : "Saved via " + cloudTag + " ✓";
                 showToast(
                   qNames.length
-                    ? "Queued for " + qNames.join(", ") + " (Asleep — will sync on open) ✓"
-                    : "Saved to room history — will sync on open ✓",
+                    ? "Queued for " + qNames.join(", ") + " via " + cloudTag + " ✓"
+                    : "Saved to room history via " + cloudTag + " ✓",
                 );
               } else if (res.status === 202 && data && data.status === "sent_unacked") {
                 u.tone = "amber";
-                u.statusText = "Sent to " + targetLabel;
+                u.statusText = "Sent via " + cloudTag;
                 u.errorDetail = data.message || "Target did not confirm within 8s";
-                showToast("Sent to " + targetLabel + " (awaiting confirmation)");
+                showToast("Sent via " + cloudTag + " (awaiting confirmation)");
               } else {
                 u.tone = "red";
                 u.statusText = "Failed";

@@ -1233,8 +1233,8 @@ export function PhotoEditor({
     setSelectedId(null);
   }, [selectedId, present, commitState]);
 
-  // Load full-resolution image directly from main process via IPC bytes -> Blob URL.
-  // Never uses fetch(dataUrl), never sets img.crossOrigin, and only revokes Blob URL on cleanup.
+  // Load full-resolution image via clipdrop-media:// custom protocol (with IPC bytes Blob fallback).
+  // Never sets img.crossOrigin and only revokes any fallback Blob URL on effect cleanup.
   useEffect(() => {
     let active = true;
     let createdBlobUrl: string | null = null;
@@ -1252,7 +1252,30 @@ export function PhotoEditor({
     setEditingLabel(null);
     setCropRect(null);
 
-    const loadImgElement = (src: string, allowFallback: boolean) => {
+    const loadViaIpcFallback = async () => {
+      try {
+        const res = await window.clipdrop.getHistoryImageBytes(dropId);
+        if (!active) return;
+        if (res.ok && res.bytes && res.bytes.byteLength > 0) {
+          const copy = new Uint8Array(res.bytes.byteLength);
+          copy.set(res.bytes);
+          const blob = new Blob([copy], { type: res.mimeType || "image/png" });
+          createdBlobUrl = URL.createObjectURL(blob);
+          loadImgElement(createdBlobUrl, "data");
+          return;
+        }
+      } catch {
+        // fall through to thumbnail data URL
+      }
+      if (!active) return;
+      if (fallbackDataUrl) {
+        loadImgElement(fallbackDataUrl, "none");
+      } else {
+        setLoadError("Could not load image file from disk.");
+      }
+    };
+
+    const loadImgElement = (src: string, nextFallback: "ipc" | "data" | "none") => {
       const img = new Image();
       img.onload = () => {
         if (!active) return;
@@ -1265,8 +1288,12 @@ export function PhotoEditor({
       };
       img.onerror = () => {
         if (!active) return;
-        if (allowFallback && fallbackDataUrl && src !== fallbackDataUrl) {
-          loadImgElement(fallbackDataUrl, false);
+        if (nextFallback === "ipc") {
+          void loadViaIpcFallback();
+          return;
+        }
+        if (nextFallback === "data" && fallbackDataUrl && src !== fallbackDataUrl) {
+          loadImgElement(fallbackDataUrl, "none");
           return;
         }
         setLoadError("Could not decode image for editing. The file may be missing or corrupted.");
@@ -1274,32 +1301,8 @@ export function PhotoEditor({
       img.src = src;
     };
 
-    void (async () => {
-      try {
-        const res = await window.clipdrop.getHistoryImageBytes(dropId);
-        if (!active) return;
-        if (res.ok && res.bytes && res.bytes.byteLength > 0) {
-          const copy = new Uint8Array(res.bytes.byteLength);
-          copy.set(res.bytes);
-          const blob = new Blob([copy], { type: res.mimeType || "image/png" });
-          createdBlobUrl = URL.createObjectURL(blob);
-          loadImgElement(createdBlobUrl, true);
-          return;
-        }
-        if (fallbackDataUrl) {
-          loadImgElement(fallbackDataUrl, false);
-          return;
-        }
-        setLoadError(res.error || "Image file could not be loaded.");
-      } catch (err) {
-        if (!active) return;
-        if (fallbackDataUrl) {
-          loadImgElement(fallbackDataUrl, false);
-          return;
-        }
-        setLoadError(err instanceof Error ? err.message : "Failed to load image bytes.");
-      }
-    })();
+    const protocolUrl = `clipdrop-media://history/${encodeURIComponent(dropId)}?attempt=${loadAttempt}`;
+    loadImgElement(protocolUrl, "ipc");
 
     return () => {
       active = false;
