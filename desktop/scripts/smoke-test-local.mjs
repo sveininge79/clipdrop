@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.2.1";
+const APP_VERSION = "0.2.2";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");
@@ -465,7 +465,7 @@ async function run() {
     console.log("PASS [8] POST /api/shortcut raw binary upload & JPEG MIME sniff verified");
 
     ws.close();
-    console.log("\nALL CLIPDROP v0.2.1 LOCAL SMOKE TESTS PASSED!");
+    console.log("\nALL CLIPDROP v0.2.2 LOCAL SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

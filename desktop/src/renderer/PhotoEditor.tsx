@@ -1,1274 +1,295 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditorToolDock, EditorTopBar } from "./editor/EditorToolbar";
+import {
+  clampCropOrExpandRect,
+  constrainSquare,
+  dist,
+  getCropHandles,
+  hitTestHandle,
+  hitTestObject,
+  snap45,
+  translateObject,
+  uid,
+  updateHandle,
+} from "./editor/geometry";
+import {
+  buildFlattenedCanvas,
+  getTransformedImageSize,
+  renderCropOverlay,
+  renderSelectionOverlay,
+  renderSubtleGrid,
+} from "./editor/render";
+import {
+  ASPECT_RATIO_VALUES,
+  COLOR_SWATCHES,
+  HIGHLIGHT_SWATCHES,
+  type AngleObj,
+  type ArrowStyle,
+  type BadgeSize,
+  type BlurMode,
+  type CalloutStyle,
+  type CanvasPaddingConfig,
+  type CropAspect,
+  type DimensionTickStyle,
+  type EditorObj,
+  type EditorStateSnapshot,
+  type EditorTool,
+  type ExportFormat,
+  type FillMode,
+  type LineDash,
+  type LoupeShape,
+  type PhotoEditorProps,
+  type Pt,
+  type RectBox,
+  type StampKind,
+  type StampObj,
+  type StepObj,
+  type StepStyle,
+  type TextBgMode,
+  type TextObj,
+} from "./editor/types";
 
-export type EditorTool =
-  | "select"
-  | "pen"
-  | "highlighter"
-  | "line"
-  | "rect"
-  | "ellipse"
-  | "text"
-  | "crop"
-  | "dimension"
-  | "angle"
-  | "arrow"
-  | "callout"
-  | "step"
-  | "loupe"
-  | "blur";
+type DragState =
+  | { mode: "pan"; startClient: Pt; startOffset: Pt }
+  | { mode: "create"; objId: string; origin: Pt; baseSnapshot: EditorStateSnapshot }
+  | { mode: "move"; objId: string; lastPt: Pt; baseSnapshot: EditorStateSnapshot; moved: boolean }
+  | { mode: "handle"; objId: string; handleKey: string; baseSnapshot: EditorStateSnapshot; moved: boolean }
+  | { mode: "crop-move"; startPt: Pt; startRect: RectBox }
+  | { mode: "crop-handle"; handleKey: string; startRect: RectBox };
 
-export type ArrowStyle = "straight" | "curved" | "double";
-export type CropAspect = "free" | "1:1" | "16:9" | "4:3";
-
-export interface Pt {
-  x: number;
-  y: number;
-}
-
-export interface RectBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-interface BaseObj {
+interface LabelEditState {
   id: string;
-  color: string;
-  strokeWidth: number;
+  value: string;
+  hint: string;
+  placeholder?: string;
 }
 
-export interface PenObj extends BaseObj {
-  type: "pen";
-  points: Pt[];
-}
-
-export interface HighlighterObj extends BaseObj {
-  type: "highlighter";
-  points: Pt[];
-}
-
-export interface LineObj extends BaseObj {
-  type: "line";
-  p1: Pt;
-  p2: Pt;
-}
-
-export interface RectObj extends BaseObj {
-  type: "rect";
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface EllipseObj extends BaseObj {
-  type: "ellipse";
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface TextObj extends BaseObj {
-  type: "text";
-  pos: Pt;
-  text: string;
-}
-
-export interface DimensionObj extends BaseObj {
-  type: "dimension";
-  p1: Pt;
-  p2: Pt;
-  label: string;
-  labelOffset: Pt;
-}
-
-export interface AngleObj extends BaseObj {
-  type: "angle";
-  a: Pt;
-  vertex: Pt;
-  b: Pt;
-  label: string;
-  labelOffset: Pt;
-}
-
-export interface ArrowObj extends BaseObj {
-  type: "arrow";
-  style: ArrowStyle;
-  p1: Pt;
-  p2: Pt;
-  ctrl?: Pt;
-}
-
-export interface CalloutObj extends BaseObj {
-  type: "callout";
-  target: Pt;
-  elbow: Pt;
-  box: Pt;
-  text: string;
-}
-
-export interface StepObj extends BaseObj {
-  type: "step";
-  pos: Pt;
-  num: number;
-  label?: string;
-}
-
-export interface LoupeObj extends BaseObj {
-  type: "loupe";
-  source: Pt;
-  loupe: Pt;
-  radius: number;
-  zoom: number;
-}
-
-export interface BlurObj extends BaseObj {
-  type: "blur";
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  blockSize: number;
-}
-
-export type EditorObj =
-  | PenObj
-  | HighlighterObj
-  | LineObj
-  | RectObj
-  | EllipseObj
-  | TextObj
-  | DimensionObj
-  | AngleObj
-  | ArrowObj
-  | CalloutObj
-  | StepObj
-  | LoupeObj
-  | BlurObj;
-
-interface EditorStateSnapshot {
-  objects: EditorObj[];
-  /** Active crop region in original natural image coordinates (null = full uncropped image) */
-  sourceCrop: RectBox | null;
-}
-
-export interface PhotoEditorProps {
-  dropId: string;
-  fallbackDataUrl?: string;
-  filename: string;
-  backLabel?: string;
-  fullWindowMode?: boolean;
-  onToggleFullWindow?: () => void;
-  targetLabel?: string;
-  onClose: () => void;
-  onToast: (msg: string) => void;
-}
-
-const COLOR_SWATCHES = [
-  { name: "Cyan", value: "#38bdf8" },
-  { name: "Red", value: "#ef4444" },
-  { name: "Yellow", value: "#facc15" },
-  { name: "White", value: "#f8fafc" },
-  { name: "Black", value: "#0f172a" },
-];
-
-const ASPECT_RATIO_VALUES: Record<CropAspect, number | null> = {
-  free: null,
-  "1:1": 1,
-  "16:9": 16 / 9,
-  "4:3": 4 / 3,
+const INITIAL_SNAPSHOT: EditorStateSnapshot = {
+  objects: [],
+  sourceCrop: null,
+  padding: { px: 0, bg: "transparent" },
+  imageDropShadow: false,
+  rotation: 0,
+  flipH: false,
+  flipV: false,
 };
 
-function uid(): string {
-  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function dist(a: Pt, b: Pt): number {
-  return Math.hypot(b.x - a.x, b.y - a.y);
-}
-
-function snap45(origin: Pt, target: Pt): Pt {
-  const dx = target.x - origin.x;
-  const dy = target.y - origin.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 0.001) return target;
-  const angle = Math.atan2(dy, dx);
-  const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
-  return {
-    x: origin.x + Math.cos(snapped) * len,
-    y: origin.y + Math.sin(snapped) * len,
-  };
-}
-
-function constrainSquare(origin: Pt, target: Pt): Pt {
-  const dx = target.x - origin.x;
-  const dy = target.y - origin.y;
-  const side = Math.max(Math.abs(dx), Math.abs(dy));
-  return {
-    x: origin.x + Math.sign(dx || 1) * side,
-    y: origin.y + Math.sign(dy || 1) * side,
-  };
-}
-
-function getDimensionLabelCenter(obj: DimensionObj): Pt {
-  return {
-    x: (obj.p1.x + obj.p2.x) / 2 + obj.labelOffset.x,
-    y: (obj.p1.y + obj.p2.y) / 2 + obj.labelOffset.y,
-  };
-}
-
-function getAngleArcGeometry(obj: AngleObj, baseScale = 1): {
-  a1: number;
-  diff: number;
-  arcR: number;
-  baseLabelPt: Pt;
-} {
-  const a1 = Math.atan2(obj.a.y - obj.vertex.y, obj.a.x - obj.vertex.x);
-  const a2 = Math.atan2(obj.b.y - obj.vertex.y, obj.b.x - obj.vertex.x);
-  let diff = a2 - a1;
-  while (diff <= -Math.PI) diff += Math.PI * 2;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  const arcR = Math.max(
-    24 * baseScale,
-    Math.min(54 * baseScale, Math.min(dist(obj.vertex, obj.a), dist(obj.vertex, obj.b)) * 0.45),
-  );
-  const bisector = a1 + diff / 2;
-  const baseLabelPt = {
-    x: obj.vertex.x + Math.cos(bisector) * (arcR + 22 * baseScale),
-    y: obj.vertex.y + Math.sin(bisector) * (arcR + 22 * baseScale),
-  };
-  return { a1, diff, arcR, baseLabelPt };
-}
-
-function getAngleLabelCenter(obj: AngleObj, baseScale = 1): Pt {
-  const { baseLabelPt } = getAngleArcGeometry(obj, baseScale);
-  return {
-    x: baseLabelPt.x + obj.labelOffset.x,
-    y: baseLabelPt.y + obj.labelOffset.y,
-  };
-}
-
-function distToSegment(p: Pt, a: Pt, b: Pt): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq < 1e-6) return dist(p, a);
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
-  return dist(p, { x: a.x + t * dx, y: a.y + t * dy });
-}
-
-function getHandles(obj: EditorObj): Array<{ key: string; pt: Pt }> {
-  switch (obj.type) {
-    case "pen":
-    case "highlighter": {
-      if (obj.points.length === 0) return [];
-      const first = obj.points[0];
-      const last = obj.points[obj.points.length - 1];
-      return obj.points.length > 1
-        ? [
-            { key: "start", pt: first },
-            { key: "end", pt: last },
-          ]
-        : [{ key: "start", pt: first }];
-    }
-    case "line":
-      return [
-        { key: "p1", pt: obj.p1 },
-        { key: "p2", pt: obj.p2 },
-      ];
-    case "dimension":
-      return obj.label.trim()
-        ? [
-            { key: "p1", pt: obj.p1 },
-            { key: "p2", pt: obj.p2 },
-            { key: "label", pt: getDimensionLabelCenter(obj) },
-          ]
-        : [
-            { key: "p1", pt: obj.p1 },
-            { key: "p2", pt: obj.p2 },
-          ];
-    case "rect":
-    case "ellipse":
-    case "blur":
-      return [
-        { key: "tl", pt: { x: obj.x, y: obj.y } },
-        { key: "br", pt: { x: obj.x + obj.w, y: obj.y + obj.h } },
-      ];
-    case "text":
-    case "step":
-      return [{ key: "pos", pt: obj.pos }];
-    case "angle":
-      return obj.label.trim()
-        ? [
-            { key: "a", pt: obj.a },
-            { key: "vertex", pt: obj.vertex },
-            { key: "b", pt: obj.b },
-            { key: "label", pt: getAngleLabelCenter(obj) },
-          ]
-        : [
-            { key: "a", pt: obj.a },
-            { key: "vertex", pt: obj.vertex },
-            { key: "b", pt: obj.b },
-          ];
-    case "arrow":
-      return obj.style === "curved" && obj.ctrl
-        ? [
-            { key: "p1", pt: obj.p1 },
-            { key: "ctrl", pt: obj.ctrl },
-            { key: "p2", pt: obj.p2 },
-          ]
-        : [
-            { key: "p1", pt: obj.p1 },
-            { key: "p2", pt: obj.p2 },
-          ];
-    case "callout":
-      return [
-        { key: "target", pt: obj.target },
-        { key: "elbow", pt: obj.elbow },
-        { key: "box", pt: obj.box },
-      ];
-    case "loupe":
-      return [
-        { key: "source", pt: obj.source },
-        { key: "loupe", pt: obj.loupe },
-        { key: "radius", pt: { x: obj.loupe.x + obj.radius, y: obj.loupe.y } },
-      ];
-  }
-}
-
-function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
-  switch (obj.type) {
-    case "pen":
-    case "highlighter": {
-      const extra = obj.type === "highlighter" ? obj.strokeWidth * 2.5 : 4;
-      for (let i = 1; i < obj.points.length; i++) {
-        if (distToSegment(p, obj.points[i - 1], obj.points[i]) <= tol + extra) return true;
-      }
-      return obj.points.length === 1 && dist(p, obj.points[0]) <= tol + extra;
-    }
-    case "line":
-      return distToSegment(p, obj.p1, obj.p2) <= tol + 8;
-    case "dimension": {
-      if (distToSegment(p, obj.p1, obj.p2) <= tol + 8) return true;
-      if (obj.label.trim()) {
-        const lc = getDimensionLabelCenter(obj);
-        const halfW = Math.max(28, obj.label.trim().length * 5.5 + 14);
-        if (Math.abs(p.x - lc.x) <= halfW + tol && Math.abs(p.y - lc.y) <= 18 + tol) return true;
-      }
-      return false;
-    }
-    case "rect": {
-      const rx = Math.min(obj.x, obj.x + obj.w);
-      const ry = Math.min(obj.y, obj.y + obj.h);
-      const rw = Math.abs(obj.w);
-      const rh = Math.abs(obj.h);
-      const nearHoriz =
-        p.x >= rx - tol &&
-        p.x <= rx + rw + tol &&
-        (Math.abs(p.y - ry) <= tol + 6 || Math.abs(p.y - (ry + rh)) <= tol + 6);
-      const nearVert =
-        p.y >= ry - tol &&
-        p.y <= ry + rh + tol &&
-        (Math.abs(p.x - rx) <= tol + 6 || Math.abs(p.x - (rx + rw)) <= tol + 6);
-      return nearHoriz || nearVert;
-    }
-    case "ellipse": {
-      const cx = obj.x + obj.w / 2;
-      const cy = obj.y + obj.h / 2;
-      const rx = Math.max(4, Math.abs(obj.w) / 2);
-      const ry = Math.max(4, Math.abs(obj.h) / 2);
-      const norm = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
-      return Math.abs(norm - 1) <= (tol + 8) / Math.min(rx, ry);
-    }
-    case "text": {
-      const tw = Math.max(48, obj.text.length * 11 + 16);
-      const th = Math.max(26, obj.strokeWidth * 4 + 18);
-      return (
-        p.x >= obj.pos.x - tol &&
-        p.x <= obj.pos.x + tw + tol &&
-        p.y >= obj.pos.y - th / 2 - tol &&
-        p.y <= obj.pos.y + th / 2 + tol
-      );
-    }
-    case "angle": {
-      if (
-        distToSegment(p, obj.vertex, obj.a) <= tol + 6 ||
-        distToSegment(p, obj.vertex, obj.b) <= tol + 6
-      ) {
-        return true;
-      }
-      if (obj.label.trim()) {
-        const lc = getAngleLabelCenter(obj);
-        const halfW = Math.max(24, obj.label.trim().length * 5.5 + 14);
-        if (Math.abs(p.x - lc.x) <= halfW + tol && Math.abs(p.y - lc.y) <= 18 + tol) return true;
-      }
-      return false;
-    }
-    case "arrow":
-      if (obj.style === "curved" && obj.ctrl) {
-        let prev = obj.p1;
-        for (let i = 1; i <= 12; i++) {
-          const t = i / 12;
-          const inv = 1 - t;
-          const cur = {
-            x: inv * inv * obj.p1.x + 2 * inv * t * obj.ctrl.x + t * t * obj.p2.x,
-            y: inv * inv * obj.p1.y + 2 * inv * t * obj.ctrl.y + t * t * obj.p2.y,
-          };
-          if (distToSegment(p, prev, cur) <= tol + 6) return true;
-          prev = cur;
-        }
-        return false;
-      }
-      return distToSegment(p, obj.p1, obj.p2) <= tol + 6;
-    case "callout": {
-      if (distToSegment(p, obj.target, obj.elbow) <= tol + 6) return true;
-      if (distToSegment(p, obj.elbow, obj.box) <= tol + 6) return true;
-      const bw = Math.max(76, obj.text.length * 9 + 24);
-      const bh = 32;
-      const dir = obj.box.x >= obj.elbow.x ? 1 : -1;
-      const bx = dir > 0 ? obj.box.x : obj.box.x - bw;
-      const by = obj.box.y - bh / 2;
-      return p.x >= bx - tol && p.x <= bx + bw + tol && p.y >= by - tol && p.y <= by + bh + tol;
-    }
-    case "step":
-      return dist(p, obj.pos) <= Math.max(18, obj.strokeWidth * 3 + 12) + tol;
-    case "loupe":
-      return (
-        dist(p, obj.loupe) <= obj.radius + tol ||
-        dist(p, obj.source) <= Math.max(18, obj.radius / obj.zoom) + tol
-      );
-    case "blur": {
-      const rx = Math.min(obj.x, obj.x + obj.w);
-      const ry = Math.min(obj.y, obj.y + obj.h);
-      const rw = Math.abs(obj.w);
-      const rh = Math.abs(obj.h);
-      return p.x >= rx - tol && p.x <= rx + rw + tol && p.y >= ry - tol && p.y <= ry + rh + tol;
-    }
-  }
-}
-
-function translateObject(obj: EditorObj, dx: number, dy: number): EditorObj {
-  switch (obj.type) {
-    case "pen":
-    case "highlighter":
-      return { ...obj, points: obj.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) };
-    case "line":
-    case "dimension":
-      return {
-        ...obj,
-        p1: { x: obj.p1.x + dx, y: obj.p1.y + dy },
-        p2: { x: obj.p2.x + dx, y: obj.p2.y + dy },
-      };
-    case "rect":
-    case "ellipse":
-    case "blur":
-      return { ...obj, x: obj.x + dx, y: obj.y + dy };
-    case "text":
-    case "step":
-      return { ...obj, pos: { x: obj.pos.x + dx, y: obj.pos.y + dy } };
-    case "angle":
-      return {
-        ...obj,
-        a: { x: obj.a.x + dx, y: obj.a.y + dy },
-        vertex: { x: obj.vertex.x + dx, y: obj.vertex.y + dy },
-        b: { x: obj.b.x + dx, y: obj.b.y + dy },
-      };
-    case "arrow":
-      return {
-        ...obj,
-        p1: { x: obj.p1.x + dx, y: obj.p1.y + dy },
-        p2: { x: obj.p2.x + dx, y: obj.p2.y + dy },
-        ctrl: obj.ctrl ? { x: obj.ctrl.x + dx, y: obj.ctrl.y + dy } : undefined,
-      };
-    case "callout":
-      return {
-        ...obj,
-        target: { x: obj.target.x + dx, y: obj.target.y + dy },
-        elbow: { x: obj.elbow.x + dx, y: obj.elbow.y + dy },
-        box: { x: obj.box.x + dx, y: obj.box.y + dy },
-      };
-    case "loupe":
-      return {
-        ...obj,
-        source: { x: obj.source.x + dx, y: obj.source.y + dy },
-        loupe: { x: obj.loupe.x + dx, y: obj.loupe.y + dy },
-      };
-  }
-}
-
-function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): EditorObj {
-  switch (obj.type) {
-    case "pen":
-    case "highlighter": {
-      if (obj.points.length === 0) return obj;
-      const refPt = key === "start" ? obj.points[0] : obj.points[obj.points.length - 1];
-      return translateObject(obj, pt.x - refPt.x, pt.y - refPt.y);
-    }
-    case "line": {
-      if (key === "p1") {
-        const next = shiftKey ? snap45(obj.p2, pt) : pt;
-        return { ...obj, p1: next };
-      }
-      const next = shiftKey ? snap45(obj.p1, pt) : pt;
-      return { ...obj, p2: next };
-    }
-    case "dimension": {
-      if (key === "label") {
-        const midX = (obj.p1.x + obj.p2.x) / 2;
-        const midY = (obj.p1.y + obj.p2.y) / 2;
-        return { ...obj, labelOffset: { x: pt.x - midX, y: pt.y - midY } };
-      }
-      if (key === "p1") {
-        const next = shiftKey ? snap45(obj.p2, pt) : pt;
-        return { ...obj, p1: next };
-      }
-      const next = shiftKey ? snap45(obj.p1, pt) : pt;
-      return { ...obj, p2: next };
-    }
-    case "rect":
-    case "ellipse": {
-      if (key === "tl") {
-        const anchor = { x: obj.x + obj.w, y: obj.y + obj.h };
-        const next = shiftKey ? constrainSquare(anchor, pt) : pt;
-        return { ...obj, x: next.x, y: next.y, w: anchor.x - next.x, h: anchor.y - next.y };
-      }
-      const anchor = { x: obj.x, y: obj.y };
-      const next = shiftKey ? constrainSquare(anchor, pt) : pt;
-      return { ...obj, w: next.x - obj.x, h: next.y - obj.y };
-    }
-    case "blur": {
-      if (key === "tl") {
-        return { ...obj, w: obj.x + obj.w - pt.x, h: obj.y + obj.h - pt.y, x: pt.x, y: pt.y };
-      }
-      return { ...obj, w: pt.x - obj.x, h: pt.y - obj.y };
-    }
-    case "text":
-    case "step":
-      return { ...obj, pos: pt };
-    case "angle": {
-      if (key === "label") {
-        const { baseLabelPt } = getAngleArcGeometry(obj);
-        return { ...obj, labelOffset: { x: pt.x - baseLabelPt.x, y: pt.y - baseLabelPt.y } };
-      }
-      if (key === "a") return { ...obj, a: pt };
-      if (key === "vertex") return { ...obj, vertex: pt };
-      return { ...obj, b: pt };
-    }
-    case "arrow": {
-      if (key === "ctrl") return { ...obj, ctrl: pt };
-      if (key === "p1") {
-        const next = shiftKey ? snap45(obj.p2, pt) : pt;
-        return { ...obj, p1: next };
-      }
-      const next = shiftKey ? snap45(obj.p1, pt) : pt;
-      return { ...obj, p2: next };
-    }
-    case "callout": {
-      if (key === "target") return { ...obj, target: pt };
-      if (key === "elbow") return { ...obj, elbow: pt, box: { x: obj.box.x, y: pt.y } };
-      return { ...obj, box: { x: pt.x, y: obj.elbow.y } };
-    }
-    case "loupe": {
-      if (key === "source") return { ...obj, source: pt };
-      if (key === "loupe") return { ...obj, loupe: pt };
-      return { ...obj, radius: Math.max(36, Math.min(260, dist(obj.loupe, pt))) };
-    }
-  }
-}
-
-function drawSmoothPath(ctx: CanvasRenderingContext2D, points: Pt[]): void {
-  if (points.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  if (points.length === 1) {
-    ctx.lineTo(points[0].x + 0.1, points[0].y + 0.1);
-    return;
-  }
-  for (let i = 1; i < points.length - 1; i++) {
-    const midX = (points[i].x + points[i + 1].x) / 2;
-    const midY = (points[i].y + points[i + 1].y) / 2;
-    ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
-  }
-  const last = points[points.length - 1];
-  ctx.lineTo(last.x, last.y);
-}
-
-function drawArrowHead(
-  ctx: CanvasRenderingContext2D,
-  from: Pt,
-  to: Pt,
-  size: number,
-  color: string,
-): void {
-  const angle = Math.atan2(to.y - from.y, to.x - from.x);
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(to.x, to.y);
-  ctx.lineTo(to.x - size * Math.cos(angle - Math.PI / 6.5), to.y - size * Math.sin(angle - Math.PI / 6.5));
-  ctx.lineTo(to.x - size * Math.cos(angle + Math.PI / 6.5), to.y - size * Math.sin(angle + Math.PI / 6.5));
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawPillLabel(
-  ctx: CanvasRenderingContext2D,
-  center: Pt,
-  text: string,
-  color: string,
-  fontSize: number,
-): void {
-  ctx.save();
-  ctx.font = `700 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-  const metrics = ctx.measureText(text);
-  const padX = Math.max(8, fontSize * 0.55);
-  const padY = Math.max(4, fontSize * 0.3);
-  const w = metrics.width + padX * 2;
-  const h = fontSize + padY * 2;
-  const x = center.x - w / 2;
-  const y = center.y - h / 2;
-  const r = Math.min(8, h / 2);
-
-  ctx.fillStyle = "rgba(10, 14, 22, 0.88)";
-  ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(1.5, fontSize * 0.1);
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = "#f8fafc";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, center.x, center.y + 0.5);
-  ctx.restore();
-}
-
-function getCropHandles(r: RectBox): Array<{ key: string; pt: Pt }> {
-  return [
-    { key: "nw", pt: { x: r.x, y: r.y } },
-    { key: "n", pt: { x: r.x + r.w / 2, y: r.y } },
-    { key: "ne", pt: { x: r.x + r.w, y: r.y } },
-    { key: "e", pt: { x: r.x + r.w, y: r.y + r.h / 2 } },
-    { key: "se", pt: { x: r.x + r.w, y: r.y + r.h } },
-    { key: "s", pt: { x: r.x + r.w / 2, y: r.y + r.h } },
-    { key: "sw", pt: { x: r.x, y: r.y + r.h } },
-    { key: "w", pt: { x: r.x, y: r.y + r.h / 2 } },
-  ];
-}
-
-function clampCropRect(r: RectBox, maxW: number, maxH: number): RectBox {
-  const minSize = 24;
-  let w = Math.max(minSize, Math.min(maxW, r.w));
-  let h = Math.max(minSize, Math.min(maxH, r.h));
-  let x = Math.max(0, Math.min(maxW - w, r.x));
-  let y = Math.max(0, Math.min(maxH - h, r.y));
-  if (x + w > maxW) w = maxW - x;
-  if (y + h > maxH) h = maxH - y;
-  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
-}
-
-function drawScene(
-  ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
-  sourceCrop: RectBox | null,
-  objects: EditorObj[],
-  selectedId: string | null,
-  viewScale: number,
-  draftAnglePts: Pt[],
-  hoverPt: Pt | null,
-  activeCropOverlay: RectBox | null,
-  showGrid = false,
-): void {
-  const sx = sourceCrop ? sourceCrop.x : 0;
-  const sy = sourceCrop ? sourceCrop.y : 0;
-  const w = sourceCrop ? sourceCrop.w : img.naturalWidth;
-  const h = sourceCrop ? sourceCrop.h : img.naturalHeight;
-
-  ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
-
-  // Optional subtle reference grid overlay (UI only, never flattened on export)
-  if (showGrid) {
-    const step = Math.max(32, Math.round(Math.max(w, h) / 16));
-    ctx.save();
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
-    ctx.lineWidth = Math.max(1, 1 / Math.max(0.25, viewScale));
-    ctx.beginPath();
-    for (let gx = step; gx < w; gx += step) {
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, h);
-    }
-    for (let gy = step; gy < h; gy += step) {
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  const baseScale = Math.max(1, Math.min(2.6, Math.max(w, h) / 1100));
-
-  // Pass 1: Blur / Pixelate rectangles
-  for (const obj of objects) {
-    if (obj.type !== "blur") continue;
-    const rx = Math.max(0, Math.round(Math.min(obj.x, obj.x + obj.w)));
-    const ry = Math.max(0, Math.round(Math.min(obj.y, obj.y + obj.h)));
-    const rw = Math.min(w - rx, Math.round(Math.abs(obj.w)));
-    const rh = Math.min(h - ry, Math.round(Math.abs(obj.h)));
-    if (rw < 4 || rh < 4) continue;
-    const block = Math.max(6, Math.round(obj.blockSize * baseScale));
-    const smallW = Math.max(1, Math.ceil(rw / block));
-    const smallH = Math.max(1, Math.ceil(rh / block));
-
-    const off = document.createElement("canvas");
-    off.width = smallW;
-    off.height = smallH;
-    const offCtx = off.getContext("2d");
-    if (offCtx) {
-      offCtx.imageSmoothingEnabled = true;
-      offCtx.drawImage(img, sx + rx, sy + ry, rw, rh, 0, 0, smallW, smallH);
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(off, 0, 0, smallW, smallH, rx, ry, rw, rh);
-      ctx.restore();
-    }
-    if (selectedId === obj.id) {
-      ctx.save();
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = Math.max(1.5, 2 / viewScale);
-      ctx.setLineDash([6 / viewScale, 4 / viewScale]);
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.restore();
-    }
-  }
-
-  // Pass 2: Highlighters (semi-transparent under opaque strokes)
-  for (const obj of objects) {
-    if (obj.type !== "highlighter") continue;
-    const sw = obj.strokeWidth * 4.5 * baseScale;
-    ctx.save();
-    ctx.globalAlpha = 0.36;
-    ctx.strokeStyle = obj.color;
-    ctx.lineWidth = sw;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    drawSmoothPath(ctx, obj.points);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Pass 3: Magnifier Loupes
-  for (const obj of objects) {
-    if (obj.type !== "loupe") continue;
-    const sw = obj.strokeWidth * baseScale;
-    const reticleR = Math.max(14, obj.radius / obj.zoom);
-
-    const ang = Math.atan2(obj.loupe.y - obj.source.y, obj.loupe.x - obj.source.x);
-    const totalD = dist(obj.source, obj.loupe);
-    if (totalD > reticleR + obj.radius + 4) {
-      const lx = obj.source.x + Math.cos(ang) * reticleR;
-      const ly = obj.source.y + Math.sin(ang) * reticleR;
-      const ex = obj.loupe.x - Math.cos(ang) * obj.radius;
-      const ey = obj.loupe.y - Math.sin(ang) * obj.radius;
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = Math.max(1.5, sw * 0.7);
-      ctx.setLineDash([6 * baseScale, 4 * baseScale]);
-      ctx.beginPath();
-      ctx.moveTo(lx, ly);
-      ctx.lineTo(ex, ey);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.save();
-    ctx.strokeStyle = obj.color;
-    ctx.lineWidth = Math.max(1.5, sw * 0.75);
-    ctx.beginPath();
-    ctx.arc(obj.source.x, obj.source.y, reticleR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(obj.loupe.x, obj.loupe.y, obj.radius, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-    ctx.fillStyle = "#0a0e16";
-    ctx.fillRect(obj.loupe.x - obj.radius, obj.loupe.y - obj.radius, obj.radius * 2, obj.radius * 2);
-
-    const srcHalf = obj.radius / obj.zoom;
-    ctx.drawImage(
-      img,
-      sx + obj.source.x - srcHalf,
-      sy + obj.source.y - srcHalf,
-      srcHalf * 2,
-      srcHalf * 2,
-      obj.loupe.x - obj.radius,
-      obj.loupe.y - obj.radius,
-      obj.radius * 2,
-      obj.radius * 2,
-    );
-
-    ctx.strokeStyle = "rgba(255,255,255,0.45)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(obj.loupe.x - 10, obj.loupe.y);
-    ctx.lineTo(obj.loupe.x + 10, obj.loupe.y);
-    ctx.moveTo(obj.loupe.x, obj.loupe.y - 10);
-    ctx.lineTo(obj.loupe.x, obj.loupe.y + 10);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,0.55)";
-    ctx.shadowBlur = 12 * baseScale;
-    ctx.strokeStyle = obj.color;
-    ctx.lineWidth = Math.max(2.5, sw);
-    ctx.beginPath();
-    ctx.arc(obj.loupe.x, obj.loupe.y, obj.radius, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    drawPillLabel(
-      ctx,
-      { x: obj.loupe.x, y: obj.loupe.y + obj.radius },
-      `${obj.zoom}x`,
-      obj.color,
-      Math.round(11 * baseScale),
-    );
-  }
-
-  // Pass 4: Vector Drawing & CAD Technical Objects
-  for (const obj of objects) {
-    if (obj.type === "blur" || obj.type === "loupe" || obj.type === "highlighter") continue;
-    const sw = obj.strokeWidth * baseScale;
-    const headSize = Math.max(10, sw * 3.8);
-    const fontSize = Math.round(13 * baseScale);
-
-    if (obj.type === "pen") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      drawSmoothPath(ctx, obj.points);
-      ctx.stroke();
-      ctx.restore();
-    } else if (obj.type === "line") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(obj.p1.x, obj.p1.y);
-      ctx.lineTo(obj.p2.x, obj.p2.y);
-      ctx.stroke();
-      ctx.restore();
-    } else if (obj.type === "rect") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineJoin = "round";
-      ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
-      ctx.restore();
-    } else if (obj.type === "ellipse") {
-      const cx = obj.x + obj.w / 2;
-      const cy = obj.y + obj.h / 2;
-      const rx = Math.max(1, Math.abs(obj.w) / 2);
-      const ry = Math.max(1, Math.abs(obj.h) / 2);
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    } else if (obj.type === "text") {
-      const tSize = Math.round((16 + obj.strokeWidth * 2.5) * baseScale);
-      ctx.save();
-      ctx.font = `700 ${tSize}px "Segoe UI", system-ui, sans-serif`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
-      ctx.shadowBlur = Math.max(4, tSize * 0.25);
-      ctx.lineWidth = Math.max(2, tSize * 0.12);
-      ctx.strokeStyle = obj.color === "#0f172a" ? "rgba(248, 250, 252, 0.85)" : "rgba(8, 12, 20, 0.82)";
-      ctx.strokeText(obj.text || "Text", obj.pos.x, obj.pos.y);
-      ctx.fillStyle = obj.color;
-      ctx.fillText(obj.text || "Text", obj.pos.x, obj.pos.y);
-      ctx.restore();
-    } else if (obj.type === "dimension") {
-      const ang = Math.atan2(obj.p2.y - obj.p1.y, obj.p2.x - obj.p1.x);
-      const perpX = -Math.sin(ang);
-      const perpY = Math.cos(ang);
-      const tickHalf = Math.max(10, sw * 3.2);
-
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-
-      ctx.beginPath();
-      ctx.moveTo(obj.p1.x, obj.p1.y);
-      ctx.lineTo(obj.p2.x, obj.p2.y);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(obj.p1.x - perpX * tickHalf, obj.p1.y - perpY * tickHalf);
-      ctx.lineTo(obj.p1.x + perpX * tickHalf, obj.p1.y + perpY * tickHalf);
-      ctx.moveTo(obj.p2.x - perpX * tickHalf, obj.p2.y - perpY * tickHalf);
-      ctx.lineTo(obj.p2.x + perpX * tickHalf, obj.p2.y + perpY * tickHalf);
-      ctx.stroke();
-      ctx.restore();
-
-      drawArrowHead(ctx, obj.p2, obj.p1, headSize, obj.color);
-      drawArrowHead(ctx, obj.p1, obj.p2, headSize, obj.color);
-
-      const labelText = obj.label.trim();
-      if (labelText.length > 0) {
-        const labelCenter = getDimensionLabelCenter(obj);
-        drawPillLabel(ctx, labelCenter, labelText, obj.color, fontSize);
-      }
-    } else if (obj.type === "angle") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-
-      ctx.beginPath();
-      ctx.moveTo(obj.vertex.x, obj.vertex.y);
-      ctx.lineTo(obj.a.x, obj.a.y);
-      ctx.moveTo(obj.vertex.x, obj.vertex.y);
-      ctx.lineTo(obj.b.x, obj.b.y);
-      ctx.stroke();
-
-      const { a1, diff, arcR } = getAngleArcGeometry(obj, baseScale);
-      ctx.beginPath();
-      ctx.arc(obj.vertex.x, obj.vertex.y, arcR, a1, a1 + diff, diff < 0);
-      ctx.stroke();
-      ctx.restore();
-
-      const angleLabel = obj.label.trim();
-      if (angleLabel.length > 0) {
-        const labelPt = getAngleLabelCenter(obj, baseScale);
-        drawPillLabel(ctx, labelPt, angleLabel, obj.color, fontSize);
-      }
-    } else if (obj.type === "arrow") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(obj.p1.x, obj.p1.y);
-      if (obj.style === "curved" && obj.ctrl) {
-        ctx.quadraticCurveTo(obj.ctrl.x, obj.ctrl.y, obj.p2.x, obj.p2.y);
-      } else {
-        ctx.lineTo(obj.p2.x, obj.p2.y);
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      const tipFrom = obj.style === "curved" && obj.ctrl ? obj.ctrl : obj.p1;
-      drawArrowHead(ctx, tipFrom, obj.p2, headSize, obj.color);
-      if (obj.style === "double") {
-        drawArrowHead(ctx, obj.p2, obj.p1, headSize, obj.color);
-      }
-    } else if (obj.type === "callout") {
-      ctx.save();
-      ctx.strokeStyle = obj.color;
-      ctx.fillStyle = obj.color;
-      ctx.lineWidth = sw;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      ctx.beginPath();
-      ctx.arc(obj.target.x, obj.target.y, Math.max(4, sw * 1.4), 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.moveTo(obj.target.x, obj.target.y);
-      ctx.lineTo(obj.elbow.x, obj.elbow.y);
-      ctx.lineTo(obj.box.x, obj.box.y);
-      ctx.stroke();
-
-      const label = obj.text || "Label";
-      ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-      const tw = ctx.measureText(label).width;
-      const padX = Math.max(10, fontSize * 0.7);
-      const padY = Math.max(6, fontSize * 0.45);
-      const bw = Math.max(52, tw + padX * 2);
-      const bh = fontSize + padY * 2;
-      const dir = obj.box.x >= obj.elbow.x ? 1 : -1;
-      const bx = dir > 0 ? obj.box.x : obj.box.x - bw;
-      const by = obj.box.y - bh / 2;
-
-      ctx.fillStyle = "rgba(10, 14, 22, 0.92)";
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 7 * baseScale);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = "#f8fafc";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, bx + padX, obj.box.y + 0.5);
-      ctx.restore();
-    } else if (obj.type === "step") {
-      const r = Math.max(15, (14 + obj.strokeWidth * 1.2) * baseScale);
-      ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.45)";
-      ctx.shadowBlur = 8 * baseScale;
-      ctx.fillStyle = obj.color;
-      ctx.beginPath();
-      ctx.arc(obj.pos.x, obj.pos.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      ctx.strokeStyle = obj.color === "#0f172a" ? "#f8fafc" : "#0b0f17";
-      ctx.lineWidth = Math.max(2, 2.2 * baseScale);
-      ctx.stroke();
-
-      ctx.fillStyle =
-        obj.color === "#f8fafc" || obj.color === "#facc15" || obj.color === "#38bdf8"
-          ? "#04131c"
-          : "#ffffff";
-      ctx.font = `800 ${Math.round(r * 1.05)}px "Segoe UI", system-ui, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(obj.label || String(obj.num), obj.pos.x, obj.pos.y + 1);
-      ctx.restore();
-    }
-  }
-
-  // Pass 5: Draft 3-point angle preview (no automatic pixel calculation)
-  if (draftAnglePts.length > 0) {
-    ctx.save();
-    ctx.strokeStyle = "#38bdf8";
-    ctx.fillStyle = "#38bdf8";
-    ctx.lineWidth = Math.max(2, 2.2 * baseScale);
-    ctx.setLineDash([6 * baseScale, 4 * baseScale]);
-    for (const pt of draftAnglePts) {
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 5 * baseScale, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (draftAnglePts.length === 1 && hoverPt) {
-      ctx.beginPath();
-      ctx.moveTo(draftAnglePts[0].x, draftAnglePts[0].y);
-      ctx.lineTo(hoverPt.x, hoverPt.y);
-      ctx.stroke();
-    } else if (draftAnglePts.length === 2) {
-      ctx.beginPath();
-      ctx.moveTo(draftAnglePts[1].x, draftAnglePts[1].y);
-      ctx.lineTo(draftAnglePts[0].x, draftAnglePts[0].y);
-      if (hoverPt) {
-        ctx.moveTo(draftAnglePts[1].x, draftAnglePts[1].y);
-        ctx.lineTo(hoverPt.x, hoverPt.y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // Pass 7: Interactive Crop Overlay (darkened outside mask + rule-of-thirds + 8 handles)
-  if (activeCropOverlay) {
-    const cr = activeCropOverlay;
-    ctx.save();
-    ctx.fillStyle = "rgba(5, 8, 14, 0.68)";
-    // Top, Bottom, Left, Right outside bands
-    ctx.fillRect(0, 0, w, cr.y);
-    ctx.fillRect(0, cr.y + cr.h, w, Math.max(0, h - (cr.y + cr.h)));
-    ctx.fillRect(0, cr.y, cr.x, cr.h);
-    ctx.fillRect(cr.x + cr.w, cr.y, Math.max(0, w - (cr.x + cr.w)), cr.h);
-
-    // Rule-of-thirds grid
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-    ctx.lineWidth = Math.max(1, 1 / Math.max(0.25, viewScale));
-    ctx.beginPath();
-    ctx.moveTo(cr.x + cr.w / 3, cr.y);
-    ctx.lineTo(cr.x + cr.w / 3, cr.y + cr.h);
-    ctx.moveTo(cr.x + (cr.w * 2) / 3, cr.y);
-    ctx.lineTo(cr.x + (cr.w * 2) / 3, cr.y + cr.h);
-    ctx.moveTo(cr.x, cr.y + cr.h / 3);
-    ctx.lineTo(cr.x + cr.w, cr.y + cr.h / 3);
-    ctx.moveTo(cr.x, cr.y + (cr.h * 2) / 3);
-    ctx.lineTo(cr.x + cr.w, cr.y + (cr.h * 2) / 3);
-    ctx.stroke();
-
-    // Outer crop border
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = Math.max(2, 2.2 / Math.max(0.25, viewScale));
-    ctx.strokeRect(cr.x, cr.y, cr.w, cr.h);
-
-    // 8 draggable handles
-    const hr = Math.max(6, 7 / Math.max(0.25, viewScale));
-    for (const hnd of getCropHandles(cr)) {
-      ctx.fillStyle = "#38bdf8";
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = Math.max(1.5, 2 / Math.max(0.25, viewScale));
-      ctx.beginPath();
-      ctx.rect(hnd.pt.x - hr, hnd.pt.y - hr, hr * 2, hr * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // Pass 8: Selection handles (interactive UI only, hidden during crop)
-  if (selectedId && !activeCropOverlay) {
-    const sel = objects.find((o) => o.id === selectedId);
-    if (sel) {
-      const hr = Math.max(5.5, 6.5 / Math.max(0.25, viewScale));
-      ctx.save();
-      for (const hnd of getHandles(sel)) {
-        ctx.fillStyle = "#38bdf8";
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = Math.max(1.5, 2 / Math.max(0.25, viewScale));
-        ctx.beginPath();
-        ctx.arc(hnd.pt.x, hnd.pt.y, hr, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
+function stampRadiusForSize(sz: BadgeSize): number {
+  return sz === "sm" ? 18 : sz === "lg" ? 34 : 24;
 }
 
 export function PhotoEditor({
   dropId,
-  fallbackDataUrl,
   filename,
-  backLabel = "← Viewer",
+  backLabel = "← Back to Feed",
   fullWindowMode = false,
   onToggleFullWindow,
-  targetLabel,
+  stripCollapsed = false,
+  onToggleStrip,
+  onDirtyChange,
+  targetLabel = "All Devices",
   onClose,
   onToast,
 }: PhotoEditorProps) {
-  const [tool, setTool] = useState<EditorTool>("select");
-  const [color, setColor] = useState<string>("#38bdf8");
-  const [strokeWidth, setStrokeWidth] = useState<number>(3);
-  const [arrowStyle, setArrowStyle] = useState<ArrowStyle>("straight");
-  const [loupeZoom, setLoupeZoom] = useState<number>(3);
-  const [exportFormat, setExportFormat] = useState<"png" | "jpeg">("png");
-  const [showGrid, setShowGrid] = useState<boolean>(false);
-
-  // Immutable undo/redo history (includes crop!)
-  const [past, setPast] = useState<EditorStateSnapshot[]>([]);
-  const [present, setPresent] = useState<EditorStateSnapshot>({
-    objects: [],
-    sourceCrop: null,
-  });
-  const [future, setFuture] = useState<EditorStateSnapshot[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-
-  // Image loading state
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadAttempt, setLoadAttempt] = useState<number>(0);
-
-  // Viewport state
-  const [viewScale, setViewScale] = useState<number>(1);
-  const [viewOffset, setViewOffset] = useState<Pt>({ x: 0, y: 0 });
-  const [exporting, setExporting] = useState(false);
-
-  // Crop UI state
-  const [cropRect, setCropRect] = useState<RectBox | null>(null);
-  const [cropAspect, setCropAspect] = useState<CropAspect>("free");
-
-  // Inline label editor state (auto-opened on Dimension / Angle / Text / Callout creation, or double-click)
-  const [editingLabel, setEditingLabel] = useState<{
-    id: string;
-    value: string;
-    hint: string;
-    placeholder?: string;
-  } | null>(null);
-
-  // Draft tool states
-  const [draftAnglePts, setDraftAnglePts] = useState<Pt[]>([]);
-  const [hoverPt, setHoverPt] = useState<Pt | null>(null);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
 
-  const dragRef = useRef<
-    | null
-    | { mode: "pan"; startClient: Pt; startOffset: Pt }
-    | { mode: "create"; objId: string; origin: Pt; baseSnapshot: EditorStateSnapshot }
-    | { mode: "move"; objId: string; lastPt: Pt; baseSnapshot: EditorStateSnapshot; moved: boolean }
-    | { mode: "handle"; objId: string; handleKey: string; baseSnapshot: EditorStateSnapshot; moved: boolean }
-    | { mode: "crop-handle"; handleKey: string; startRect: RectBox; startPt: Pt }
-    | { mode: "crop-move"; startRect: RectBox; startPt: Pt }
-  >(null);
+  const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
+  const [imgError, setImgError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
-  // Active canvas dimensions (reflecting current applied crop)
-  const canvasSize = useMemo(() => {
-    if (!naturalSize) return null;
-    if (present.sourceCrop) {
-      return { w: present.sourceCrop.w, h: present.sourceCrop.h };
-    }
-    return naturalSize;
-  }, [naturalSize, present.sourceCrop]);
+  // Undo / Redo state
+  const [past, setPast] = useState<EditorStateSnapshot[]>([]);
+  const [present, setPresent] = useState<EditorStateSnapshot>(INITIAL_SNAPSHOT);
+  const [future, setFuture] = useState<EditorStateSnapshot[]>([]);
+  const [savedPastLen, setSavedPastLen] = useState<number>(0);
 
-  const fitCanvasToStage = useCallback((w: number, h: number) => {
-    const stage = stageRef.current;
-    if (!stage) {
-      setViewScale(1);
-      setViewOffset({ x: 0, y: 0 });
-      return;
-    }
-    const rect = stage.getBoundingClientRect();
-    if (rect.width <= 40 || rect.height <= 40) {
-      setViewScale(1);
-      setViewOffset({ x: 0, y: 0 });
-      return;
-    }
-    const fit = Math.min(1, (rect.width - 36) / Math.max(1, w), (rect.height - 36) / Math.max(1, h));
-    setViewScale(Math.max(0.15, +fit.toFixed(3)));
-    setViewOffset({ x: 0, y: 0 });
-  }, []);
+  // Core tool & style state
+  const [tool, setTool] = useState<EditorTool>("select");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [color, setColor] = useState<string>(COLOR_SWATCHES[0].value);
+  const [strokeWidth, setStrokeWidth] = useState<number>(4);
+  const [fillMode, setFillMode] = useState<FillMode>("none");
+  const [opacity, setOpacity] = useState<number>(1);
+  const [dropShadow, setDropShadow] = useState<boolean>(false);
+  const [lineDash, setLineDash] = useState<LineDash>("solid");
 
-  const commitState = useCallback((next: EditorStateSnapshot, pushUndo = true) => {
-    setPresent((curr) => {
-      if (pushUndo) {
-        setPast((p) => [...p.slice(-49), curr]);
-        setFuture([]);
+  // Tool-specific state
+  const [highlightColor, setHighlightColor] = useState<string>(HIGHLIGHT_SWATCHES[0].value);
+  const [highlightWidth, setHighlightWidth] = useState<number>(24);
+  const [highlightOpacity, setHighlightOpacity] = useState<number>(0.35);
+  const [highlightSnap, setHighlightSnap] = useState<boolean>(false);
+
+  const [blurMode, setBlurMode] = useState<BlurMode>("blur");
+  const [blurStrength, setBlurStrength] = useState<number>(16);
+  const [cornerRadius, setCornerRadius] = useState<number>(6);
+
+  const [loupeZoom, setLoupeZoom] = useState<number>(2.5);
+  const [loupeShape, setLoupeShape] = useState<LoupeShape>("circle");
+  const [loupeLeader, setLoupeLeader] = useState<boolean>(true);
+
+  const [arrowStyle, setArrowStyle] = useState<ArrowStyle>("single");
+
+  const [fontSize, setFontSize] = useState<number>(22);
+  const [textBold, setTextBold] = useState<boolean>(true);
+  const [textItalic, setTextItalic] = useState<boolean>(false);
+  const [textBg, setTextBg] = useState<TextBgMode>("none");
+  const [calloutStyle, setCalloutStyle] = useState<CalloutStyle>("leader");
+
+  const [nextStepNumber, setNextStepNumber] = useState<number>(1);
+  const [badgeSize, setBadgeSize] = useState<BadgeSize>("md");
+  const [stepStyle, setStepStyle] = useState<StepStyle>("filled");
+
+  const [activeStamp, setActiveStamp] = useState<StampKind>("check");
+  const [stampSize, setStampSize] = useState<BadgeSize>("md");
+  const [stampCustomColor, setStampCustomColor] = useState<boolean>(false);
+
+  const [dimTickStyle, setDimTickStyle] = useState<DimensionTickStyle>("arrows");
+
+  const [cropAspect, setCropAspect] = useState<CropAspect>("free");
+  const [cropRect, setCropRect] = useState<RectBox | null>(null);
+  const [draftAnglePts, setDraftAnglePts] = useState<Pt[]>([]);
+
+  // View & export state
+  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [viewScale, setViewScale] = useState<number>(1);
+  const [fitScale, setFitScale] = useState<number>(1);
+  const [viewOffset, setViewOffset] = useState<Pt>({ x: 0, y: 0 });
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("png");
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [editingLabel, setEditingLabel] = useState<LabelEditState | null>(null);
+
+  const selectedObj = useMemo(
+    () => (selectedId ? present.objects.find((o) => o.id === selectedId) || null : null),
+    [selectedId, present.objects],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(past.length !== savedPastLen);
+  }, [past.length, savedPastLen, onDirtyChange]);
+
+  useEffect(() => {
+    setPast([]);
+    setPresent(INITIAL_SNAPSHOT);
+    setFuture([]);
+    setSavedPastLen(0);
+    setSelectedId(null);
+    setCropRect(null);
+    setDraftAnglePts([]);
+    setNextStepNumber(1);
+    setEditingLabel(null);
+  }, [dropId]);
+
+  // Load full-resolution image via IPC bytes -> Blob URL (never silently fall back to 260px thumbnail)
+  useEffect(() => {
+    let active = true;
+    let blobUrl: string | null = null;
+    setImgEl(null);
+    setImgError(null);
+
+    void (async () => {
+      try {
+        const res = await window.clipdrop.getHistoryImageBytes(dropId);
+        if (!active) return;
+        if (!res.ok || !res.bytes || res.bytes.byteLength === 0) {
+          setImgError(res.error || "Original full-resolution file is missing on disk.");
+          return;
+        }
+        const copy = new Uint8Array(res.bytes.byteLength);
+        copy.set(res.bytes);
+        const blob = new Blob([copy], { type: res.mimeType || "image/png" });
+        blobUrl = URL.createObjectURL(blob);
+
+        const img = new Image();
+        img.onload = () => {
+          if (!active) return;
+          setImgEl(img);
+          setImgError(null);
+        };
+        img.onerror = () => {
+          if (!active) return;
+          setImgError("Could not decode original full-resolution image file.");
+        };
+        img.src = blobUrl;
+      } catch (err) {
+        if (!active) return;
+        setImgError(err instanceof Error ? err.message : "Failed to read original image file from disk.");
       }
-      return next;
-    });
-  }, []);
+    })();
 
-  const undo = useCallback(() => {
-    setPast((p) => {
-      if (p.length === 0) return p;
-      const prev = p[p.length - 1];
-      setFuture((f) => [present, ...f.slice(0, 49)]);
-      setPresent(prev);
-      setSelectedId(null);
-      setCropRect(null);
-      return p.slice(0, -1);
-    });
-  }, [present]);
+    return () => {
+      active = false;
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+    };
+  }, [dropId, retryTick]);
 
-  const redo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f;
-      const next = f[0];
+  const canvasDims = useMemo(() => {
+    if (!imgEl) return null;
+    const base = getTransformedImageSize(imgEl, present.rotation || 0);
+    const crop = present.sourceCrop || { x: 0, y: 0, w: base.w, h: base.h };
+    const contentW = Math.max(1, Math.round(crop.w));
+    const contentH = Math.max(1, Math.round(crop.h));
+    const pad = Math.max(0, Math.round(present.padding?.px || 0));
+    return {
+      contentW,
+      contentH,
+      pad,
+      totalW: contentW + pad * 2,
+      totalH: contentH + pad * 2,
+      baseScale: Math.max(0.85, Math.min(2.6, Math.max(contentW, contentH) / 1100)),
+    };
+  }, [imgEl, present.rotation, present.sourceCrop, present.padding]);
+
+  const computeAndApplyFit = useCallback(() => {
+    if (!stageRef.current || !canvasDims) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    const availW = Math.max(120, rect.width - 48);
+    const availH = Math.max(120, rect.height - 48);
+    const scale = Math.max(0.1, Math.min(1, availW / canvasDims.totalW, availH / canvasDims.totalH));
+    setFitScale(scale);
+    setViewScale(scale);
+    setViewOffset({ x: 0, y: 0 });
+  }, [canvasDims]);
+
+  useEffect(() => {
+    if (!imgEl || !canvasDims) return;
+    const raf = requestAnimationFrame(() => computeAndApplyFit());
+    return () => cancelAnimationFrame(raf);
+  }, [imgEl, fullWindowMode, stripCollapsed, present.rotation]);
+
+  const commitState = useCallback(
+    (next: EditorStateSnapshot) => {
       setPast((p) => [...p.slice(-49), present]);
       setPresent(next);
-      setSelectedId(null);
-      setCropRect(null);
-      return f.slice(1);
-    });
-  }, [present]);
+      setFuture([]);
+    },
+    [present],
+  );
 
-  const deleteSelected = useCallback(() => {
+  const handleUndo = useCallback(() => {
+    if (past.length === 0) return;
+    const prev = past[past.length - 1];
+    setPast((p) => p.slice(0, -1));
+    setFuture((f) => [present, ...f.slice(0, 49)]);
+    setPresent(prev);
+    setSelectedId(null);
+  }, [past, present]);
+
+  const handleRedo = useCallback(() => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((f) => f.slice(1));
+    setPast((p) => [...p.slice(-49), present]);
+    setPresent(next);
+    setSelectedId(null);
+  }, [future, present]);
+
+  const handleDeleteSelected = useCallback(() => {
     if (!selectedId) return;
     commitState({
       ...present,
@@ -1277,284 +298,252 @@ export function PhotoEditor({
     setSelectedId(null);
   }, [selectedId, present, commitState]);
 
-  // Load full-resolution image via clipdrop-media:// custom protocol (with IPC bytes Blob fallback).
-  // Never sets img.crossOrigin and only revokes any fallback Blob URL on effect cleanup.
-  useEffect(() => {
-    let active = true;
-    let createdBlobUrl: string | null = null;
+  const handleDuplicateSelected = useCallback(() => {
+    if (!selectedObj) return;
+    const cloned = translateObject({ ...selectedObj, id: uid() }, 24, 24);
+    commitState({ ...present, objects: [...present.objects, cloned] });
+    setSelectedId(cloned.id);
+  }, [selectedObj, present, commitState]);
 
-    imgRef.current = null;
-    setNaturalSize(null);
-    setLoadError(null);
-    setPast([]);
-    setFuture([]);
-    setPresent({ objects: [], sourceCrop: null });
-    setSelectedId(null);
-    setDraftAnglePts([]);
-    setEditingLabel(null);
-    setCropRect(null);
-
-    const loadViaIpcFallback = async () => {
-      try {
-        const res = await window.clipdrop.getHistoryImageBytes(dropId);
-        if (!active) return;
-        if (res.ok && res.bytes && res.bytes.byteLength > 0) {
-          const copy = new Uint8Array(res.bytes.byteLength);
-          copy.set(res.bytes);
-          const blob = new Blob([copy], { type: res.mimeType || "image/png" });
-          createdBlobUrl = URL.createObjectURL(blob);
-          loadImgElement(createdBlobUrl, "data");
-          return;
-        }
-      } catch {
-        // fall through to thumbnail data URL
-      }
-      if (!active) return;
-      if (fallbackDataUrl) {
-        loadImgElement(fallbackDataUrl, "none");
+  const handleReorderSelected = useCallback(
+    (dir: "forward" | "backward") => {
+      if (!selectedId) return;
+      const idx = present.objects.findIndex((o) => o.id === selectedId);
+      if (idx < 0) return;
+      const next = [...present.objects];
+      if (dir === "forward" && idx < next.length - 1) {
+        [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+      } else if (dir === "backward" && idx > 0) {
+        [next[idx], next[idx - 1]] = [next[idx - 1], next[idx]];
       } else {
-        setLoadError("Could not load image file from disk.");
+        return;
       }
-    };
-
-    const loadImgElement = (src: string, nextFallback: "ipc" | "data" | "none") => {
-      const img = new Image();
-      img.onload = () => {
-        if (!active) return;
-        imgRef.current = img;
-        setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-        setLoadError(null);
-        requestAnimationFrame(() => {
-          if (active) fitCanvasToStage(img.naturalWidth, img.naturalHeight);
-        });
-      };
-      img.onerror = () => {
-        if (!active) return;
-        if (nextFallback === "ipc") {
-          void loadViaIpcFallback();
-          return;
-        }
-        if (nextFallback === "data" && fallbackDataUrl && src !== fallbackDataUrl) {
-          loadImgElement(fallbackDataUrl, "none");
-          return;
-        }
-        setLoadError("Could not decode image for editing. The file may be missing or corrupted.");
-      };
-      img.src = src;
-    };
-
-    const protocolUrl = `clipdrop-media://history/${encodeURIComponent(dropId)}?attempt=${loadAttempt}`;
-    loadImgElement(protocolUrl, "ipc");
-
-    return () => {
-      active = false;
-      if (createdBlobUrl) {
-        URL.revokeObjectURL(createdBlobUrl);
-        createdBlobUrl = null;
-      }
-      imgRef.current = null;
-    };
-  }, [dropId, fallbackDataUrl, loadAttempt, fitCanvasToStage]);
-
-  // Refit stage when crop changes canvas dimensions
-  useEffect(() => {
-    if (canvasSize) {
-      fitCanvasToStage(canvasSize.w, canvasSize.h);
-    }
-  }, [canvasSize?.w, canvasSize?.h, fitCanvasToStage]);
-
-  // Redraw canvas whenever scene changes
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const img = imgRef.current;
-    if (!canvas || !img || !canvasSize) return;
-    if (canvas.width !== canvasSize.w || canvas.height !== canvasSize.h) {
-      canvas.width = canvasSize.w;
-      canvas.height = canvasSize.h;
-    }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    drawScene(
-      ctx,
-      img,
-      present.sourceCrop,
-      present.objects,
-      selectedId,
-      viewScale,
-      draftAnglePts,
-      hoverPt,
-      tool === "crop" ? cropRect : null,
-      showGrid,
-    );
-  }, [
-    canvasSize,
-    present,
-    selectedId,
-    viewScale,
-    draftAnglePts,
-    hoverPt,
-    tool,
-    cropRect,
-    showGrid,
-  ]);
-
-  const enterCropTool = useCallback(() => {
-    if (!canvasSize) return;
-    setTool("crop");
-    setSelectedId(null);
-    setDraftAnglePts([]);
-    const padX = Math.round(canvasSize.w * 0.08);
-    const padY = Math.round(canvasSize.h * 0.08);
-    setCropAspect("free");
-    setCropRect(
-      clampCropRect(
-        { x: padX, y: padY, w: canvasSize.w - padX * 2, h: canvasSize.h - padY * 2 },
-        canvasSize.w,
-        canvasSize.h,
-      ),
-    );
-  }, [canvasSize]);
-
-  const applyAspectPreset = useCallback(
-    (aspect: CropAspect) => {
-      setCropAspect(aspect);
-      const ratio = ASPECT_RATIO_VALUES[aspect];
-      if (!ratio || !canvasSize || !cropRect) return;
-      const cx = cropRect.x + cropRect.w / 2;
-      const cy = cropRect.y + cropRect.h / 2;
-      let nextW = cropRect.w;
-      let nextH = nextW / ratio;
-      if (nextH > canvasSize.h) {
-        nextH = canvasSize.h;
-        nextW = nextH * ratio;
-      }
-      if (nextW > canvasSize.w) {
-        nextW = canvasSize.w;
-        nextH = nextW / ratio;
-      }
-      setCropRect(
-        clampCropRect(
-          { x: cx - nextW / 2, y: cy - nextH / 2, w: nextW, h: nextH },
-          canvasSize.w,
-          canvasSize.h,
-        ),
-      );
+      commitState({ ...present, objects: next });
     },
-    [canvasSize, cropRect],
+    [selectedId, present, commitState],
   );
 
-  const applyCrop = useCallback(() => {
-    if (!cropRect || !canvasSize || !naturalSize) return;
-    const baseX = present.sourceCrop ? present.sourceCrop.x : 0;
-    const baseY = present.sourceCrop ? present.sourceCrop.y : 0;
-    const nextSourceCrop: RectBox = {
-      x: Math.max(0, Math.round(baseX + cropRect.x)),
-      y: Math.max(0, Math.round(baseY + cropRect.y)),
-      w: Math.max(24, Math.min(naturalSize.w - Math.round(baseX + cropRect.x), Math.round(cropRect.w))),
-      h: Math.max(24, Math.min(naturalSize.h - Math.round(baseY + cropRect.y), Math.round(cropRect.h))),
+  const patchSelectedObject = useCallback(
+    (updater: (obj: EditorObj) => EditorObj) => {
+      if (!selectedId) return;
+      commitState({
+        ...present,
+        objects: present.objects.map((o) => (o.id === selectedId ? updater(o) : o)),
+      });
+    },
+    [selectedId, present, commitState],
+  );
+
+  const handleSelectTool = useCallback(
+    (nextTool: EditorTool) => {
+      setTool(nextTool);
+      setDraftAnglePts([]);
+      if (nextTool === "crop" && canvasDims) {
+        setCropRect({ x: 0, y: 0, w: canvasDims.contentW, h: canvasDims.contentH });
+        setSelectedId(null);
+      } else if (nextTool !== "crop") {
+        setCropRect(null);
+      }
+    },
+    [canvasDims],
+  );
+
+  const handleApplyCrop = useCallback(() => {
+    if (!cropRect || !imgEl) return;
+    const base = getTransformedImageSize(imgEl, present.rotation || 0);
+    const prevCrop = present.sourceCrop || { x: 0, y: 0, w: base.w, h: base.h };
+    const nextCrop: RectBox = {
+      x: prevCrop.x + cropRect.x,
+      y: prevCrop.y + cropRect.y,
+      w: Math.max(24, Math.round(cropRect.w)),
+      h: Math.max(24, Math.round(cropRect.h)),
     };
-    const shiftedObjects = present.objects.map((o) => translateObject(o, -cropRect.x, -cropRect.y));
+    const translatedObjs = present.objects.map((o) =>
+      translateObject(o, -cropRect.x, -cropRect.y),
+    );
     commitState({
       ...present,
-      sourceCrop: nextSourceCrop,
-      objects: shiftedObjects,
+      sourceCrop: nextCrop,
+      objects: translatedObjs,
     });
     setCropRect(null);
     setTool("select");
-    onToast(`Cropped to ${nextSourceCrop.w}×${nextSourceCrop.h} (Ctrl+Z to undo)`);
-  }, [cropRect, canvasSize, naturalSize, present, commitState, onToast]);
+    onToast(`Canvas updated to ${nextCrop.w} × ${nextCrop.h} px`);
+  }, [cropRect, imgEl, present, commitState, onToast]);
+
+  const handleResetCrop = useCallback(() => {
+    if (!imgEl) return;
+    const base = getTransformedImageSize(imgEl, present.rotation || 0);
+    setCropRect({ x: 0, y: 0, w: base.w, h: base.h });
+    if (present.sourceCrop) {
+      commitState({ ...present, sourceCrop: null });
+    }
+  }, [imgEl, present, commitState]);
+
+  const handleCancelCrop = useCallback(() => {
+    setCropRect(null);
+    setTool("select");
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (editingLabel) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
-        redo();
-      } else if (
-        onToggleFullWindow &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        (e.key === "F11" || e.key.toLowerCase() === "f")
-      ) {
-        e.preventDefault();
-        onToggleFullWindow();
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedId && tool !== "crop") {
+        handleRedo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        if (selectedId) {
           e.preventDefault();
-          deleteSelected();
+          handleDuplicateSelected();
         }
-      } else if (e.key === "Enter" && tool === "crop" && cropRect) {
-        e.preventDefault();
-        applyCrop();
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedId) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+      } else if ((e.key === "f" || e.key === "F" || e.key === "F11") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (onToggleFullWindow) {
+          e.preventDefault();
+          onToggleFullWindow();
+        }
+      } else if (e.key === "v" || e.key === "V") {
+        handleSelectTool("select");
+      } else if (e.key === "+" || e.key === "=") {
+        setViewScale((s) => Math.min(4, +(s * 1.2).toFixed(2)));
+      } else if (e.key === "-") {
+        setViewScale((s) => Math.max(0.15, +(s / 1.2).toFixed(2)));
+      } else if (e.key === "0") {
+        computeAndApplyFit();
       } else if (e.key === "Escape") {
-        if (editingLabel) {
-          setEditingLabel(null);
-        } else if (tool === "crop") {
-          setCropRect(null);
-          setTool("select");
-        } else if (draftAnglePts.length > 0) {
-          setDraftAnglePts([]);
-        } else if (selectedId) {
-          setSelectedId(null);
-        } else {
-          onClose();
-        }
+        if (tool === "crop") handleCancelCrop();
+        else if (draftAnglePts.length > 0) setDraftAnglePts([]);
+        else if (selectedId) setSelectedId(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, onToggleFullWindow, selectedId, deleteSelected, editingLabel, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
+  }, [
+    editingLabel,
+    handleUndo,
+    handleRedo,
+    selectedId,
+    handleDuplicateSelected,
+    handleDeleteSelected,
+    onToggleFullWindow,
+    handleSelectTool,
+    computeAndApplyFit,
+    tool,
+    handleCancelCrop,
+    draftAnglePts.length,
+  ]);
 
-  const screenToImage = useCallback(
+  // Render live preview canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !imgEl || !canvasDims) return;
+
+    const flattened = buildFlattenedCanvas(imgEl, present);
+    canvas.width = flattened.width;
+    canvas.height = flattened.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(flattened, 0, 0);
+
+    if (showGrid) {
+      renderSubtleGrid(ctx, canvas.width, canvas.height, viewScale);
+    }
+
+    if (draftAnglePts.length > 0) {
+      ctx.save();
+      ctx.translate(canvasDims.pad, canvasDims.pad);
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = Math.max(2, 2 / Math.max(0.25, viewScale));
+      for (const p of draftAnglePts) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(5, 6 / Math.max(0.25, viewScale)), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (draftAnglePts.length === 2) {
+        ctx.beginPath();
+        ctx.moveTo(draftAnglePts[0].x, draftAnglePts[0].y);
+        ctx.lineTo(draftAnglePts[1].x, draftAnglePts[1].y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (selectedObj && tool !== "crop") {
+      renderSelectionOverlay(
+        ctx,
+        selectedObj,
+        viewScale,
+        canvasDims.baseScale,
+        canvasDims.pad,
+        canvasDims.pad,
+      );
+    }
+
+    if (tool === "crop" && cropRect) {
+      renderCropOverlay(
+        ctx,
+        cropRect,
+        canvasDims.contentW,
+        canvasDims.contentH,
+        viewScale,
+        canvasDims.pad,
+        canvasDims.pad,
+      );
+    }
+  }, [imgEl, canvasDims, present, showGrid, viewScale, selectedObj, tool, cropRect, draftAnglePts, color]);
+
+  const screenToContent = useCallback(
     (clientX: number, clientY: number): Pt | null => {
       const canvas = canvasRef.current;
-      if (!canvas || !canvasSize) return null;
+      if (!canvas || !canvasDims) return null;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
       return {
-        x: ((clientX - rect.left) / rect.width) * canvasSize.w,
-        y: ((clientY - rect.top) / rect.height) * canvasSize.h,
+        x: (clientX - rect.left) * scaleX - canvasDims.pad,
+        y: (clientY - rect.top) * scaleY - canvasDims.pad,
       };
     },
-    [canvasSize],
+    [canvasDims],
   );
 
-  const nextStepNumber = useMemo(() => {
-    let maxNum = 0;
-    for (const o of present.objects) {
-      if (o.type === "step" && o.num > maxNum) maxNum = o.num;
-    }
-    return maxNum + 1;
-  }, [present.objects]);
-
   const handlePointerDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!canvasSize) return;
-    const pt = screenToImage(e.clientX, e.clientY);
-    if (!pt) return;
-
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
-      e.preventDefault();
-      dragRef.current = { mode: "pan", startClient: { x: e.clientX, y: e.clientY }, startOffset: viewOffset };
+      dragRef.current = {
+        mode: "pan",
+        startClient: { x: e.clientX, y: e.clientY },
+        startOffset: { ...viewOffset },
+      };
       return;
     }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !canvasDims) return;
+    const pt = screenToContent(e.clientX, e.clientY);
+    if (!pt) return;
 
-    const tol = Math.max(8, 10 / Math.max(0.25, viewScale));
+    const tol = Math.max(10, 12 / Math.max(0.25, viewScale));
 
-    // Crop interaction
+    // Crop / Canvas expansion mode
     if (tool === "crop" && cropRect) {
-      for (const hnd of getCropHandles(cropRect)) {
-        if (dist(pt, hnd.pt) <= tol + 6) {
-          dragRef.current = { mode: "crop-handle", handleKey: hnd.key, startRect: cropRect, startPt: pt };
+      for (const h of getCropHandles(cropRect)) {
+        if (dist(pt, h.pt) <= tol * 1.3) {
+          dragRef.current = { mode: "crop-handle", handleKey: h.key, startRect: { ...cropRect } };
           return;
         }
       }
@@ -1564,34 +553,31 @@ export function PhotoEditor({
         pt.y >= cropRect.y &&
         pt.y <= cropRect.y + cropRect.h
       ) {
-        dragRef.current = { mode: "crop-move", startRect: cropRect, startPt: pt };
-        return;
+        dragRef.current = { mode: "crop-move", startPt: pt, startRect: { ...cropRect } };
       }
       return;
     }
 
-    // Select / Move / Drag Handles
-    if (tool === "select") {
-      if (selectedId) {
-        const sel = present.objects.find((o) => o.id === selectedId);
-        if (sel) {
-          for (const hnd of getHandles(sel)) {
-            if (dist(pt, hnd.pt) <= tol + 4) {
-              dragRef.current = {
-                mode: "handle",
-                objId: sel.id,
-                handleKey: hnd.key,
-                baseSnapshot: present,
-                moved: false,
-              };
-              return;
-            }
-          }
-        }
+    // Allow grabbing handles of the currently selected object even while on Arrow/Shape tools!
+    if (selectedObj && (tool === "select" || tool === "arrow")) {
+      const hk = hitTestHandle(pt, selectedObj, tol * 1.25, canvasDims.baseScale);
+      if (hk) {
+        dragRef.current = {
+          mode: "handle",
+          objId: selectedObj.id,
+          handleKey: hk,
+          baseSnapshot: present,
+          moved: false,
+        };
+        return;
       }
+    }
+
+    // Select / Pointer tool
+    if (tool === "select") {
       for (let i = present.objects.length - 1; i >= 0; i--) {
         const obj = present.objects[i];
-        if (hitTestObject(pt, obj, tol)) {
+        if (hitTestObject(pt, obj, tol, canvasDims.baseScale)) {
           setSelectedId(obj.id);
           dragRef.current = {
             mode: "move",
@@ -1607,7 +593,7 @@ export function PhotoEditor({
       return;
     }
 
-    // 3-Point Manual Angle tool (click A -> Vertex -> B, then type angle)
+    // Manual 3-point Angle tool
     if (tool === "angle") {
       if (draftAnglePts.length === 0) {
         setDraftAnglePts([pt]);
@@ -1624,6 +610,9 @@ export function PhotoEditor({
           labelOffset: { x: 0, y: 0 },
           color,
           strokeWidth,
+          fontSize,
+          opacity,
+          dropShadow,
         };
         commitState({ ...present, objects: [...present.objects, newAngle] });
         setSelectedId(newAngle.id);
@@ -1638,30 +627,60 @@ export function PhotoEditor({
       return;
     }
 
-    // Numbered Step badge
+    // Auto-Steps tool
     if (tool === "step") {
       const newStep: StepObj = {
         id: uid(),
         type: "step",
         pos: pt,
         num: nextStepNumber,
+        badgeSize,
+        stepStyle,
         color,
         strokeWidth,
+        opacity,
+        dropShadow,
       };
       commitState({ ...present, objects: [...present.objects, newStep] });
       setSelectedId(newStep.id);
+      setNextStepNumber((n) => Math.min(99, n + 1));
       return;
     }
 
-    // Plain Text Tool (click anywhere to type)
+    // Stamp / Icons tool
+    if (tool === "stamp") {
+      const newStamp: StampObj = {
+        id: uid(),
+        type: "stamp",
+        pos: pt,
+        stamp: activeStamp,
+        size: stampRadiusForSize(stampSize),
+        color,
+        strokeWidth,
+        fillMode: stampCustomColor ? "solid" : "none",
+        opacity,
+        dropShadow,
+      };
+      commitState({ ...present, objects: [...present.objects, newStamp] });
+      setSelectedId(newStamp.id);
+      return;
+    }
+
+    // Plain Text tool
     if (tool === "text") {
       const newText: TextObj = {
         id: uid(),
         type: "text",
         pos: pt,
         text: "Text",
+        fontSize,
+        bold: textBold,
+        italic: textItalic,
+        textBg,
         color,
         strokeWidth,
+        opacity,
+        dropShadow,
       };
       commitState({ ...present, objects: [...present.objects, newText] });
       setSelectedId(newText.id);
@@ -1671,63 +690,75 @@ export function PhotoEditor({
 
     // Drag-created objects
     const id = uid();
+    const common = { id, color, strokeWidth, fillMode, opacity, dropShadow, lineDash };
     let created: EditorObj;
+
     if (tool === "pen") {
-      created = { id, type: "pen", points: [pt], color, strokeWidth };
+      created = { ...common, type: "pen", points: [pt] };
     } else if (tool === "highlighter") {
-      created = { id, type: "highlighter", points: [pt], color, strokeWidth };
-    } else if (tool === "line") {
-      created = { id, type: "line", p1: pt, p2: pt, color, strokeWidth };
-    } else if (tool === "rect") {
-      created = { id, type: "rect", x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth };
-    } else if (tool === "ellipse") {
-      created = { id, type: "ellipse", x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth };
-    } else if (tool === "dimension") {
       created = {
         id,
+        type: "highlighter",
+        points: [pt],
+        color: highlightColor,
+        strokeWidth: highlightWidth,
+        opacity: highlightOpacity,
+      };
+    } else if (tool === "line") {
+      created = { ...common, type: "line", p1: pt, p2: pt };
+    } else if (tool === "rect") {
+      created = { ...common, type: "rect", x: pt.x, y: pt.y, w: 1, h: 1, cornerRadius };
+    } else if (tool === "ellipse") {
+      created = { ...common, type: "ellipse", x: pt.x, y: pt.y, w: 1, h: 1 };
+    } else if (tool === "dimension") {
+      created = {
+        ...common,
         type: "dimension",
         p1: pt,
         p2: pt,
         label: "",
         labelOffset: { x: 0, y: 0 },
-        color,
-        strokeWidth,
+        fontSize,
+        tickStyle: dimTickStyle,
       };
     } else if (tool === "arrow") {
-      created = {
-        id,
-        type: "arrow",
-        style: arrowStyle,
-        p1: pt,
-        p2: pt,
-        ctrl: arrowStyle === "curved" ? pt : undefined,
-        color,
-        strokeWidth,
-      };
+      created = { ...common, type: "arrow", style: arrowStyle, p1: pt, p2: pt };
     } else if (tool === "callout") {
       created = {
-        id,
+        ...common,
         type: "callout",
         target: pt,
         elbow: { x: pt.x + 40, y: pt.y - 40 },
         box: { x: pt.x + 80, y: pt.y - 40 },
-        text: "Part label",
-        color,
-        strokeWidth,
+        text: "Note",
+        fontSize,
+        bold: textBold,
+        italic: textItalic,
+        calloutStyle,
       };
     } else if (tool === "loupe") {
       created = {
-        id,
+        ...common,
         type: "loupe",
         source: pt,
-        loupe: { x: pt.x + 110, y: pt.y - 90 },
-        radius: Math.max(55, Math.min(110, Math.round(Math.min(canvasSize.w, canvasSize.h) * 0.12))),
+        loupe: { x: pt.x + 100, y: pt.y - 80 },
+        radius: Math.max(54, Math.min(115, Math.round(Math.min(canvasDims.contentW, canvasDims.contentH) * 0.12))),
         zoom: loupeZoom,
-        color,
-        strokeWidth,
+        shape: loupeShape,
+        showLeader: loupeLeader,
       };
     } else {
-      created = { id, type: "blur", x: pt.x, y: pt.y, w: 1, h: 1, blockSize: 12, color, strokeWidth };
+      created = {
+        ...common,
+        type: "blur",
+        x: pt.x,
+        y: pt.y,
+        w: 1,
+        h: 1,
+        mode: blurMode,
+        strength: blurStrength,
+        cornerRadius,
+      };
     }
 
     dragRef.current = { mode: "create", objId: id, origin: pt, baseSnapshot: present };
@@ -1736,9 +767,6 @@ export function PhotoEditor({
   };
 
   const handlePointerMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pt = screenToImage(e.clientX, e.clientY);
-    if (pt) setHoverPt(pt);
-
     const drag = dragRef.current;
     if (!drag) return;
 
@@ -1750,16 +778,17 @@ export function PhotoEditor({
       return;
     }
 
-    if (!pt || !canvasSize) return;
+    const pt = screenToContent(e.clientX, e.clientY);
+    if (!pt || !canvasDims) return;
 
     if (drag.mode === "crop-move") {
       const dx = pt.x - drag.startPt.x;
       const dy = pt.y - drag.startPt.y;
       setCropRect(
-        clampCropRect(
+        clampCropOrExpandRect(
           { x: drag.startRect.x + dx, y: drag.startRect.y + dy, w: drag.startRect.w, h: drag.startRect.h },
-          canvasSize.w,
-          canvasSize.h,
+          canvasDims.contentW,
+          canvasDims.contentH,
         ),
       );
       return;
@@ -1773,24 +802,21 @@ export function PhotoEditor({
       let bottom = sr.y + sr.h;
       const k = drag.handleKey;
 
-      if (k.includes("w")) left = Math.max(0, Math.min(right - 24, pt.x));
-      if (k.includes("e")) right = Math.min(canvasSize.w, Math.max(left + 24, pt.x));
-      if (k.includes("n")) top = Math.max(0, Math.min(bottom - 24, pt.y));
-      if (k.includes("s")) bottom = Math.min(canvasSize.h, Math.max(top + 24, pt.y));
+      if (k.includes("w")) left = Math.min(right - 24, pt.x);
+      if (k.includes("e")) right = Math.max(left + 24, pt.x);
+      if (k.includes("n")) top = Math.min(bottom - 24, pt.y);
+      if (k.includes("s")) bottom = Math.max(top + 24, pt.y);
 
       let w = right - left;
       let h = bottom - top;
       const ratio = ASPECT_RATIO_VALUES[cropAspect];
       if (ratio) {
-        if (k === "n" || k === "s") {
-          w = h * ratio;
-        } else {
-          h = w / ratio;
-        }
+        if (k === "n" || k === "s") w = h * ratio;
+        else h = w / ratio;
         if (k.includes("w")) left = right - w;
         if (k.includes("n")) top = bottom - h;
       }
-      setCropRect(clampCropRect({ x: left, y: top, w, h }, canvasSize.w, canvasSize.h));
+      setCropRect(clampCropOrExpandRect({ x: left, y: top, w, h }, canvasDims.contentW, canvasDims.contentH));
       return;
     }
 
@@ -1811,7 +837,7 @@ export function PhotoEditor({
       setPresent((curr) => ({
         ...curr,
         objects: curr.objects.map((o) =>
-          o.id === drag.objId ? updateHandle(o, drag.handleKey, pt, e.shiftKey) : o,
+          o.id === drag.objId ? updateHandle(o, drag.handleKey, pt, e.shiftKey, canvasDims.baseScale) : o,
         ),
       }));
       return;
@@ -1824,6 +850,12 @@ export function PhotoEditor({
         ...curr,
         objects: curr.objects.map((o) => {
           if (o.id !== drag.objId) return o;
+          if (o.type === "highlighter" && (highlightSnap || e.shiftKey)) {
+            const dx = Math.abs(pt.x - drag.origin.x);
+            const dy = Math.abs(pt.y - drag.origin.y);
+            const end = dx >= dy ? { x: pt.x, y: drag.origin.y } : { x: drag.origin.x, y: pt.y };
+            return { ...o, points: [drag.origin, end] };
+          }
           if (o.type === "pen" || o.type === "highlighter") {
             const last = o.points[o.points.length - 1];
             if (!last || dist(last, pt) >= 2.5) {
@@ -1831,25 +863,11 @@ export function PhotoEditor({
             }
             return o;
           }
-          if (o.type === "line" || o.type === "dimension") {
+          if (o.type === "line" || o.type === "dimension" || o.type === "arrow") {
             return { ...o, p2: snapped45 };
           }
           if (o.type === "rect" || o.type === "ellipse") {
             return { ...o, w: snappedSq.x - o.x, h: snappedSq.y - o.y };
-          }
-          if (o.type === "arrow") {
-            if (o.style === "curved") {
-              const midX = (o.p1.x + snapped45.x) / 2;
-              const midY = (o.p1.y + snapped45.y) / 2;
-              const dx = snapped45.x - o.p1.x;
-              const dy = snapped45.y - o.p1.y;
-              return {
-                ...o,
-                p2: snapped45,
-                ctrl: { x: midX - dy * 0.22, y: midY + dx * 0.22 },
-              };
-            }
-            return { ...o, p2: snapped45 };
           }
           if (o.type === "callout") {
             const shoulder = pt.x >= o.target.x ? 38 : -38;
@@ -1901,22 +919,37 @@ export function PhotoEditor({
           id: created.id,
           value: "",
           hint: "Measurement (leave blank for line only)",
-          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5", Ø 12 mm',
+          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5"',
         });
       } else if (created.type === "callout") {
-        setEditingLabel({ id: created.id, value: created.text, hint: "Callout label" });
+        setEditingLabel({ id: created.id, value: created.text, hint: "Callout text" });
       }
     }
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (tool === "crop") return;
-    const pt = screenToImage(e.clientX, e.clientY);
+    if (tool === "crop" || !canvasDims) return;
+    const pt = screenToContent(e.clientX, e.clientY);
     if (!pt) return;
     const tol = Math.max(10, 12 / Math.max(0.25, viewScale));
+
+    // Double-click an arrow's center bend handle to snap it straight!
+    if (selectedObj && selectedObj.type === "arrow" && selectedObj.ctrl) {
+      if (hitTestHandle(pt, selectedObj, tol * 1.4, canvasDims.baseScale) === "ctrl") {
+        commitState({
+          ...present,
+          objects: present.objects.map((o) =>
+            o.id === selectedObj.id && o.type === "arrow" ? { ...o, ctrl: undefined } : o,
+          ),
+        });
+        onToast("Arrow straightened");
+        return;
+      }
+    }
+
     for (let i = present.objects.length - 1; i >= 0; i--) {
       const obj = present.objects[i];
-      if (!hitTestObject(pt, obj, tol)) continue;
+      if (!hitTestObject(pt, obj, tol, canvasDims.baseScale)) continue;
       if (obj.type === "text") {
         setSelectedId(obj.id);
         setEditingLabel({ id: obj.id, value: obj.text, hint: "Edit text" });
@@ -1924,7 +957,7 @@ export function PhotoEditor({
       }
       if (obj.type === "callout") {
         setSelectedId(obj.id);
-        setEditingLabel({ id: obj.id, value: obj.text, hint: "Callout text" });
+        setEditingLabel({ id: obj.id, value: obj.text, hint: "Edit callout text" });
         return;
       }
       if (obj.type === "dimension") {
@@ -1933,7 +966,7 @@ export function PhotoEditor({
           id: obj.id,
           value: obj.label,
           hint: "Measurement (leave blank for line only)",
-          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5", Ø 12 mm',
+          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5"',
         });
         return;
       }
@@ -1949,13 +982,13 @@ export function PhotoEditor({
       }
       if (obj.type === "step") {
         setSelectedId(obj.id);
-        setEditingLabel({ id: obj.id, value: obj.label || String(obj.num), hint: "Step badge text" });
+        setEditingLabel({ id: obj.id, value: obj.label || "", hint: `Optional label for Step ${obj.num}` });
         return;
       }
     }
   };
 
-  const applyLabelEdit = () => {
+  const commitLabelEdit = () => {
     if (!editingLabel) return;
     const val = editingLabel.value.trim();
     commitState({
@@ -1963,732 +996,409 @@ export function PhotoEditor({
       objects: present.objects.map((o) => {
         if (o.id !== editingLabel.id) return o;
         if (o.type === "text") return { ...o, text: val || "Text" };
-        if (o.type === "callout") return { ...o, text: val || "Label" };
-        if (o.type === "dimension") return { ...o, label: val };
-        if (o.type === "angle") return { ...o, label: val };
-        if (o.type === "step") return { ...o, label: val || String(o.num) };
+        if (o.type === "callout") return { ...o, text: val || "Note" };
+        if (o.type === "dimension" || o.type === "angle") return { ...o, label: val };
+        if (o.type === "step") return { ...o, label: val || undefined };
         return o;
       }),
     });
     setEditingLabel(null);
   };
 
-  const handleColorPick = (nextColor: string) => {
-    setColor(nextColor);
-    if (selectedId) {
-      commitState({
-        ...present,
-        objects: present.objects.map((o) => (o.id === selectedId ? { ...o, color: nextColor } : o)),
-      });
-    }
-  };
-
-  const handleStrokeChange = (nextW: number) => {
-    setStrokeWidth(nextW);
-    if (selectedId) {
-      setPresent((curr) => ({
-        ...curr,
-        objects: curr.objects.map((o) => (o.id === selectedId ? { ...o, strokeWidth: nextW } : o)),
-      }));
-    }
-  };
-
-  const handleLoupeZoomPick = (z: number) => {
-    setLoupeZoom(z);
-    if (selectedId) {
-      commitState({
-        ...present,
-        objects: present.objects.map((o) =>
-          o.id === selectedId && o.type === "loupe" ? { ...o, zoom: z } : o,
-        ),
-      });
-    }
-  };
-
-  const renderFlattenedDataUrl = useCallback(
-    (fmt: "png" | "jpeg"): string | null => {
-      const img = imgRef.current;
-      if (!img || !canvasSize) return null;
-      const off = document.createElement("canvas");
-      off.width = canvasSize.w;
-      off.height = canvasSize.h;
-      const ctx = off.getContext("2d");
-      if (!ctx) return null;
-      drawScene(
-        ctx,
-        img,
-        present.sourceCrop,
-        present.objects,
-        null,
-        1,
-        [],
-        null,
-        null,
+  const renderExportDataUrl = useCallback(
+    (fmt: ExportFormat): string | null => {
+      if (!imgEl) return null;
+      const flattened = buildFlattenedCanvas(
+        imgEl,
+        present,
+        fmt === "jpeg" ? "#0f172a" : undefined,
       );
-      return off.toDataURL(fmt === "jpeg" ? "image/jpeg" : "image/png", 0.92);
+      const mime = fmt === "jpeg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
+      return fmt === "png" ? flattened.toDataURL(mime) : flattened.toDataURL(mime, 0.94);
     },
-    [canvasSize, present],
+    [imgEl, present],
   );
 
-  const handleExportCopy = async () => {
+  const handleCopy = async () => {
     setExporting(true);
     try {
-      const dataUrl = renderFlattenedDataUrl("png");
+      const dataUrl = renderExportDataUrl("png");
       if (!dataUrl) return;
       const res = await window.clipdrop.copyImageDataUrl(dataUrl);
-      onToast(res.ok ? "Flattened image copied to clipboard ✓" : res.error || "Copy failed");
+      onToast(res.ok ? "Copied full-res image to clipboard ✓" : res.error || "Copy failed");
     } finally {
       setExporting(false);
     }
   };
 
-  const handleExportSave = async () => {
+  const handleSaveAs = async () => {
     setExporting(true);
     try {
-      const dataUrl = renderFlattenedDataUrl(exportFormat);
+      const dataUrl = renderExportDataUrl(exportFormat);
       if (!dataUrl) return;
       const res = await window.clipdrop.saveImageDataUrl(dataUrl, filename, exportFormat);
-      if (res.ok) onToast("Saved edited image ✓");
-      else if (!res.canceled) onToast(res.error || "Save failed");
+      if (res.ok) {
+        setSavedPastLen(past.length);
+        onToast("Saved full-res image ✓");
+      } else if (!res.canceled) {
+        onToast(res.error || "Save failed");
+      }
     } finally {
       setExporting(false);
     }
   };
 
-  const handleExportSend = async () => {
+  const handleSendAll = async () => {
     setExporting(true);
     try {
-      const dataUrl = renderFlattenedDataUrl(exportFormat);
+      const dataUrl = renderExportDataUrl(exportFormat);
       if (!dataUrl) return;
-      const ext = exportFormat === "jpeg" ? "jpg" : "png";
+      const ext = exportFormat === "jpeg" ? "jpg" : exportFormat;
+      const mime = exportFormat === "jpeg" ? "image/jpeg" : exportFormat === "webp" ? "image/webp" : "image/png";
       const base = (filename || "annotated").replace(/\.[^.]+$/, "");
-      const res = await window.clipdrop.sendImageDataUrl(
-        dataUrl,
-        `${base}-annotated.${ext}`,
-        exportFormat === "jpeg" ? "image/jpeg" : "image/png",
-      );
-      onToast(res.ok ? "Sent annotated image to devices ✓" : res.error || "Send failed");
+      const res = await window.clipdrop.sendImageDataUrl(dataUrl, `${base}-edited.${ext}`, mime);
+      onToast(res.ok ? `Sent to ${targetLabel} ✓` : res.error || "Send failed");
     } finally {
       setExporting(false);
     }
   };
 
-  const standardTools: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
-    {
-      id: "select",
-      label: "Select / Move",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 4l7.07 17 2.51-7.39L21 11.07z" />
-        </svg>
-      ),
-    },
-    {
-      id: "pen",
-      label: "Freehand Pen / Brush",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 19l7-7 3 3-7 7-3-3z" />
-          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-        </svg>
-      ),
-    },
-    {
-      id: "highlighter",
-      label: "Highlighter (Semi-Transparent)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m9 11-6 6v3h9l3-3" />
-          <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-        </svg>
-      ),
-    },
-    {
-      id: "line",
-      label: "Straight Line (Shift snaps 45°)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-          <line x1="5" y1="19" x2="19" y2="5" />
-        </svg>
-      ),
-    },
-    {
-      id: "rect",
-      label: "Rectangle (Shift for Square)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="5" width="16" height="14" rx="1.5" />
-        </svg>
-      ),
-    },
-    {
-      id: "ellipse",
-      label: "Ellipse / Circle (Shift for Circle)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-          <ellipse cx="12" cy="12" rx="9" ry="7" />
-        </svg>
-      ),
-    },
-    {
-      id: "text",
-      label: "Plain Text Tool",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points="4 7 4 4 20 4 20 7" />
-          <line x1="9" y1="20" x2="15" y2="20" />
-          <line x1="12" y1="4" x2="12" y2="20" />
-        </svg>
-      ),
-    },
-    {
-      id: "crop",
-      label: "Crop Image",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 2v14a2 2 0 0 0 2 2h14" />
-          <path d="M18 22V8a2 2 0 0 0-2-2H2" />
-        </svg>
-      ),
-    },
-  ];
-
-  const technicalTools: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
-    {
-      id: "dimension",
-      label: "Manual Dimension Line (Shift snaps 45°)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <line x1="3" y1="6" x2="3" y2="18" />
-          <line x1="21" y1="6" x2="21" y2="18" />
-          <line x1="6" y1="12" x2="18" y2="12" />
-          <polyline points="9 9 6 12 9 15" />
-          <polyline points="15 9 18 12 15 15" />
-        </svg>
-      ),
-    },
-    {
-      id: "angle",
-      label: "Manual Angle Line (3-point)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 19h16" />
-          <path d="M4 19L16 5" />
-          <path d="M11 19a7 7 0 0 0-2.5-5.4" />
-        </svg>
-      ),
-    },
-    {
-      id: "arrow",
-      label: "Smart Arrow (Shift snaps 45°)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <line x1="5" y1="19" x2="19" y2="5" />
-          <polyline points="10 5 19 5 19 14" />
-        </svg>
-      ),
-    },
-    {
-      id: "callout",
-      label: "Leader Callout",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="4" cy="18" r="2" />
-          <polyline points="5.5 16.5 10 9 13 9" />
-          <rect x="13" y="5" width="8" height="8" rx="1.5" />
-        </svg>
-      ),
-    },
-    {
-      id: "step",
-      label: "Numbered Step (1, 2, 3…)",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M10.5 9.5 12 8v8" />
-          <line x1="10" y1="16" x2="14" y2="16" />
-        </svg>
-      ),
-    },
-    {
-      id: "loupe",
-      label: "Magnifier Loupe",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="11" cy="11" r="7" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          <line x1="11" y1="8" x2="11" y2="14" />
-          <line x1="8" y1="11" x2="14" y2="11" />
-        </svg>
-      ),
-    },
-    {
-      id: "blur",
-      label: "Quick Blur / Pixelate",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <line x1="9" y1="3" x2="9" y2="21" />
-          <line x1="15" y1="3" x2="15" y2="21" />
-          <line x1="3" y1="9" x2="21" y2="9" />
-          <line x1="3" y1="15" x2="21" y2="15" />
-        </svg>
-      ),
-    },
-  ];
+  const statusHint = useMemo(() => {
+    if (tool === "crop") return "Drag handles inward to crop or outward to expand canvas • Click Apply Crop / Canvas";
+    if (tool === "angle") {
+      if (draftAnglePts.length === 0) return "Angle Tool: Click Point A to start";
+      if (draftAnglePts.length === 1) return "Angle Tool: Click the Vertex point";
+      return "Angle Tool: Click Point B to finish and enter angle label";
+    }
+    if (tool === "arrow") return "Arrow: Drag to draw • Drag the yellow center dot to bend • Double-click dot to straighten";
+    if (tool === "blur") return `Blur / Redact (${blurMode}): Drag over sensitive info — destructively baked on export`;
+    if (tool === "loupe") return `Loupe (${loupeShape}, ${loupeZoom}×): Click target and drag out to place magnifier`;
+    if (tool === "highlighter") return highlightSnap ? "Highlight (Straight Snap ON): Drag along a row of text" : "Highlight: Drag freehand or hold Shift for straight line";
+    if (tool === "step") return `Auto-Steps: Click to place badge #${nextStepNumber} (auto-increments)`;
+    if (tool === "stamp") return `Stamp: Click anywhere to place "${activeStamp}" icon`;
+    return "Click to select • Drag endpoints or handles • Double-click to edit text • Ctrl+D duplicate • Del to remove";
+  }, [tool, draftAnglePts.length, blurMode, loupeShape, loupeZoom, highlightSnap, nextStepNumber, activeStamp]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      {/* Primary Tool Bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 6,
-          padding: "7px 12px",
-          background: "#0f1420",
-          borderBottom: "1px solid #252f44",
+    <div className="ed-root">
+      <EditorTopBar
+        backLabel={backLabel}
+        fullWindowMode={fullWindowMode}
+        onToggleFullWindow={onToggleFullWindow}
+        stripCollapsed={stripCollapsed}
+        onToggleStrip={onToggleStrip}
+        exportFormat={exportFormat}
+        onExportFormatChange={setExportFormat}
+        exporting={exporting}
+        onCopy={() => void handleCopy()}
+        onSaveAs={() => void handleSaveAs()}
+        onSendAll={() => void handleSendAll()}
+        targetLabel={targetLabel}
+        onClose={onClose}
+        tool={tool}
+        onSelectTool={handleSelectTool}
+        selectedObj={selectedObj}
+        onDuplicateSelected={handleDuplicateSelected}
+        onBringForward={() => handleReorderSelected("forward")}
+        onSendBackward={() => handleReorderSelected("backward")}
+        onDeleteSelected={handleDeleteSelected}
+        onRotate90={() => {
+          const nextRot = (((present.rotation || 0) + 90) % 360) as 0 | 90 | 180 | 270;
+          commitState({ ...present, rotation: nextRot, sourceCrop: null });
         }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 3, flexWrap: "wrap" }}>
-          <button className="btn btn-secondary" onClick={onClose} title="Return to Feed (Esc)">
-            {backLabel}
-          </button>
-          {onToggleFullWindow && (
-            <button
-              type="button"
-              className={`btn ${fullWindowMode ? "btn-primary" : "btn-secondary"}`}
-              onClick={onToggleFullWindow}
-              title={fullWindowMode ? "Exit Full-Window Mode (F / F11)" : "Full-Window Editor Mode (F / F11)"}
-              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-            >
-              {fullWindowMode ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="4 14 10 14 10 20" />
-                  <polyline points="20 10 14 10 14 4" />
-                  <line x1="14" y1="10" x2="21" y2="3" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="15 3 21 3 21 9" />
-                  <polyline points="9 21 3 21 3 15" />
-                  <line x1="21" y1="3" x2="14" y2="10" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-              )}
-              <span>{fullWindowMode ? "Exit Full Window" : "Full Window"}</span>
-            </button>
-          )}
-          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
-          {standardTools.map((t) => {
-            const active = tool === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={`btn ${active ? "btn-primary" : "btn-secondary"}`}
-                style={{ padding: "5px 7px", display: "inline-flex", alignItems: "center" }}
-                onClick={() => {
-                  if (t.id === "crop") {
-                    enterCropTool();
-                  } else {
-                    setTool(t.id);
-                    setCropRect(null);
-                    setDraftAnglePts([]);
-                  }
-                }}
-                title={t.label}
-              >
-                {t.icon}
-              </button>
-            );
-          })}
-          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
-          {technicalTools.map((t) => {
-            const active = tool === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={`btn ${active ? "btn-primary" : "btn-secondary"}`}
-                style={{ padding: "5px 7px", display: "inline-flex", alignItems: "center" }}
-                onClick={() => {
-                  setTool(t.id);
-                  setCropRect(null);
-                  setDraftAnglePts([]);
-                }}
-                title={t.label}
-              >
-                {t.icon}
-              </button>
-            );
-          })}
-          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
-          <button
-            className="btn btn-secondary"
-            onClick={undo}
-            disabled={past.length === 0}
-            title="Undo (Ctrl+Z)"
-            style={{ padding: "5px 7px" }}
-          >
-            ↶
-          </button>
-          <button
-            className="btn btn-secondary"
-            onClick={redo}
-            disabled={future.length === 0}
-            title="Redo (Ctrl+Y)"
-            style={{ padding: "5px 7px" }}
-          >
-            ↷
-          </button>
-          {selectedId && tool !== "crop" && (
-            <button
-              className="btn btn-danger"
-              onClick={deleteSelected}
-              title="Delete Selected (Del)"
-              style={{ padding: "5px 7px" }}
-            >
-              Delete
-            </button>
-          )}
-        </div>
-
-        {/* Export & Grid Actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button
-            type="button"
-            className={`btn ${showGrid ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => setShowGrid((g) => !g)}
-            title="Toggle Reference Grid Overlay"
-            style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 8px" }}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="9" y1="3" x2="9" y2="21" />
-              <line x1="15" y1="3" x2="15" y2="21" />
-              <line x1="3" y1="9" x2="21" y2="9" />
-              <line x1="3" y1="15" x2="21" y2="15" />
-            </svg>
-            Grid
-          </button>
-          <select
-            className="input"
-            value={exportFormat}
-            onChange={(e) => setExportFormat(e.target.value as "png" | "jpeg")}
-            style={{ width: "auto", padding: "4px 7px", fontSize: 11.5 }}
-            title="Export format"
-          >
-            <option value="png">PNG</option>
-            <option value="jpeg">JPEG</option>
-          </select>
-          <button className="btn btn-primary" disabled={exporting || !canvasSize} onClick={() => void handleExportCopy()}>
-            Copy
-          </button>
-          <button className="btn btn-secondary" disabled={exporting || !canvasSize} onClick={() => void handleExportSave()}>
-            Save As…
-          </button>
-          <button
-            className="btn btn-secondary"
-            disabled={exporting || !canvasSize}
-            onClick={() => void handleExportSend()}
-            title={targetLabel ? `Send to ${targetLabel}` : "Send to Devices"}
-          >
-            {targetLabel ? `Send to ${targetLabel}` : "Send"}
-          </button>
-        </div>
-      </div>
-
-      {/* Secondary Style & Options Bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-          padding: "6px 12px",
-          background: "#121826",
-          borderBottom: "1px solid #252f44",
-          fontSize: 12,
+        onFlipH={() => commitState({ ...present, flipH: !present.flipH })}
+        onFlipV={() => commitState({ ...present, flipV: !present.flipV })}
+        padding={present.padding}
+        onPaddingChange={(nextPad: CanvasPaddingConfig) => commitState({ ...present, padding: nextPad })}
+        imageDropShadow={present.imageDropShadow}
+        onImageDropShadowChange={(v) => commitState({ ...present, imageDropShadow: v })}
+        showGrid={showGrid}
+        onToggleGrid={() => setShowGrid((g) => !g)}
+        zoomPct={Math.round(viewScale * 100)}
+        onZoomIn={() => setViewScale((s) => Math.min(4, +(s * 1.2).toFixed(2)))}
+        onZoomOut={() => setViewScale((s) => Math.max(0.15, +(s / 1.2).toFixed(2)))}
+        onZoomReset={() => {
+          if (Math.abs(viewScale - fitScale) < 0.03) {
+            setViewScale(1);
+            setViewOffset({ x: 0, y: 0 });
+          } else {
+            computeAndApplyFit();
+          }
         }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            {COLOR_SWATCHES.map((sw) => (
-              <button
-                key={sw.value}
-                type="button"
-                onClick={() => handleColorPick(sw.value)}
-                title={sw.name}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        strokeWidth={strokeWidth}
+        onStrokeWidthChange={(v) => {
+          setStrokeWidth(v);
+          patchSelectedObject((o) => ({ ...o, strokeWidth: v }));
+        }}
+        color={tool === "highlighter" ? highlightColor : color}
+        onColorChange={(hex) => {
+          if (tool === "highlighter") {
+            setHighlightColor(hex);
+            patchSelectedObject((o) => (o.type === "highlighter" ? { ...o, color: hex } : o));
+          } else {
+            setColor(hex);
+            patchSelectedObject((o) => ({ ...o, color: hex }));
+          }
+        }}
+        fillMode={fillMode}
+        onFillModeChange={(m) => {
+          setFillMode(m);
+          patchSelectedObject((o) => ({ ...o, fillMode: m }));
+        }}
+        opacity={opacity}
+        onOpacityChange={(v) => {
+          setOpacity(v);
+          patchSelectedObject((o) => ({ ...o, opacity: v }));
+        }}
+        dropShadow={dropShadow}
+        onDropShadowChange={(v) => {
+          setDropShadow(v);
+          patchSelectedObject((o) => ({ ...o, dropShadow: v }));
+        }}
+        lineDash={lineDash}
+        onLineDashChange={(d) => {
+          setLineDash(d);
+          patchSelectedObject((o) => ({ ...o, lineDash: d }));
+        }}
+        highlightWidth={highlightWidth}
+        onHighlightWidthChange={(v) => {
+          setHighlightWidth(v);
+          patchSelectedObject((o) => (o.type === "highlighter" ? { ...o, strokeWidth: v } : o));
+        }}
+        highlightOpacity={highlightOpacity}
+        onHighlightOpacityChange={(v) => {
+          setHighlightOpacity(v);
+          patchSelectedObject((o) => (o.type === "highlighter" ? { ...o, opacity: v } : o));
+        }}
+        highlightSnap={highlightSnap}
+        onHighlightSnapChange={setHighlightSnap}
+        blurMode={blurMode}
+        onBlurModeChange={(m) => {
+          setBlurMode(m);
+          patchSelectedObject((o) => (o.type === "blur" ? { ...o, mode: m } : o));
+        }}
+        blurStrength={blurStrength}
+        onBlurStrengthChange={(v) => {
+          setBlurStrength(v);
+          patchSelectedObject((o) => (o.type === "blur" ? { ...o, strength: v } : o));
+        }}
+        cornerRadius={cornerRadius}
+        onCornerRadiusChange={(v) => {
+          setCornerRadius(v);
+          patchSelectedObject((o) =>
+            o.type === "rect" || o.type === "blur" ? { ...o, cornerRadius: v } : o,
+          );
+        }}
+        loupeZoom={loupeZoom}
+        onLoupeZoomChange={(v) => {
+          setLoupeZoom(v);
+          patchSelectedObject((o) => (o.type === "loupe" ? { ...o, zoom: v } : o));
+        }}
+        loupeShape={loupeShape}
+        onLoupeShapeChange={(s) => {
+          setLoupeShape(s);
+          patchSelectedObject((o) => (o.type === "loupe" ? { ...o, shape: s } : o));
+        }}
+        loupeLeader={loupeLeader}
+        onLoupeLeaderChange={(v) => {
+          setLoupeLeader(v);
+          patchSelectedObject((o) => (o.type === "loupe" ? { ...o, showLeader: v } : o));
+        }}
+        arrowStyle={arrowStyle}
+        onArrowStyleChange={(s) => {
+          setArrowStyle(s);
+          patchSelectedObject((o) =>
+            o.type === "arrow" ? { ...o, style: s, ctrl: s === "elbow" ? undefined : o.ctrl } : o,
+          );
+        }}
+        fontSize={fontSize}
+        onFontSizeChange={(v) => {
+          setFontSize(v);
+          patchSelectedObject((o) =>
+            o.type === "text" || o.type === "callout" || o.type === "dimension" || o.type === "angle"
+              ? { ...o, fontSize: v }
+              : o,
+          );
+        }}
+        textBold={textBold}
+        onTextBoldChange={(v) => {
+          setTextBold(v);
+          patchSelectedObject((o) =>
+            o.type === "text" || o.type === "callout" ? { ...o, bold: v } : o,
+          );
+        }}
+        textItalic={textItalic}
+        onTextItalicChange={(v) => {
+          setTextItalic(v);
+          patchSelectedObject((o) =>
+            o.type === "text" || o.type === "callout" ? { ...o, italic: v } : o,
+          );
+        }}
+        textBg={textBg}
+        onTextBgChange={(m) => {
+          setTextBg(m);
+          patchSelectedObject((o) => (o.type === "text" ? { ...o, textBg: m } : o));
+        }}
+        calloutStyle={calloutStyle}
+        onCalloutStyleChange={(s) => {
+          setCalloutStyle(s);
+          patchSelectedObject((o) => (o.type === "callout" ? { ...o, calloutStyle: s } : o));
+        }}
+        nextStepNumber={nextStepNumber}
+        onNextStepNumberChange={setNextStepNumber}
+        onResetStepNumber={() => setNextStepNumber(1)}
+        badgeSize={badgeSize}
+        onBadgeSizeChange={(s) => {
+          setBadgeSize(s);
+          patchSelectedObject((o) => (o.type === "step" ? { ...o, badgeSize: s } : o));
+        }}
+        stepStyle={stepStyle}
+        onStepStyleChange={(s) => {
+          setStepStyle(s);
+          patchSelectedObject((o) => (o.type === "step" ? { ...o, stepStyle: s } : o));
+        }}
+        activeStamp={activeStamp}
+        onSelectStamp={(st) => {
+          setActiveStamp(st);
+          patchSelectedObject((o) => (o.type === "stamp" ? { ...o, stamp: st } : o));
+        }}
+        stampSize={stampSize}
+        onStampSizeChange={(s) => {
+          setStampSize(s);
+          patchSelectedObject((o) => (o.type === "stamp" ? { ...o, size: stampRadiusForSize(s) } : o));
+        }}
+        stampCustomColor={stampCustomColor}
+        onStampCustomColorChange={(v) => {
+          setStampCustomColor(v);
+          patchSelectedObject((o) =>
+            o.type === "stamp" ? { ...o, fillMode: v ? "solid" : "none" } : o,
+          );
+        }}
+        dimTickStyle={dimTickStyle}
+        onDimTickStyleChange={(s) => {
+          setDimTickStyle(s);
+          patchSelectedObject((o) => (o.type === "dimension" ? { ...o, tickStyle: s } : o));
+        }}
+        cropAspect={cropAspect}
+        onCropAspectChange={setCropAspect}
+        cropRect={cropRect}
+        onResetCrop={handleResetCrop}
+        onApplyCrop={handleApplyCrop}
+        onCancelCrop={handleCancelCrop}
+      />
+
+      {/* WORKSPACE: VERTICAL LEFT TOOL DOCK + CANVAS STAGE */}
+      <div className="ed-workspace">
+        <EditorToolDock tool={tool} onSelectTool={handleSelectTool} />
+
+        <div
+          ref={stageRef}
+          className="ed-stage"
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+              setViewScale((s) => Math.max(0.15, Math.min(4, +(s * factor).toFixed(2))));
+            }
+          }}
+        >
+          {imgError ? (
+            <div
+              style={{
+                textAlign: "center",
+                padding: "20px 24px",
+                maxWidth: 420,
+                borderRadius: 12,
+                background: "rgba(239, 68, 68, 0.1)",
+                border: "1px solid rgba(239, 68, 68, 0.35)",
+              }}
+            >
+              <div style={{ color: "#fca5a5", fontWeight: 600, marginBottom: 6 }}>
+                Original File Unavailable
+              </div>
+              <div className="muted" style={{ fontSize: 12, marginBottom: 12 }}>
+                {imgError}
+              </div>
+              <button className="btn btn-secondary" onClick={() => setRetryTick((t) => t + 1)}>
+                Retry Loading Full-Res File
+              </button>
+            </div>
+          ) : !imgEl || !canvasDims ? (
+            <div className="muted">Loading high-resolution canvas…</div>
+          ) : (
+            <div
+              style={{
+                transform: `translate(${viewOffset.x}px, ${viewOffset.y}px)`,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                onMouseDown={handlePointerDown}
+                onMouseMove={handlePointerMove}
+                onMouseUp={handlePointerUp}
+                onMouseLeave={handlePointerUp}
+                onDoubleClick={handleDoubleClick}
                 style={{
-                  width: 18,
-                  height: 18,
-                  borderRadius: "50%",
-                  background: sw.value,
-                  border: color === sw.value ? "2px solid #38bdf8" : "1.5px solid #475569",
-                  boxShadow: color === sw.value ? "0 0 0 2px rgba(56,189,248,0.35)" : "none",
-                  cursor: "pointer",
-                  padding: 0,
+                  width: Math.round(canvasDims.totalW * viewScale),
+                  height: Math.round(canvasDims.totalH * viewScale),
+                  cursor: tool === "select" ? "default" : "crosshair",
+                  borderRadius: 4,
+                  boxShadow: "0 18px 48px rgba(0, 0, 0, 0.6)",
+                  background:
+                    present.padding.px > 0 && present.padding.bg === "transparent"
+                      ? "repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 16px 16px"
+                      : "transparent",
                 }}
               />
-            ))}
-          </div>
-
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#94a3b8" }}>
-            <span>Stroke {strokeWidth}px</span>
-            <input
-              type="range"
-              min={1}
-              max={10}
-              value={strokeWidth}
-              onChange={(e) => handleStrokeChange(Number(e.target.value))}
-              style={{ width: 68, accentColor: "#38bdf8" }}
-            />
-          </label>
-
-          {tool === "arrow" && (
-            <div style={{ display: "inline-flex", gap: 4 }}>
-              {(["straight", "curved", "double"] as ArrowStyle[]).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`btn ${arrowStyle === st ? "btn-primary" : "btn-secondary"}`}
-                  style={{ padding: "3px 8px", fontSize: 11 }}
-                  onClick={() => setArrowStyle(st)}
-                >
-                  {st === "straight" ? "Straight →" : st === "curved" ? "Curved ↪" : "Double ↔"}
-                </button>
-              ))}
             </div>
           )}
 
-          {(tool === "loupe" ||
-            (selectedId && present.objects.find((o) => o.id === selectedId)?.type === "loupe")) && (
-            <div style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-              <span style={{ color: "#94a3b8" }}>Loupe</span>
-              {[2, 3, 4].map((z) => (
-                <button
-                  key={z}
-                  type="button"
-                  className={`btn ${loupeZoom === z ? "btn-primary" : "btn-secondary"}`}
-                  style={{ padding: "3px 7px", fontSize: 11 }}
-                  onClick={() => handleLoupeZoomPick(z)}
-                >
-                  {z}x
-                </button>
-              ))}
+          {editingLabel && (
+            <div className="cc-modal-backdrop" onClick={commitLabelEdit}>
+              <div className="cc-modal" style={{ width: 340 }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>{editingLabel.hint}</div>
+                <input
+                  autoFocus
+                  type="text"
+                  className="input"
+                  value={editingLabel.value}
+                  placeholder={editingLabel.placeholder || "Type text…"}
+                  onChange={(e) => setEditingLabel({ ...editingLabel, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitLabelEdit();
+                    else if (e.key === "Escape") setEditingLabel(null);
+                  }}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button className="btn btn-secondary" onClick={() => setEditingLabel(null)}>
+                    Cancel
+                  </button>
+                  <button className="btn btn-primary" onClick={commitLabelEdit}>
+                    Apply
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button
-            className="btn btn-secondary"
-            style={{ padding: "3px 7px", fontSize: 11 }}
-            onClick={() => setViewScale((s) => Math.max(0.15, +(s - 0.15).toFixed(2)))}
-          >
-            −
-          </button>
-          <span style={{ minWidth: 38, textAlign: "center", color: "#cbd5e1" }}>
-            {Math.round(viewScale * 100)}%
-          </span>
-          <button
-            className="btn btn-secondary"
-            style={{ padding: "3px 7px", fontSize: 11 }}
-            onClick={() => setViewScale((s) => Math.min(4, +(s + 0.15).toFixed(2)))}
-          >
-            +
-          </button>
-        </div>
       </div>
 
-      {/* Contextual Crop Controls Bar */}
-      {tool === "crop" && cropRect && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexWrap: "wrap",
-            gap: 8,
-            padding: "8px 12px",
-            background: "rgba(56, 189, 248, 0.10)",
-            borderBottom: "1px solid rgba(56, 189, 248, 0.35)",
-            fontSize: 12.5,
-          }}
-        >
-          <span style={{ color: "#7dd3fc", fontWeight: 600 }}>Aspect:</span>
-          {(["free", "1:1", "16:9", "4:3"] as CropAspect[]).map((asp) => (
-            <button
-              key={asp}
-              type="button"
-              className={`btn ${cropAspect === asp ? "btn-primary" : "btn-secondary"}`}
-              style={{ padding: "3px 9px", fontSize: 11.5 }}
-              onClick={() => applyAspectPreset(asp)}
-            >
-              {asp === "free" ? "Free" : asp}
-            </button>
-          ))}
-          <span className="pill pill-slate">
-            {cropRect.w} × {cropRect.h} px
-          </span>
-          <button className="btn btn-primary" onClick={applyCrop}>
-            Apply Crop
-          </button>
-          <button
-            className="btn btn-secondary"
-            onClick={() => {
-              setCropRect(null);
-              setTool("select");
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Inline Measurement / Angle / Text Label Editor Bar */}
-      {editingLabel && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            padding: "8px 12px",
-            background: "rgba(56, 189, 248, 0.12)",
-            borderBottom: "1px solid rgba(56, 189, 248, 0.4)",
-            fontSize: 12.5,
-          }}
-        >
-          <span style={{ color: "#7dd3fc", fontWeight: 600 }}>{editingLabel.hint}:</span>
-          <input
-            className="input"
-            type="text"
-            value={editingLabel.value}
-            placeholder={editingLabel.placeholder || ""}
-            onChange={(e) => setEditingLabel({ ...editingLabel, value: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") applyLabelEdit();
-              else if (e.key === "Escape") setEditingLabel(null);
-            }}
-            autoFocus
-            style={{ width: 240, padding: "4px 8px" }}
-          />
-          <button className="btn btn-primary" onClick={applyLabelEdit}>
-            Apply
-          </button>
-          <button className="btn btn-secondary" onClick={() => setEditingLabel(null)}>
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Interactive Canvas Stage */}
-      <div
-        ref={stageRef}
-        style={{
-          flex: 1,
-          overflow: "hidden",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "#070a11",
-          position: "relative",
-        }}
-        onWheel={(e) => {
-          e.preventDefault();
-          setViewScale((s) => Math.max(0.15, Math.min(4, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
-        }}
-      >
-        {loadError ? (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 10,
-              padding: 24,
-              background: "#131926",
-              border: "1px solid rgba(248, 113, 113, 0.45)",
-              borderRadius: 12,
-              maxWidth: 380,
-              textAlign: "center",
-            }}
-          >
-            <div style={{ color: "#f87171", fontWeight: 700, fontSize: 14 }}>Unable to Load Image</div>
-            <div className="muted" style={{ fontSize: 12.5 }}>
-              {loadError}
-            </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-              <button className="btn btn-primary" onClick={() => setLoadAttempt((n) => n + 1)}>
-                Retry
-              </button>
-              <button className="btn btn-secondary" onClick={onClose}>
-                Back to Viewer
-              </button>
-            </div>
-          </div>
-        ) : canvasSize ? (
-          <canvas
-            ref={canvasRef}
-            onMouseDown={handlePointerDown}
-            onMouseMove={handlePointerMove}
-            onMouseUp={handlePointerUp}
-            onMouseLeave={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
-            style={{
-              width: canvasSize.w * viewScale,
-              height: canvasSize.h * viewScale,
-              transform: `translate(${viewOffset.x}px, ${viewOffset.y}px)`,
-              cursor: tool === "select" ? "default" : tool === "crop" ? "move" : "crosshair",
-              boxShadow: "0 12px 36px rgba(0, 0, 0, 0.65)",
-              borderRadius: 4,
-            }}
-          />
-        ) : (
-          <div className="muted">Loading high-resolution canvas…</div>
-        )}
-      </div>
-
-      {/* Editor Status Hint Bar */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          padding: "5px 14px",
-          background: "#101520",
-          borderTop: "1px solid #252f44",
-          fontSize: 11.5,
-          color: "#8b98b2",
-        }}
-      >
-        <span>
-          {tool === "crop"
-            ? "Drag crop handles or box • Choose aspect preset • Enter / Apply Crop (Ctrl+Z to undo)"
-            : tool === "dimension"
-              ? "Dimension tool: Drag Point A → B (Shift snaps 0°/45°/90°), then type measurement • Drag label handle to offset"
-              : tool === "angle"
-                ? draftAnglePts.length === 0
-                  ? "Angle tool: Click Point A"
-                  : draftAnglePts.length === 1
-                    ? "Angle tool: Click Vertex"
-                    : "Angle tool: Click Point B, then type angle"
-                : tool === "text"
-                  ? "Text tool: Click anywhere to place text • Double-click anytime to edit"
-                  : tool === "select"
-                    ? "Click to select • Drag body, endpoints, or label handle • Double-click to edit text • Del to remove"
-                    : "Drag to draw • Hold Shift to snap 0°/45°/90° or square/circle • Alt+Drag to pan"}
+      {/* BOTTOM STATUS BAR */}
+      <footer className="ed-statusbar">
+        <span className="ed-status-hint">{statusHint}</span>
+        <span className="ed-status-meta">
+          {canvasDims ? `${canvasDims.totalW} × ${canvasDims.totalH} px` : "—"} • {present.objects.length}{" "}
+          {present.objects.length === 1 ? "object" : "objects"} • Ctrl+Z Undo • Ctrl+Y Redo •{" "}
+          {Math.round(viewScale * 100)}%
         </span>
-        <span>
-          {canvasSize ? `${canvasSize.w}×${canvasSize.h} • ` : ""}
-          Ctrl+Z Undo • Ctrl+Y Redo • {present.objects.length} object(s)
-        </span>
-      </div>
+      </footer>
     </div>
   );
 }

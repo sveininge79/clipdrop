@@ -1804,27 +1804,36 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "clipdrop:save-image-data-url",
-    async (_event, dataUrl: string, defaultFilename: string, format: "png" | "jpeg" = "png") => {
+    async (_event, dataUrl: string, defaultFilename: string, format: "png" | "jpeg" | "webp" = "png") => {
       try {
         const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/.exec(dataUrl || "");
         if (!match) return { ok: false, error: "Invalid image data" };
         const buf = Buffer.from(match[1], "base64");
-        const ext = format === "jpeg" ? "jpg" : "png";
+        const ext = format === "jpeg" ? "jpg" : format === "webp" ? "webp" : "png";
         const base = (defaultFilename || "edited-image").replace(/\.[^.]+$/, "");
         const suggested = `${base}-edited.${ext}`;
-        const result = await dialog.showSaveDialog({
-          title: "Save Edited Image",
-          defaultPath: path.join(app.getPath("pictures"), suggested),
-          filters:
-            format === "jpeg"
+        const filters =
+          format === "jpeg"
+            ? [
+                { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+                { name: "PNG Image", extensions: ["png"] },
+                { name: "WebP Image", extensions: ["webp"] },
+              ]
+            : format === "webp"
               ? [
-                  { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+                  { name: "WebP Image", extensions: ["webp"] },
                   { name: "PNG Image", extensions: ["png"] },
+                  { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
                 ]
               : [
                   { name: "PNG Image", extensions: ["png"] },
                   { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
-                ],
+                  { name: "WebP Image", extensions: ["webp"] },
+                ];
+        const result = await dialog.showSaveDialog({
+          title: "Save Edited Image",
+          defaultPath: path.join(app.getPath("pictures"), suggested),
+          filters,
         });
         if (result.canceled || !result.filePath) {
           return { ok: false, canceled: true };
@@ -1847,14 +1856,20 @@ function registerIpcHandlers(): void {
         const cfg = store.getConfig();
         const dropId = crypto.randomUUID();
         const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
-        const cleanName = filename || (mimeType === "image/jpeg" ? "annotated.jpg" : "annotated.png");
+        const cleanName =
+          filename ||
+          (mimeType === "image/jpeg"
+            ? "annotated.jpg"
+            : mimeType === "image/webp"
+              ? "annotated.webp"
+              : "annotated.png");
 
         const img = nativeImage.createFromBuffer(rawBytes);
         const size = img.isEmpty() ? { width: 0, height: 0 } : img.getSize();
         const thumbW = Math.min(260, Math.max(1, size.width));
         const thumbImg = !img.isEmpty() && size.width > thumbW ? img.resize({ width: thumbW }) : img;
         const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
-        const ext = mimeType === "image/jpeg" ? ".jpg" : ".png";
+        const ext = mimeType === "image/jpeg" ? ".jpg" : mimeType === "image/webp" ? ".webp" : ".png";
         const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}${ext}`);
         fs.writeFileSync(localFilePath, rawBytes);
 

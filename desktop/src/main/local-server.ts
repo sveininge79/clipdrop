@@ -87,7 +87,7 @@ export class LocalLanServer extends EventEmitter {
   constructor(
     initialConfig: AppConfig,
     callbacks: LocalServerCallbacks,
-    appVersion = "0.2.1",
+    appVersion = "0.2.2",
     tempDir?: string,
   ) {
     super();

@@ -46,7 +46,7 @@ export interface ClipDropBridge {
   saveImageDataUrl: (
     dataUrl: string,
     defaultFilename: string,
-    format?: "png" | "jpeg",
+    format?: "png" | "jpeg" | "webp",
   ) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   sendImageDataUrl: (
     dataUrl: string,

@@ -23,7 +23,7 @@
 
 Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
 
-## Key Features (`v0.2.1`)
+## Key Features (`v0.2.2`)
 
 - **100% Local Wi-Fi Server (Full Original Quality):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, configurable) streams raw photos and files up to `250 MB` (configurable) straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
 - **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.
@@ -33,8 +33,8 @@ Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your W
   - Live **Devices** sidebar, **Photos / Files / Links & Text / Pinned Clips** filters, global `Ctrl+F` search, right-hand **Inspector** preview, per-card trashcan, multi-select **`Select`** batch delete, and guarded **`Clear Unpinned`**.
   - **Auto-Sync Clipboard is OFF by default** — zero background clipboard snooping; only sends when you click **Paste** / **Send**, drop files, or explicitly enable opt-in clipboard watching.
 - **Integrated Technical Photo Editor:**
-  - Open any photo in Normal Split Studio or **Full-Window Mode (`F` / `F11`)** with optional Grid overlay.
-  - Non-destructive vector annotations: Freehand Pen, Highlighter, Rectangle, Ellipse, Straight Line, Plain Text, Smart Arrows, Leader Callouts, Numbered Steps, Magnifier Loupe, Blur/Pixelate, Crop, **Manual CAD Dimension Lines**, and **Manual Angle Tool**.
+  - Full-resolution canvas editing (with HiDPI support, PNG / JPG / WEBP export, Rotate 90° / Flip H / Flip V, Crop & Outward Canvas Expansion, and Canvas Padding) in Normal Split Studio or **Full-Window Mode (`F` / `F11`)**.
+  - Sleek 2-column vertical Left Tool Dock + truly tool-specific Top Properties Bar: Pen (Solid/Dashed), Highlighter (neon swatches + Straight Snap), Destructive Blur / Pixelate / Blackout Redact, Loupe (Circle/Rect 1.5×–3×), Line, Smart Arrow (Single/Double/Elbow 90° + draggable bend handle), Rect (Corner Radius + Fill), Circle, Text (Bold/Italic/Pill Background), Callout (Leader Line / Speech Bubble), Auto-Steps (`S/M/L`, Filled/Outlined), Stamps (`✓`, `✕`, `!`, `★`, `i`), **Manual CAD Dimension Lines** (Arrows/Ticks), and **Manual Angle Tool**.
 - **Organized Local Save Folders & Explorer Integration:**
   - Automatically sorts drops into `Photos/`, `Screenshots/`, and `Files/` with optional date subfolders (`YYYY-MM`, `YYYY-MM-DD`, or `Flat`).
   - Right-click any file in Windows Explorer → **Send to ClipDrop** (toggleable in Settings) + Drag-and-Drop onto the app window.

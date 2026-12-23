@@ -97,6 +97,7 @@ export function App() {
   const [editorItemId, setEditorItemId] = useState<string>("");
   const [editorFullWindow, setEditorFullWindow] = useState<boolean>(false);
   const [editorStripCollapsed, setEditorStripCollapsed] = useState<boolean>(false);
+  const [editorDirty, setEditorDirty] = useState<boolean>(false);
   const savedWindowStateRef = useRef<{
     maximized: boolean;
     bounds: { x: number; y: number; width: number; height: number };
@@ -449,19 +450,14 @@ export function App() {
               <div className="cc-topbar-left">
                 <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
                 <strong style={{ fontSize: 14 }}>Photo Editor</strong>
-                <span className="pill pill-slate" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
+                <span className="pill pill-slate" style={{ maxWidth: 240, overflow: "hidden", textOverflow: "ellipsis" }}>
                   {editorItem.filename}
                 </span>
+                <span className={`pill ${editorDirty ? "pill-amber" : "pill-green"}`}>
+                  {editorDirty ? "• Unsaved" : "• Saved"}
+                </span>
               </div>
-              <div className="cc-topbar-center">
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => setEditorStripCollapsed((c) => !c)}
-                  style={{ fontSize: 11.5 }}
-                >
-                  {editorStripCollapsed ? "Show Photo Strip" : "Hide Photo Strip"}
-                </button>
-              </div>
+              <div className="cc-topbar-center" />
               <div className="cc-topbar-right">
                 <button className="icon-btn" onClick={() => void window.clipdrop.windowControl("minimize")} title="Minimize">
                   ─
@@ -469,18 +465,52 @@ export function App() {
                 <button className="icon-btn" onClick={() => void window.clipdrop.windowControl("maximize")} title="Maximize / Restore">
                   ▢
                 </button>
-                <button className="icon-btn icon-btn-close" onClick={() => void exitPhotoEditor()} title="Back to Feed">
+                <button className="icon-btn icon-btn-close" onClick={() => void exitPhotoEditor()} title="Close Editor">
                   ✕
                 </button>
               </div>
             </header>
           )}
 
-          <div className="cc-editor-wrap">
+          <div className="cc-editor-wrap" style={{ position: "relative" }}>
             {!editorFullWindow && !editorStripCollapsed && (
-              <aside className="cc-editor-strip">
-                <div className="cc-nav-group-label" style={{ padding: "0 4px 4px" }}>
-                  Photos ({imageHistory.length})
+              <aside className="cc-editor-strip" style={{ position: "relative" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "0 4px 6px",
+                  }}
+                >
+                  <span className="cc-nav-group-label" style={{ padding: 0 }}>
+                    PHOTOS ({imageHistory.length})
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 22, height: 22, fontSize: 14, lineHeight: 1 }}
+                    title="Open / Add another photo"
+                    onClick={async () => {
+                      const res = await window.clipdrop.pickAndSendFiles("photos");
+                      if (!res.canceled) {
+                        if (res.ok) {
+                          const fresh = await window.clipdrop.getState();
+                          setSnapshot(fresh);
+                          const newest = fresh.history.find((h) => h.kind !== "text" && h.kind !== "file");
+                          if (newest) {
+                            setEditorItemId(newest.id);
+                            setSelectedItemId(newest.id);
+                          }
+                          showToast(`Added ${res.sentCount} photo(s) ✓`);
+                        } else {
+                          showToast(res.error || "Could not open photo");
+                        }
+                      }
+                    }}
+                  >
+                    +
+                  </button>
                 </div>
                 {imageHistory.map((imgItem) => (
                   <button
@@ -519,6 +549,9 @@ export function App() {
                 backLabel="← Back to Feed"
                 fullWindowMode={editorFullWindow}
                 onToggleFullWindow={() => void toggleEditorFullWindow()}
+                stripCollapsed={editorStripCollapsed}
+                onToggleStrip={() => setEditorStripCollapsed((c) => !c)}
+                onDirtyChange={setEditorDirty}
                 targetLabel={selectedDeviceObj ? selectedDeviceObj.deviceName : "All Devices"}
                 onClose={() => void exitPhotoEditor()}
                 onToast={showToast}
