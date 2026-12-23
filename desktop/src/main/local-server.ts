@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
+import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   LOCAL_APPLE_TOUCH_B64,
@@ -10,28 +12,26 @@ import {
 } from "./local-icon";
 import { LOCAL_PWA_ICON_SVG, LOCAL_PWA_MANIFEST_JSON, renderLocalPwaHtml } from "./local-pwa";
 import {
-  MAX_CHUNK_BYTES,
-  MAX_DROP_BYTES,
-  encodeChunkFrame,
-  splitIntoChunks,
   type ClientControlMessage,
   type DeviceInfo,
-  type DropStartMessage,
   type RelayedDropStartMessage,
 } from "./protocol";
-import type { AppConfig } from "./store";
+import type { AppConfig, DropHistoryItem } from "./store";
 
 const DEFAULT_LOCAL_PORT = 47821;
 const PIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PIN_TTL_MS = 5 * 60_000;
+const WS_HEARTBEAT_MS = 15_000;
 
 interface LocalSocketMeta {
   authenticated: boolean;
   deviceId: string;
   deviceName: string;
   role: "desktop" | "mobile";
+  platform: string;
   connectedAt: number;
   lastSeenAt: number;
+  alive: boolean;
 }
 
 interface StoredPin {
@@ -40,44 +40,62 @@ interface StoredPin {
   expiresAt: number;
 }
 
-export type LocalDropHandler = (
-  meta: RelayedDropStartMessage,
-  bytes: Buffer,
-) => Promise<{ ok: boolean; error?: string }>;
-
-const MAX_LOCAL_DROP_BYTES = 64 * 1024 * 1024; // 64 MiB untouched full-res Local Wi-Fi uploads
+export interface LocalServerCallbacks {
+  onIncomingStreamedFile: (
+    tempFilePath: string,
+    sha256: string,
+    byteLength: number,
+    meta: RelayedDropStartMessage,
+  ) => Promise<{ ok: boolean; item?: DropHistoryItem; deduplicated?: boolean; error?: string }>;
+  onIncomingText: (
+    textBytes: Buffer,
+    meta: RelayedDropStartMessage,
+  ) => Promise<{ ok: boolean; item?: DropHistoryItem; deduplicated?: boolean; error?: string }>;
+  getHistory: () => DropHistoryItem[];
+  findHistoryItem: (id: string) => DropHistoryItem | undefined;
+  deleteHistoryItems: (ids: string[]) => Promise<void>;
+  clearUnpinnedHistory: () => Promise<{ removedCount: number; keptPinnedCount: number }>;
+  togglePinHistoryItem: (id: string) => Promise<DropHistoryItem | undefined>;
+}
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Transport-Note, X-Transfer-Id, X-Drop-Id, X-Original-Size, X-Image-Resized",
-  "Access-Control-Expose-Headers":
-    "X-Transfer-Id, X-Transport-Note, X-Original-Size, X-Image-Resized",
-  "Access-Control-Allow-Private-Network": "true",
+    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Transfer-Id, X-Drop-Id",
+  "Access-Control-Expose-Headers": "X-Transfer-Id, X-Drop-Id",
 };
 
 /**
- * Always-on Local Wi-Fi HTTP + WebSocket server bound to 0.0.0.0.
- * Allows zero-account instant pairing and drops on local Wi-Fi, and runs alongside
- * an optional Cloudflare Relay in Hybrid Mode.
+ * Built-in local-only HTTP + WebSocket server bound to 0.0.0.0:<port>.
+ * Serves the same-origin Mobile PWA, streamed full-res uploads (up to maxUploadMb, default 250 MB),
+ * history REST API, 6-char PIN pairing, and 15s-heartbeat WebSocket sync.
  */
 export class LocalLanServer extends EventEmitter {
   private config: AppConfig;
-  private readonly onIncomingDrop: LocalDropHandler;
+  private readonly callbacks: LocalServerCallbacks;
   private readonly appVersion: string;
+  private readonly tempDir: string;
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private port: number | null = null;
   private lanIp: string = detectLanIpv4();
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.30") {
+  constructor(
+    initialConfig: AppConfig,
+    callbacks: LocalServerCallbacks,
+    appVersion = "0.2.0",
+    tempDir?: string,
+  ) {
     super();
     this.config = initialConfig;
-    this.onIncomingDrop = onIncomingDrop;
+    this.callbacks = callbacks;
     this.appVersion = appVersion;
+    this.tempDir = tempDir || path.join(os.tmpdir(), "clipdrop-uploads");
+    fs.mkdirSync(this.tempDir, { recursive: true });
   }
 
   updateConfig(next: AppConfig): void {
@@ -88,6 +106,24 @@ export class LocalLanServer extends EventEmitter {
     if (!this.port) return null;
     this.lanIp = detectLanIpv4();
     return `http://${this.lanIp}:${this.port}`;
+  }
+
+  getEffectiveShareUrl(): string | null {
+    const custom = (this.config.customShareUrl || "").trim().replace(/\/+$/, "");
+    if (custom && /^https?:\/\//i.test(custom)) {
+      return custom;
+    }
+    return this.getLocalUrl();
+  }
+
+  getLanIps(): string[] {
+    return detectAllLanIpv4s();
+  }
+
+  getLocalHostnameHint(): string | null {
+    if (!this.port) return null;
+    const host = os.hostname().replace(/\.local$/i, "").trim();
+    return host ? `http://${host}.local:${this.port}` : null;
   }
 
   getPort(): number | null {
@@ -102,13 +138,28 @@ export class LocalLanServer extends EventEmitter {
         deviceId: meta.deviceId,
         deviceName: meta.deviceName,
         role: meta.role,
+        platform: meta.platform,
         paused: false,
-        shareSnips: true,
         connectedAt: meta.connectedAt,
         lastSeenAt: meta.lastSeenAt,
+        online: true,
       });
     }
     return Array.from(byId.values());
+  }
+
+  getAllDevices(): DeviceInfo[] {
+    const self: DeviceInfo = {
+      deviceId: this.config.deviceId,
+      deviceName: this.config.deviceName,
+      role: "desktop",
+      platform: "windows",
+      paused: this.config.paused,
+      connectedAt: Date.now(),
+      lastSeenAt: Date.now(),
+      online: true,
+    };
+    return [self, ...this.getConnectedDevices()];
   }
 
   generateLocalPin(): { pin: string; expiresAt: number } {
@@ -127,50 +178,19 @@ export class LocalLanServer extends EventEmitter {
     return { pin, expiresAt };
   }
 
-  broadcastDropToLocalPhones(
-    bytes: Buffer,
-    meta: Omit<DropStartMessage, "type" | "byteLength" | "totalChunks">,
-  ): number {
-    const chunks = splitIntoChunks(bytes, MAX_CHUNK_BYTES);
-    const startMsg: RelayedDropStartMessage = {
-      type: "drop:start",
-      ...meta,
-      byteLength: bytes.byteLength,
-      totalChunks: chunks.length,
-      fromDeviceId: this.config.deviceId,
-      fromDeviceName: this.config.deviceName,
-      createdAt: Date.now(),
-    };
-    const startJson = JSON.stringify(startMsg);
-    const endJson = JSON.stringify({ type: "drop:end", dropId: meta.dropId });
-
-    let sentCount = 0;
-    for (const [ws, sockMeta] of this.sockets) {
-      if (ws.readyState !== WebSocket.OPEN || !sockMeta.authenticated) continue;
-      try {
-        ws.send(startJson);
-        for (let i = 0; i < chunks.length; i++) {
-          ws.send(encodeChunkFrame(meta.dropId, i, chunks.length, chunks[i]));
-        }
-        ws.send(endJson);
-        sentCount += 1;
-      } catch {
-        // ignore closed sockets
-      }
-    }
-    return sentCount;
-  }
-
-  async start(): Promise<string> {
-    if (this.server && this.port) {
-      return this.getLocalUrl()!;
-    }
+  async start(preferredPort?: number): Promise<number> {
+    if (this.server && this.port) return this.port;
+    const targetPort = preferredPort || this.config.serverPort || DEFAULT_LOCAL_PORT;
 
     const server = http.createServer((req, res) => {
       void this.handleHttpRequest(req, res);
     });
+    // Allow generous time for large 250 MB uploads over Wi-Fi
+    server.requestTimeout = 0;
+    server.headersTimeout = 60_000;
 
     const wss = new WebSocketServer({ noServer: true });
+
     server.on("upgrade", (req, socket, head) => {
       const url = new URL(req.url || "/", "http://localhost");
       if (url.pathname !== "/ws") {
@@ -182,19 +202,76 @@ export class LocalLanServer extends EventEmitter {
       });
     });
 
+    const boundPort = await new Promise<number>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === "EADDRINUSE" && targetPort !== 0) {
+          server.removeListener("error", onError);
+          server.listen(0, "0.0.0.0", () => {
+            const addr = server.address();
+            if (addr && typeof addr === "object") resolve(addr.port);
+            else reject(new Error("Could not bind local server port"));
+          });
+        } else {
+          reject(err);
+        }
+      };
+      server.once("error", onError);
+      server.listen(targetPort, "0.0.0.0", () => {
+        server.removeListener("error", onError);
+        const addr = server.address();
+        if (addr && typeof addr === "object") resolve(addr.port);
+        else resolve(targetPort);
+      });
+    });
+
     this.server = server;
     this.wss = wss;
-
-    const boundPort = await listenWithFallback(server, DEFAULT_LOCAL_PORT);
     this.port = boundPort;
     this.lanIp = detectLanIpv4();
-    return this.getLocalUrl()!;
+
+    // 15s WebSocket ping/pong heartbeat to detect dead mobile sockets cleanly
+    this.heartbeatTimer = setInterval(() => {
+      for (const [ws, meta] of this.sockets) {
+        if (ws.readyState !== WebSocket.OPEN) {
+          this.sockets.delete(ws);
+          continue;
+        }
+        if (!meta.alive) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          this.sockets.delete(ws);
+          this.broadcastPresence();
+          this.emit("presence", this.getConnectedDevices());
+          continue;
+        }
+        meta.alive = false;
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, WS_HEARTBEAT_MS);
+
+    return boundPort;
+  }
+
+  async restart(newPort: number): Promise<number> {
+    this.stop();
+    return this.start(newPort);
   }
 
   stop(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     for (const ws of this.sockets.keys()) {
       try {
-        ws.close(1000, "Server stopped");
+        ws.close(1001, "Server stopping");
       } catch {
         // ignore
       }
@@ -212,6 +289,48 @@ export class LocalLanServer extends EventEmitter {
   }
 
   // -------------------------------------------------------------------------
+  // Live Event Broadcasts (Desktop <-> Mobile PWA)
+  // -------------------------------------------------------------------------
+
+  broadcastItemAdded(item: DropHistoryItem): number {
+    return this.broadcastJson({ type: "item:added", item: serializeItemForClient(item) });
+  }
+
+  broadcastItemUpdated(item: DropHistoryItem): number {
+    return this.broadcastJson({ type: "item:updated", item: serializeItemForClient(item) });
+  }
+
+  broadcastItemsDeleted(ids: string[]): number {
+    return this.broadcastJson({ type: "item:deleted", ids });
+  }
+
+  broadcastHistoryCleared(): number {
+    return this.broadcastJson({ type: "history:cleared" });
+  }
+
+  broadcastPresence(): void {
+    this.broadcastJson({
+      type: "presence",
+      devices: this.getAllDevices(),
+    });
+  }
+
+  private broadcastJson(payload: unknown): number {
+    const text = JSON.stringify(payload);
+    let sent = 0;
+    for (const [ws, meta] of this.sockets) {
+      if (!meta.authenticated || ws.readyState !== WebSocket.OPEN) continue;
+      try {
+        ws.send(text);
+        sent += 1;
+      } catch {
+        // ignore closed socket
+      }
+    }
+    return sent;
+  }
+
+  // -------------------------------------------------------------------------
   // HTTP Handling
   // -------------------------------------------------------------------------
 
@@ -219,7 +338,7 @@ export class LocalLanServer extends EventEmitter {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
-    const method = req.method || "GET";
+    const method = (req.method || "GET").toUpperCase();
     const url = new URL(req.url || "/", "http://localhost");
 
     if (method === "OPTIONS") {
@@ -235,6 +354,9 @@ export class LocalLanServer extends EventEmitter {
         mode: "lan",
         version: this.appVersion,
         deviceName: this.config.deviceName,
+        port: this.port,
+        maxUploadMb: this.config.maxUploadMb || 250,
+        timestamp: Date.now(),
       });
       return;
     }
@@ -284,8 +406,9 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
+    // Pairing PIN endpoints
     if (method === "POST" && url.pathname === "/api/pin") {
-      if (!this.isAuthorizedRequest(req)) {
+      if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
         return;
       }
@@ -300,7 +423,7 @@ export class LocalLanServer extends EventEmitter {
     }
 
     if (method === "POST" && url.pathname === "/api/pin/claim") {
-      const bodyBuf = await readBody(req, 16 * 1024);
+      const bodyBuf = await readSmallBody(req, 16 * 1024);
       if (!bodyBuf) {
         sendJson(res, 413, { ok: false, error: "Payload too large" });
         return;
@@ -312,10 +435,10 @@ export class LocalLanServer extends EventEmitter {
         sendJson(res, 400, { ok: false, error: "Invalid JSON" });
         return;
       }
-      const normalized = (parsed.pin || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const normalized = (parsed.pin || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
       this.pruneExpiredPins();
       const entry = this.pins.get(normalized);
-      if (!entry) {
+      if (!entry || entry.expiresAt <= Date.now()) {
         sendJson(res, 404, { ok: false, error: "PIN invalid or expired" });
         return;
       }
@@ -328,81 +451,323 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    if (method === "POST" && url.pathname === "/api/drop") {
-      await this.handleHttpDrop(req, res);
+    // Authenticated Devices list
+    if (method === "GET" && url.pathname === "/api/devices") {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, devices: this.getAllDevices() });
+      return;
+    }
+
+    // Authenticated History list / pagination / HTTP catch-up (?since=<ms>&limit=<n>&offset=<n>)
+    if (method === "GET" && url.pathname === "/api/items") {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const since = Number(url.searchParams.get("since") || 0);
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") || 100)));
+      const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+      let items = this.callbacks.getHistory();
+      if (Number.isFinite(since) && since > 0) {
+        items = items.filter((it) => it.createdAt > since);
+      }
+      const total = items.length;
+      const page = items.slice(offset, offset + limit).map(serializeItemForClient);
+      sendJson(res, 200, { ok: true, total, items: page });
+      return;
+    }
+
+    // Raw file download: GET /api/items/:id/file
+    const fileMatch = /^\/api\/items\/([^/]+)\/file$/.exec(url.pathname);
+    if (method === "GET" && fileMatch) {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const itemId = decodeURIComponent(fileMatch[1]);
+      const item = this.callbacks.findHistoryItem(itemId);
+      if (!item) {
+        sendJson(res, 404, { ok: false, error: "Item not found" });
+        return;
+      }
+      const filePath =
+        item.savedPath && fs.existsSync(item.savedPath)
+          ? item.savedPath
+          : item.localFilePath && fs.existsSync(item.localFilePath)
+            ? item.localFilePath
+            : null;
+      if (!filePath) {
+        sendJson(res, 404, { ok: false, error: "File not found on disk" });
+        return;
+      }
+      try {
+        const stat = fs.statSync(filePath);
+        const safeName = (item.filename || path.basename(filePath)).replace(/"/g, "");
+        res.writeHead(200, {
+          ...CORS_HEADERS,
+          "Content-Type": item.mimeType || "application/octet-stream",
+          "Content-Length": String(stat.size),
+          "Content-Disposition": `inline; filename="${safeName}"`,
+          "Cache-Control": "private, max-age=3600",
+        });
+        fs.createReadStream(filePath).pipe(res);
+      } catch {
+        sendJson(res, 500, { ok: false, error: "Failed to read file" });
+      }
+      return;
+    }
+
+    // Pin toggle: POST /api/items/:id/pin
+    const pinMatch = /^\/api\/items\/([^/]+)\/pin$/.exec(url.pathname);
+    if (method === "POST" && pinMatch) {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const itemId = decodeURIComponent(pinMatch[1]);
+      const updated = await this.callbacks.togglePinHistoryItem(itemId);
+      if (!updated) {
+        sendJson(res, 404, { ok: false, error: "Item not found" });
+        return;
+      }
+      this.broadcastItemUpdated(updated);
+      sendJson(res, 200, { ok: true, item: serializeItemForClient(updated) });
+      return;
+    }
+
+    // Single item delete: DELETE /api/items/:id
+    const delMatch = /^\/api\/items\/([^/]+)$/.exec(url.pathname);
+    if (method === "DELETE" && delMatch) {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const itemId = decodeURIComponent(delMatch[1]);
+      await this.callbacks.deleteHistoryItems([itemId]);
+      this.broadcastItemsDeleted([itemId]);
+      sendJson(res, 200, { ok: true, deleted: [itemId] });
+      return;
+    }
+
+    // Multi-item delete: POST /api/items/delete
+    if (method === "POST" && url.pathname === "/api/items/delete") {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const bodyBuf = await readSmallBody(req, 64 * 1024);
+      if (!bodyBuf) {
+        sendJson(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
+      let parsed: { ids?: unknown };
+      try {
+        parsed = JSON.parse(bodyBuf.toString("utf8")) as { ids?: unknown };
+      } catch {
+        sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+        return;
+      }
+      const ids = Array.isArray(parsed.ids)
+        ? parsed.ids.filter((x): x is string => typeof x === "string" && x.length > 0)
+        : [];
+      await this.callbacks.deleteHistoryItems(ids);
+      if (ids.length > 0) this.broadcastItemsDeleted(ids);
+      sendJson(res, 200, { ok: true, deletedCount: ids.length });
+      return;
+    }
+
+    // Guarded unpinned clear: POST /api/items/clear
+    if (method === "POST" && url.pathname === "/api/items/clear") {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const resClear = await this.callbacks.clearUnpinnedHistory();
+      this.broadcastHistoryCleared();
+      sendJson(res, 200, { ok: true, ...resClear });
+      return;
+    }
+
+    // Direct streamed full-res uploads & iPhone Shortcut endpoint
+    if (
+      method === "POST" &&
+      (url.pathname === "/api/upload" ||
+        url.pathname === "/api/drop" ||
+        url.pathname === "/api/shortcut")
+    ) {
+      await this.handleUpload(req, res, url);
       return;
     }
 
     sendJson(res, 404, { ok: false, error: "Not found" });
   }
 
-  private async handleHttpDrop(
+  private async handleUpload(
     req: http.IncomingMessage,
     res: http.ServerResponse,
+    url: URL,
   ): Promise<void> {
-    if (!this.isAuthorizedRequest(req)) {
+    if (!this.isAuthorizedRequest(req, url)) {
       sendJson(res, 401, { ok: false, error: "Unauthorized — re-pair from PC" });
       return;
     }
 
-    const rawBody = await readBody(req, MAX_LOCAL_DROP_BYTES);
-    if (!rawBody) {
-      sendJson(res, 413, { ok: false, error: `Payload exceeds ${MAX_LOCAL_DROP_BYTES} bytes` });
-      return;
-    }
-    if (rawBody.byteLength === 0) {
-      sendJson(res, 400, { ok: false, error: "Empty request body" });
-      return;
-    }
+    const maxBytes = Math.max(10, this.config.maxUploadMb || 250) * 1024 * 1024;
+    const rawContentType = String(req.headers["content-type"] || "");
+    const lowerCt = rawContentType.toLowerCase();
 
-    const contentType = String(req.headers["content-type"] || "").toLowerCase();
-    let payloadBytes = rawBody;
-    let mimeType = contentType.split(";")[0].trim() || "image/png";
-    let filename = safeDecodeHeader(String(req.headers["x-filename"] || "")) || undefined;
-
-    if (contentType.includes("application/json")) {
-      try {
-        const obj = JSON.parse(rawBody.toString("utf8")) as { text?: unknown };
-        if (typeof obj.text !== "string" || obj.text.trim().length === 0) {
-          sendJson(res, 400, { ok: false, error: "JSON body must contain non-empty 'text'" });
-          return;
-        }
-        payloadBytes = Buffer.from(obj.text, "utf8");
-        mimeType = "text/plain; charset=utf-8";
-        filename = filename || "clip.txt";
-      } catch {
-        sendJson(res, 400, { ok: false, error: "Invalid JSON body" });
-        return;
-      }
-    } else if (contentType.startsWith("text/plain")) {
-      mimeType = "text/plain; charset=utf-8";
-      filename = filename || "clip.txt";
-    }
-
-    const dropId = String(req.headers["x-drop-id"] || "") || crypto.randomUUID();
-    const transferId = String(req.headers["x-transfer-id"] || "").trim().slice(0, 80) || dropId;
-    const origSizeRaw = Number(req.headers["x-original-size"] || 0);
-    const originalByteLength = Number.isFinite(origSizeRaw) && origSizeRaw > 0 ? Math.round(origSizeRaw) : undefined;
-    const resizedRaw = String(req.headers["x-image-resized"] || "").trim();
-    const wasResized = resizedRaw === "1" ? true : resizedRaw === "0" ? false : false;
+    const dropId = String(req.headers["x-drop-id"] || "").trim() || crypto.randomUUID();
+    const transferId =
+      String(req.headers["x-transfer-id"] || url.searchParams.get("transferId") || "")
+        .trim()
+        .slice(0, 80) || dropId;
+    const isShortcutPath = url.pathname === "/api/shortcut";
     const rawSource = String(req.headers["x-source"] || "").toLowerCase();
-    const source = rawSource === "mobile" ? "mobile" : "shortcut";
+    const source: "mobile" | "shortcut" =
+      isShortcutPath && rawSource !== "mobile"
+        ? "shortcut"
+        : rawSource === "mobile"
+          ? "mobile"
+          : "shortcut";
     const requestedTarget = String(req.headers["x-target-device"] || "all").trim() || "all";
     const fromDeviceId = String(req.headers["x-device-id"] || "local-mobile").slice(0, 64);
     const fromDeviceName = (
-      safeDecodeHeader(String(req.headers["x-device-name"] || "")) || "Mobile Device"
+      safeDecodeHeader(String(req.headers["x-device-name"] || "")) ||
+      (source === "shortcut" ? "iPhone Shortcut" : "Mobile Device")
     ).slice(0, 64);
+
+    // 1. JSON or text/plain text drops
+    if (lowerCt.includes("application/json") || lowerCt.startsWith("text/plain")) {
+      const bodyBuf = await readSmallBody(req, 2 * 1024 * 1024);
+      if (!bodyBuf) {
+        sendJson(res, 413, { ok: false, error: "Text payload too large" });
+        return;
+      }
+      let textBytes = bodyBuf;
+      let filename = safeDecodeHeader(String(req.headers["x-filename"] || "")) || "clip.txt";
+      if (lowerCt.includes("application/json")) {
+        try {
+          const obj = JSON.parse(bodyBuf.toString("utf8")) as { text?: unknown };
+          if (typeof obj.text !== "string" || obj.text.trim().length === 0) {
+            sendJson(res, 400, { ok: false, error: "JSON body must contain non-empty 'text'" });
+            return;
+          }
+          textBytes = Buffer.from(obj.text, "utf8");
+        } catch {
+          sendJson(res, 400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+      }
+      if (textBytes.byteLength === 0) {
+        sendJson(res, 400, { ok: false, error: "Empty text body" });
+        return;
+      }
+
+      const meta: RelayedDropStartMessage = {
+        type: "drop:start",
+        dropId,
+        transferId,
+        mimeType: "text/plain; charset=utf-8",
+        byteLength: textBytes.byteLength,
+        totalChunks: 1,
+        filename,
+        targetDeviceId: requestedTarget,
+        source,
+        fromDeviceId,
+        fromDeviceName,
+        createdAt: Date.now(),
+      };
+
+      const result = await this.callbacks.onIncomingText(textBytes, meta);
+      if (!result.ok) {
+        sendJson(res, 502, { ok: false, status: "error", dropId, error: result.error || "Failed to process text" });
+        return;
+      }
+      if (result.item && !result.deduplicated) {
+        this.broadcastItemAdded(result.item);
+      }
+      sendJson(res, 200, {
+        ok: true,
+        status: "delivered",
+        dropId,
+        transferId,
+        deduplicated: Boolean(result.deduplicated),
+        item: result.item ? serializeItemForClient(result.item) : undefined,
+        deliveredTo: [{ deviceId: this.config.deviceId, deviceName: this.config.deviceName, status: "copied" }],
+      });
+      return;
+    }
+
+    // 2. Streamed binary OR multipart/form-data upload straight to temp file on disk
+    fs.mkdirSync(this.tempDir, { recursive: true });
+    const tempFilePath = path.join(this.tempDir, `upload_${crypto.randomUUID()}.tmp`);
+
+    let streamed: {
+      byteLength: number;
+      sha256: string;
+      filename?: string;
+      mimeType?: string;
+      transferId?: string;
+    };
+
+    try {
+      if (lowerCt.includes("multipart/form-data")) {
+        const boundaryMatch = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(rawContentType);
+        if (!boundaryMatch) {
+          sendJson(res, 400, { ok: false, error: "Missing multipart boundary" });
+          return;
+        }
+        const boundary = boundaryMatch[1] || boundaryMatch[2];
+        streamed = await streamMultipartFirstFileToDisk(req, boundary, tempFilePath, maxBytes);
+      } else {
+        streamed = await streamRawBodyToDisk(req, tempFilePath, maxBytes);
+      }
+    } catch (err) {
+      try {
+        if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      } catch {
+        // ignore
+      }
+      const msg = err instanceof Error ? err.message : "Upload failed";
+      const status = msg.includes("exceeds") ? 413 : 400;
+      sendJson(res, status, { ok: false, error: msg });
+      return;
+    }
+
+    if (streamed.byteLength === 0) {
+      try {
+        if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      } catch {
+        // ignore
+      }
+      sendJson(res, 400, { ok: false, error: "Empty file upload" });
+      return;
+    }
+
+    const finalFilename =
+      safeDecodeHeader(String(req.headers["x-filename"] || "")) ||
+      streamed.filename ||
+      undefined;
+    const finalMime =
+      streamed.mimeType ||
+      (lowerCt.includes("multipart/form-data")
+        ? guessMimeFromFilename(finalFilename)
+        : rawContentType.split(";")[0].trim()) ||
+      guessMimeFromFilename(finalFilename);
+    const finalTransferId = (streamed.transferId || transferId).slice(0, 80);
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
       dropId,
-      transferId,
-      originalByteLength,
-      wasResized,
-      mimeType,
-      byteLength: payloadBytes.byteLength,
+      transferId: finalTransferId,
+      mimeType: finalMime,
+      byteLength: streamed.byteLength,
       totalChunks: 1,
-      filename,
+      sha256: streamed.sha256,
+      filename: finalFilename,
       targetDeviceId: requestedTarget,
       source,
       fromDeviceId,
@@ -410,72 +775,52 @@ export class LocalLanServer extends EventEmitter {
       createdAt: Date.now(),
     };
 
-    const deliveredTo: Array<{
-      deviceId: string;
-      deviceName: string;
-      status: "copied" | "saved";
-      ackedAt: number;
-    }> = [];
+    const result = await this.callbacks.onIncomingStreamedFile(
+      tempFilePath,
+      streamed.sha256,
+      streamed.byteLength,
+      meta,
+    );
 
-    // 1. Deliver to this Windows Desktop if targeted ("all" or this PC's deviceId)
-    if (requestedTarget === "all" || requestedTarget === this.config.deviceId) {
-      const result = await this.onIncomingDrop(meta, payloadBytes);
-      if (!result.ok && requestedTarget === this.config.deviceId) {
-        sendJson(res, 502, {
-          ok: false,
-          status: "error",
-          dropId,
-          error: result.error || "Failed to process drop",
-        });
-        return;
+    if (!result.ok) {
+      try {
+        if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      } catch {
+        // ignore
       }
-      if (result.ok) {
-        deliveredTo.push({
-          deviceId: this.config.deviceId,
-          deviceName: this.config.deviceName,
-          status: "copied",
-          ackedAt: Date.now(),
-        });
-      }
+      sendJson(res, 502, {
+        ok: false,
+        status: "error",
+        dropId,
+        error: result.error || "Failed to save upload",
+      });
+      return;
     }
 
-    // 2. Forward to any matching connected mobile/tablet WebSockets (iPhone <-> iPad over Local Wi-Fi)
-    const chunks = splitIntoChunks(payloadBytes, MAX_CHUNK_BYTES);
-    const wsMeta: RelayedDropStartMessage = {
-      ...meta,
-      totalChunks: chunks.length,
-    };
-    for (const [ws, sockMeta] of this.sockets) {
-      if (!sockMeta.authenticated || ws.readyState !== WebSocket.OPEN) continue;
-      if (sockMeta.deviceId === fromDeviceId) continue;
-      if (requestedTarget !== "all" && sockMeta.deviceId !== requestedTarget) continue;
-      try {
-        ws.send(JSON.stringify(wsMeta));
-        for (let i = 0; i < chunks.length; i++) {
-          ws.send(encodeChunkFrame(meta.dropId, i, chunks.length, chunks[i]));
-        }
-        ws.send(JSON.stringify({ type: "drop:end", dropId: meta.dropId }));
-        deliveredTo.push({
-          deviceId: sockMeta.deviceId,
-          deviceName: sockMeta.deviceName,
-          status: "saved",
-          ackedAt: Date.now(),
-        });
-      } catch {
-        // ignore closed sockets
-      }
+    if (result.item && !result.deduplicated) {
+      this.broadcastItemAdded(result.item);
     }
 
     sendJson(res, 200, {
       ok: true,
       status: "delivered",
       dropId,
-      deliveredTo,
+      transferId: finalTransferId,
+      deduplicated: Boolean(result.deduplicated),
+      item: result.item ? serializeItemForClient(result.item) : undefined,
+      deliveredTo: [
+        {
+          deviceId: this.config.deviceId,
+          deviceName: this.config.deviceName,
+          status: "saved",
+          ackedAt: Date.now(),
+        },
+      ],
     });
   }
 
   // -------------------------------------------------------------------------
-  // WebSocket Handling (Local Wi-Fi Presence + PC -> iPhone Live Feed)
+  // WebSocket Handling
   // -------------------------------------------------------------------------
 
   private handleWsConnection(ws: WebSocket): void {
@@ -484,14 +829,23 @@ export class LocalLanServer extends EventEmitter {
       deviceId: "",
       deviceName: "Mobile Device",
       role: "mobile",
+      platform: "mobile",
       connectedAt: Date.now(),
       lastSeenAt: Date.now(),
+      alive: true,
     };
     this.sockets.set(ws, meta);
 
-    ws.on("message", (data, isBinary) => {
+    ws.on("pong", () => {
+      meta.alive = true;
+      meta.lastSeenAt = Date.now();
+    });
+
+    ws.on("message", (raw, isBinary) => {
+      meta.alive = true;
+      meta.lastSeenAt = Date.now();
       if (isBinary) return;
-      const text = Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+      const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
       if (text === "ping") {
         try {
           ws.send("pong");
@@ -514,8 +868,7 @@ export class LocalLanServer extends EventEmitter {
           ws.close(4003, "Unauthorized");
           return;
         }
-
-        // Evict any existing socket with the same deviceId
+        // Evict any duplicate connection with the same deviceId
         for (const [otherWs, otherMeta] of this.sockets) {
           if (otherWs !== ws && otherMeta.authenticated && otherMeta.deviceId === msg.deviceId) {
             try {
@@ -528,9 +881,10 @@ export class LocalLanServer extends EventEmitter {
         }
 
         meta.authenticated = true;
-        meta.deviceId = (msg.deviceId || "local-ios").slice(0, 64);
-        meta.deviceName = (msg.deviceName || "Mobile Device").slice(0, 64);
+        meta.deviceId = (msg.deviceId || `mob_${crypto.randomBytes(4).toString("hex")}`).slice(0, 64);
+        meta.deviceName = (msg.deviceName || "Mobile Device").slice(0, 48);
         meta.role = msg.role === "desktop" ? "desktop" : "mobile";
+        meta.platform = (msg.platform || "mobile").slice(0, 32);
         meta.connectedAt = Date.now();
         meta.lastSeenAt = Date.now();
 
@@ -539,84 +893,113 @@ export class LocalLanServer extends EventEmitter {
             type: "auth:ok",
             roomId: this.config.roomId,
             deviceId: meta.deviceId,
-            devices: this.getConnectedDevices(),
-            lastActiveDesktopId: this.config.deviceId,
+            devices: this.getAllDevices(),
           }),
         );
-        this.emit("presence");
-      } else if (msg.type === "device:update" && meta.authenticated) {
-        if (typeof msg.deviceName === "string" && msg.deviceName.trim().length > 0) {
-          meta.deviceName = msg.deviceName.trim().slice(0, 64);
+        this.broadcastPresence();
+        this.emit("presence", this.getConnectedDevices());
+        return;
+      }
+
+      if (!meta.authenticated) return;
+
+      if ((msg as { type: string }).type === "ping") {
+        try {
+          ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+        } catch {
+          // ignore
         }
-        meta.lastSeenAt = Date.now();
-        this.emit("presence");
+        return;
+      }
+
+      if (msg.type === "device:update") {
+        if (typeof msg.deviceName === "string" && msg.deviceName.trim()) {
+          meta.deviceName = msg.deviceName.trim().slice(0, 48);
+        }
+        if (typeof msg.platform === "string" && msg.platform.trim()) {
+          meta.platform = msg.platform.trim().slice(0, 32);
+        }
+        this.broadcastPresence();
+        this.emit("presence", this.getConnectedDevices());
       }
     });
 
     ws.on("close", () => {
-      const wasAuth = this.sockets.get(ws)?.authenticated;
+      const wasAuth = meta.authenticated;
       this.sockets.delete(ws);
-      if (wasAuth) this.emit("presence");
+      if (wasAuth) {
+        this.broadcastPresence();
+        this.emit("presence", this.getConnectedDevices());
+      }
     });
 
     ws.on("error", () => {
-      const wasAuth = this.sockets.get(ws)?.authenticated;
       this.sockets.delete(ws);
-      if (wasAuth) this.emit("presence");
     });
   }
 
-  private isAuthorizedRequest(req: http.IncomingMessage): boolean {
-    const url = new URL(req.url || "/", "http://localhost");
-    const auth = String(req.headers.authorization || "").trim();
-    const match = /^Bearer\s+(.+)$/i.exec(auth);
-    const token = match ? match[1].trim() : (url.searchParams.get("token") || "").trim();
-    if (!token) return false;
+  // -------------------------------------------------------------------------
+  // Auth & Helpers
+  // -------------------------------------------------------------------------
+
+  private isAuthorizedRequest(req: http.IncomingMessage, url: URL): boolean {
+    const auth = String(req.headers.authorization || "");
+    let token = "";
+    if (auth.toLowerCase().startsWith("bearer ")) {
+      token = auth.slice(7).trim();
+    } else if (req.headers["x-api-key"]) {
+      token = String(req.headers["x-api-key"]).trim();
+    } else {
+      token = url.searchParams.get("token")?.trim() || "";
+    }
 
     const roomId =
-      String(req.headers["x-room-id"] || "").trim() || (url.searchParams.get("room") || "").trim();
-    if (roomId && roomId !== this.config.roomId) return false;
-    return timingSafeEqualStr(token, this.config.token);
+      String(req.headers["x-room-id"] || "").trim() ||
+      url.searchParams.get("room")?.trim() ||
+      "";
+    if (!token || !timingSafeEqualStr(token, this.config.token)) {
+      return false;
+    }
+    if (roomId && roomId !== this.config.roomId) {
+      return false;
+    }
+    return true;
   }
 
   private pruneExpiredPins(): void {
     const now = Date.now();
     for (const [pin, entry] of this.pins) {
-      if (entry.expiresAt <= now) {
-        this.pins.delete(pin);
-      }
+      if (entry.expiresAt <= now) this.pins.delete(pin);
     }
   }
 }
 
-function listenWithFallback(server: http.Server, preferredPort: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const onError = (err: NodeJS.ErrnoException) => {
-      if (err.code === "EADDRINUSE" && preferredPort !== 0) {
-        server.removeListener("error", onError);
-        server.listen(0, "0.0.0.0", () => {
-          const addr = server.address();
-          resolve(typeof addr === "object" && addr ? addr.port : 0);
-        });
-      } else {
-        reject(err);
-      }
-    };
-    server.once("error", onError);
-    server.listen(preferredPort, "0.0.0.0", () => {
-      server.removeListener("error", onError);
-      const addr = server.address();
-      resolve(typeof addr === "object" && addr ? addr.port : preferredPort);
-    });
-  });
+function serializeItemForClient(item: DropHistoryItem) {
+  return {
+    id: item.id,
+    transferId: item.transferId,
+    kind: item.kind || "image",
+    category: item.category,
+    filename: item.filename,
+    mimeType: item.mimeType,
+    textContent: item.textContent,
+    width: item.width,
+    height: item.height,
+    byteLength: item.byteLength,
+    fromDeviceName: item.fromDeviceName,
+    source: item.source,
+    pinned: Boolean(item.pinned),
+    createdAt: item.createdAt,
+    thumbnailDataUrl: item.thumbnailDataUrl || "",
+    fileUrl: item.kind === "text" ? "" : `/api/items/${encodeURIComponent(item.id)}/file`,
+  };
 }
 
-function readBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer | null> {
+function readSmallBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let exceeded = false;
-
     req.on("data", (chunk: Buffer) => {
       total += chunk.byteLength;
       if (total > maxBytes) {
@@ -634,6 +1017,257 @@ function readBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer |
       if (!exceeded) resolve(null);
     });
   });
+}
+
+function streamRawBodyToDisk(
+  req: http.IncomingMessage,
+  destPath: string,
+  maxBytes: number,
+): Promise<{ byteLength: number; sha256: string }> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const out = fs.createWriteStream(destPath);
+    let total = 0;
+    let settled = false;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      req.destroy();
+      out.destroy();
+      reject(err);
+    };
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        fail(new Error(`Upload exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`));
+        return;
+      }
+      hash.update(chunk);
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once("drain", () => {
+          if (!settled) req.resume();
+        });
+      }
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      out.end();
+    });
+
+    out.on("finish", () => {
+      if (settled) return;
+      settled = true;
+      resolve({ byteLength: total, sha256: hash.digest("hex") });
+    });
+
+    req.on("error", (err) => fail(err));
+    out.on("error", (err) => fail(err));
+  });
+}
+
+/**
+ * Lightweight zero-dependency streaming multipart/form-data parser.
+ * Streams the first file part straight to `destPath` on disk while hashing SHA-256,
+ * never buffering large files in RAM.
+ */
+function streamMultipartFirstFileToDisk(
+  req: http.IncomingMessage,
+  boundary: string,
+  destPath: string,
+  maxBytes: number,
+): Promise<{
+  byteLength: number;
+  sha256: string;
+  filename?: string;
+  mimeType?: string;
+  transferId?: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const boundaryBuf = Buffer.from(`--${boundary}`);
+    const crlfBoundaryBuf = Buffer.from(`\r\n--${boundary}`);
+    const headerSep = Buffer.from("\r\n\r\n");
+
+    const hash = crypto.createHash("sha256");
+    const out = fs.createWriteStream(destPath);
+    let settled = false;
+    let totalBytes = 0;
+    let fileBytes = 0;
+    let filename: string | undefined;
+    let mimeType: string | undefined;
+    let transferId: string | undefined;
+
+    let state: "preamble" | "headers" | "fileBody" | "fieldBody" | "done" = "preamble";
+    let currentFieldName = "";
+    let fieldChunks: Buffer[] = [];
+    let pending = Buffer.alloc(0);
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      req.destroy();
+      out.destroy();
+      reject(err);
+    };
+
+    const writeFileBytes = (buf: Buffer) => {
+      if (buf.byteLength === 0) return;
+      fileBytes += buf.byteLength;
+      hash.update(buf);
+      if (!out.write(buf)) {
+        req.pause();
+        out.once("drain", () => {
+          if (!settled) req.resume();
+        });
+      }
+    };
+
+    const processPending = () => {
+      while (!settled && state !== "done") {
+        if (state === "preamble") {
+          const idx = pending.indexOf(boundaryBuf);
+          if (idx === -1) {
+            if (pending.length > boundaryBuf.length) {
+              pending = pending.subarray(pending.length - boundaryBuf.length);
+            }
+            return;
+          }
+          const after = idx + boundaryBuf.length;
+          if (pending.length < after + 2) return;
+          if (pending[after] === 0x2d && pending[after + 1] === 0x2d) {
+            state = "done";
+            return;
+          }
+          // Skip \r\n after boundary
+          pending = pending.subarray(after + 2);
+          state = "headers";
+        } else if (state === "headers") {
+          const sepIdx = pending.indexOf(headerSep);
+          if (sepIdx === -1) return;
+          const headerText = pending.subarray(0, sepIdx).toString("utf8");
+          pending = pending.subarray(sepIdx + 4);
+
+          const dispMatch = /content-disposition:[^\r\n]*name="([^"]+)"/i.exec(headerText);
+          const fnMatch = /filename="([^"]*)"/i.exec(headerText);
+          const ctMatch = /content-type:\s*([^\r\n;]+)/i.exec(headerText);
+
+          currentFieldName = dispMatch ? dispMatch[1] : "";
+          if (fnMatch && fileBytes === 0) {
+            filename = fnMatch[1] || filename;
+            mimeType = ctMatch ? ctMatch[1].trim() : mimeType;
+            state = "fileBody";
+          } else {
+            fieldChunks = [];
+            state = "fieldBody";
+          }
+        } else if (state === "fileBody") {
+          const bIdx = pending.indexOf(crlfBoundaryBuf);
+          if (bIdx !== -1) {
+            writeFileBytes(pending.subarray(0, bIdx));
+            const after = bIdx + crlfBoundaryBuf.length;
+            if (pending.length < after + 2) {
+              pending = pending.subarray(bIdx);
+              return;
+            }
+            if (pending[after] === 0x2d && pending[after + 1] === 0x2d) {
+              state = "done";
+              return;
+            }
+            pending = pending.subarray(after + 2);
+            state = "headers";
+          } else {
+            const safeLen = pending.length - (crlfBoundaryBuf.length + 4);
+            if (safeLen > 0) {
+              writeFileBytes(pending.subarray(0, safeLen));
+              pending = pending.subarray(safeLen);
+            }
+            return;
+          }
+        } else if (state === "fieldBody") {
+          const bIdx = pending.indexOf(crlfBoundaryBuf);
+          if (bIdx !== -1) {
+            fieldChunks.push(pending.subarray(0, bIdx));
+            const val = Buffer.concat(fieldChunks).toString("utf8").trim();
+            if (currentFieldName === "transferId" && val) transferId = val;
+            const after = bIdx + crlfBoundaryBuf.length;
+            if (pending.length < after + 2) {
+              pending = pending.subarray(bIdx);
+              return;
+            }
+            if (pending[after] === 0x2d && pending[after + 1] === 0x2d) {
+              state = "done";
+              return;
+            }
+            pending = pending.subarray(after + 2);
+            state = "headers";
+          } else {
+            const safeLen = pending.length - (crlfBoundaryBuf.length + 4);
+            if (safeLen > 0) {
+              fieldChunks.push(pending.subarray(0, safeLen));
+              pending = pending.subarray(safeLen);
+            }
+            return;
+          }
+        }
+      }
+    };
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes + 64 * 1024) {
+        fail(new Error(`Upload exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`));
+        return;
+      }
+      pending = (pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk) as Buffer<ArrayBuffer>;
+      processPending();
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      processPending();
+      out.end();
+    });
+
+    out.on("finish", () => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        byteLength: fileBytes,
+        sha256: hash.digest("hex"),
+        filename,
+        mimeType,
+        transferId,
+      });
+    });
+
+    req.on("error", (err) => fail(err));
+    out.on("error", (err) => fail(err));
+  });
+}
+
+function guessMimeFromFilename(filename?: string): string {
+  const ext = path.extname(filename || "").toLowerCase();
+  const map: Record<string, string> = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".bmp": "image/bmp",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".txt": "text/plain; charset=utf-8",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+  };
+  return map[ext] || "application/octet-stream";
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -666,7 +1300,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 const VIRTUAL_ADAPTER_RE =
   /vethernet|hyper-v|wsl|virtualbox|vmware|docker|tailscale|zerotier|loopback|nordlynx|wireguard|hamachi|bluetooth/i;
 
-export function detectLanIpv4(): string {
+export function detectAllLanIpv4s(): string[] {
   const ifaces = os.networkInterfaces();
   const candidates: Array<{ name: string; address: string; score: number }> = [];
 
@@ -689,5 +1323,17 @@ export function detectLanIpv4(): string {
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  return candidates.length > 0 ? candidates[0].address : "127.0.0.1";
+  const seen = new Set<string>();
+  const ips: string[] = [];
+  for (const c of candidates) {
+    if (!seen.has(c.address)) {
+      seen.add(c.address);
+      ips.push(c.address);
+    }
+  }
+  return ips.length > 0 ? ips : ["127.0.0.1"];
+}
+
+export function detectLanIpv4(): string {
+  return detectAllLanIpv4s()[0];
 }

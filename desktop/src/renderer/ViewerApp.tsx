@@ -108,7 +108,7 @@ export function ViewerApp() {
 
   const handleSaveAs = useCallback(async () => {
     if (!currentItem) return;
-    const res = await window.clipdrop.saveHistoryImage(currentItem.id);
+    const res = await window.clipdrop.saveHistoryAs(currentItem.id);
     if (res.ok) showToast("Saved copy ✓");
     else if (!res.canceled) showToast(res.error || "Save failed");
   }, [currentItem, showToast]);

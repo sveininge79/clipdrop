@@ -1,12 +1,10 @@
 import React, { useState } from "react";
-import type { RtcDiagnostics } from "./rtc-peer";
 import type { AppConfig, AppSnapshot, SystemCheckReport } from "./types";
 
-type SettingsSection = "general" | "cloud" | "devices" | "notifications" | "health";
+type SettingsSection = "general" | "server" | "devices" | "notifications" | "health";
 
 export interface SettingsPageProps {
   snapshot: AppSnapshot;
-  rtcDiag: RtcDiagnostics;
   onBack: () => void;
   onPatchConfig: (patch: Partial<AppConfig>, feedback?: string) => Promise<void>;
   onSnapshotUpdate: (next: AppSnapshot) => void;
@@ -17,7 +15,6 @@ export interface SettingsPageProps {
 
 export function SettingsPage({
   snapshot,
-  rtcDiag,
   onBack,
   onPatchConfig,
   onSnapshotUpdate,
@@ -25,14 +22,13 @@ export function SettingsPage({
   onOpenWizard,
   onToast,
 }: SettingsPageProps) {
-  const { config, devices, connectionState } = snapshot;
-  const hasCloud = Boolean(config.relayUrl.trim());
+  const { config, devices } = snapshot;
+  const activeUrl = snapshot.pairing.activeBaseUrl || snapshot.localUrl;
   const [section, setSection] = useState<SettingsSection>("general");
   const [deviceNameDraft, setDeviceNameDraft] = useState(config.deviceName);
-  const [relayUrlDraft, setRelayUrlDraft] = useState(config.relayUrl);
-  const [localHttpsUrlDraft, setLocalHttpsUrlDraft] = useState(config.localHttpsUrl || "");
-  const [joinInput, setJoinInput] = useState("");
-  const [joining, setJoining] = useState(false);
+  const [portDraft, setPortDraft] = useState(String(config.serverPort || 47821));
+  const [maxUploadDraft, setMaxUploadDraft] = useState(String(config.maxUploadMb || 250));
+  const [customShareUrlDraft, setCustomShareUrlDraft] = useState(config.customShareUrl || "");
   const [savedNotice, setSavedNotice] = useState("Saved");
   const [systemCheckReport, setSystemCheckReport] = useState<SystemCheckReport | null>(null);
   const [systemChecking, setSystemChecking] = useState(false);
@@ -71,17 +67,20 @@ export function SettingsPage({
       ),
     },
     {
-      id: "cloud",
-      label: "Cloud Relay & Pairing",
+      id: "server",
+      label: "Local Server & Pairing",
       icon: (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+          <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+          <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+          <line x1="12" y1="20" x2="12.01" y2="20" />
         </svg>
       ),
     },
     {
       id: "devices",
-      label: "Paired Devices",
+      label: "Connected Devices",
       badge: devices.length,
       icon: (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -93,7 +92,7 @@ export function SettingsPage({
     },
     {
       id: "notifications",
-      label: "Notifications & Push",
+      label: "Notifications & Hotkeys",
       icon: (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
@@ -261,7 +260,7 @@ export function SettingsPage({
                 <label className="toggle-row">
                   <div>
                     <div className="toggle-title">Low-RAM Tray Mode (destroy window on close)</div>
-                    <div className="muted">Reclaims Chromium memory when closed to tray; keeps sync active</div>
+                    <div className="muted">Reclaims Chromium memory when closed to tray; keeps Local Server active</div>
                   </div>
                   <input
                     type="checkbox"
@@ -290,16 +289,14 @@ export function SettingsPage({
                   <input
                     type="checkbox"
                     checked={Boolean(config.autoSyncClipboard)}
-                    onChange={(e) =>
-                      void savePatch({ autoSyncClipboard: e.target.checked, shareSnips: e.target.checked })
-                    }
+                    onChange={(e) => void savePatch({ autoSyncClipboard: e.target.checked })}
                   />
                 </label>
 
                 <label className="toggle-row">
                   <div>
                     <div className="toggle-title">Windows Explorer "Send to ClipDrop"</div>
-                    <div className="muted">Right-click any file in Explorer to send straight to devices</div>
+                    <div className="muted">Right-click any file in Explorer to send straight to connected devices</div>
                   </div>
                   <input
                     type="checkbox"
@@ -417,36 +414,19 @@ export function SettingsPage({
                 </div>
               </div>
 
-              {/* Cloudflare Relay Quick Card */}
+              {/* Local Server Quick Card */}
               <div className="cc-settings-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <h3>Cloudflare Relay</h3>
-                  <span className={`pill ${hasCloud && connectionState === "connected" ? "pill-green" : "pill-slate"}`}>
-                    • {hasCloud ? (connectionState === "connected" ? "Connected" : connectionState) : "Local-Only"}
+                  <h3>Local Wi-Fi Server</h3>
+                  <span className={`pill ${snapshot.serverRunning ? "pill-green" : "pill-amber"}`}>
+                    ● {snapshot.serverRunning ? `Listening :${snapshot.serverPort}` : "Stopped"}
                   </span>
                 </div>
-                <div className="join-row">
-                  <input
-                    type="url"
-                    className="input"
-                    value={relayUrlDraft}
-                    onChange={(e) => setRelayUrlDraft(e.target.value)}
-                    placeholder="https://clipdrop-relay.<your-subdomain>.workers.dev"
-                  />
-                  <button
-                    className="btn btn-primary"
-                    onClick={() =>
-                      void savePatch(
-                        { relayUrl: relayUrlDraft },
-                        relayUrlDraft.trim() ? "Cloud Relay updated ✓" : "Switched to Local-Only",
-                      )
-                    }
-                  >
-                    Apply
-                  </button>
-                </div>
+                <p className="muted" style={{ margin: 0 }}>
+                  Full-resolution direct transfers over your local network at <code>{activeUrl}</code>. No cloud account required.
+                </p>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onOpenPairModal}>
+                  <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenPairModal}>
                     Show Pairing QR
                   </button>
                   <button
@@ -464,7 +444,7 @@ export function SettingsPage({
               <div className="cc-settings-card">
                 <h3>Help &amp; Documentation</h3>
                 <p className="muted" style={{ margin: 0 }}>
-                  Open the bundled offline illustrated guide for Windows SmartScreen, Free Cloudflare Worker setup, iPhone/iPad Home Screen Push, Android Share Sheet, and troubleshooting.
+                  Open the bundled offline guide for Windows SmartScreen, Local Wi-Fi Firewall setup, iPhone/iPad Home Screen &amp; Shortcut pairing, and troubleshooting.
                 </p>
                 <button className="btn btn-primary" style={{ width: "100%" }} onClick={() => void openGuide()}>
                   Open Setup &amp; Installation Guide
@@ -476,114 +456,171 @@ export function SettingsPage({
             </div>
           )}
 
-          {section === "cloud" && (
+          {section === "server" && (
             <div className="cc-settings-grid">
               <div className="cc-settings-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <h3>Cloudflare Worker Relay</h3>
-                  <span className={`pill ${hasCloud && connectionState === "connected" ? "pill-green" : "pill-slate"}`}>
-                    • {hasCloud ? (connectionState === "connected" ? "Connected" : connectionState) : "Local-Only"}
+                  <h3>Local Server &amp; Pairing</h3>
+                  <span className={`pill ${snapshot.serverRunning ? "pill-green" : "pill-amber"}`}>
+                    ● {snapshot.serverRunning ? `Running on :${snapshot.serverPort}` : "Offline"}
                   </span>
                 </div>
-                <p className="muted" style={{ margin: 0 }}>
-                  Local Wi-Fi server is always active at <code>{snapshot.localUrl}</code>. Add your own free Cloudflare Worker URL to sync over 5G and wake sleeping mobile devices.
-                </p>
-                <div className="join-row">
-                  <input
-                    type="url"
-                    className="input"
-                    value={relayUrlDraft}
-                    onChange={(e) => setRelayUrlDraft(e.target.value)}
-                    placeholder="https://clipdrop-relay.<your-subdomain>.workers.dev"
-                  />
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => void savePatch({ relayUrl: relayUrlDraft }, "Relay URL saved")}
-                  >
-                    Apply
-                  </button>
-                  {hasCloud && (
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        setRelayUrlDraft("");
-                        void savePatch({ relayUrl: "" }, "Switched to Local-Only");
-                      }}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenPairModal}>
-                    Show Pairing QR &amp; PIN
-                  </button>
-                  <button className="btn btn-secondary" onClick={() => void window.clipdrop.reconnect()}>
-                    Reconnect
-                  </button>
-                </div>
 
-                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-                  <label className="field-label">Local HTTPS URL (Optional — Tailscale Serve / mkcert / Proxy)</label>
-                  <p className="muted" style={{ margin: "2px 0 8px", fontSize: 11.5 }}>
-                    Advertised ahead of <code>{snapshot.localUrl}</code> so the <code>https://</code> Home Screen PWA can upload directly over LAN without browser mixed-content blocks.
-                  </p>
+                <div>
+                  <label className="field-label">Server Port (0.0.0.0)</label>
                   <div className="join-row">
                     <input
-                      type="url"
+                      type="number"
+                      min={1024}
+                      max={65535}
                       className="input"
-                      value={localHttpsUrlDraft}
-                      onChange={(e) => setLocalHttpsUrlDraft(e.target.value)}
-                      placeholder="https://my-pc.tailnet.ts.net"
+                      value={portDraft}
+                      onChange={(e) => setPortDraft(e.target.value)}
                     />
                     <button
                       className="btn btn-primary"
-                      onClick={() =>
-                        void savePatch(
-                          { localHttpsUrl: localHttpsUrlDraft },
-                          localHttpsUrlDraft.trim() ? "Local HTTPS URL saved ✓" : "Cleared Local HTTPS URL",
-                        )
-                      }
+                      onClick={() => {
+                        const parsed = Math.floor(Number(portDraft));
+                        if (!Number.isFinite(parsed) || parsed < 1024 || parsed > 65535) {
+                          onToast("Port must be between 1024 and 65535");
+                          return;
+                        }
+                        void savePatch({ serverPort: parsed }, `Local server port set to ${parsed}`);
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="field-label">Max Upload Size (MB, streamed straight to disk)</label>
+                  <div className="join-row">
+                    <input
+                      type="number"
+                      min={10}
+                      max={2048}
+                      className="input"
+                      value={maxUploadDraft}
+                      onChange={(e) => setMaxUploadDraft(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const parsed = Math.floor(Number(maxUploadDraft));
+                        if (!Number.isFinite(parsed) || parsed < 10 || parsed > 2048) {
+                          onToast("Max upload must be 10 – 2048 MB");
+                          return;
+                        }
+                        void savePatch({ maxUploadMb: parsed }, `Max upload set to ${parsed} MB`);
+                      }}
                     >
                       Save
                     </button>
                   </div>
                 </div>
+
+                <div style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                  <label className="toggle-row">
+                    <div>
+                      <div className="toggle-title">
+                        Use Stable <code>.local</code> Address (Recommended)
+                      </div>
+                      <div className="muted">
+                        Uses <code>http://{snapshot.mdnsHostname}:{snapshot.serverPort}</code> so your iPhone Home Screen app &amp; Shortcut keep working even if your PC's Wi-Fi IP changes (no static IP needed).
+                        {snapshot.mdnsActive ? " • Built-in mDNS Active ✓" : " • OS mDNS"}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.useMdnsHostname !== false}
+                      onChange={(e) =>
+                        void savePatch(
+                          { useMdnsHostname: e.target.checked },
+                          e.target.checked
+                            ? `Using stable http://${snapshot.mdnsHostname}:${snapshot.serverPort} ✓`
+                            : "Using direct LAN IPv4 address",
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                  <label className="field-label">Detected LAN IPv4 Address(es)</label>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                    {(snapshot.lanIps.length > 0 ? snapshot.lanIps : ["127.0.0.1"]).map((ip) => {
+                      const url = `http://${ip}:${snapshot.serverPort}`;
+                      return (
+                        <button
+                          key={ip}
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ fontSize: 11.5, padding: "4px 9px" }}
+                          onClick={async () => {
+                            await window.clipdrop.copyText(url);
+                            onToast(`Copied ${url} ✓`);
+                          }}
+                          title="Click to copy URL"
+                        >
+                          {url}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>
+                    mDNS / Local Hostname Hint: <code>{snapshot.localHostnameHint}</code>
+                  </div>
+                </div>
+
+                <div style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                  <label className="field-label">Custom Share / QR URL Override (Optional)</label>
+                  <p className="muted" style={{ margin: "2px 0 8px", fontSize: 11.5 }}>
+                    Override the URL encoded into the Pairing QR code &amp; Shortcut link (for example a static IP, <code>http://my-pc.local:47821</code>, or a local reverse proxy).
+                  </p>
+                  <div className="join-row">
+                    <input
+                      type="url"
+                      className="input"
+                      value={customShareUrlDraft}
+                      onChange={(e) => setCustomShareUrlDraft(e.target.value)}
+                      placeholder={snapshot.localUrl}
+                    />
+                    <button
+                      className="btn btn-primary"
+                      onClick={() =>
+                        void savePatch(
+                          { customShareUrl: customShareUrlDraft },
+                          customShareUrlDraft.trim() ? "Custom Share URL saved ✓" : "Using auto-detected LAN IP",
+                        )
+                      }
+                    >
+                      Save
+                    </button>
+                    {config.customShareUrl && (
+                      <button
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          setCustomShareUrlDraft("");
+                          void savePatch({ customShareUrl: "" }, "Reset to auto-detected LAN IP");
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <button className="btn btn-primary" style={{ width: "100%" }} onClick={onOpenPairModal}>
+                  Show Pairing QR &amp; 6-Char PIN
+                </button>
               </div>
 
               <div className="cc-settings-card">
-                <h3>Join Existing Room / Rotate Room</h3>
+                <h3>Room Credentials</h3>
                 <p className="muted" style={{ margin: 0 }}>
-                  Paste a pairing code from another PC to join its Sync Room, or generate a brand-new private room ID &amp; token.
+                  Rotate to a brand-new private room ID &amp; token at any time (previously paired phones will need to re-scan the QR code or enter a new 6-character PIN).
                 </p>
-                <div className="join-row">
-                  <input
-                    className="input"
-                    value={joinInput}
-                    onChange={(e) => setJoinInput(e.target.value)}
-                    placeholder="clipdrop:eyJyIjo... or pairing link"
-                  />
-                  <button
-                    className="btn btn-primary"
-                    disabled={joining || !joinInput.trim()}
-                    onClick={async () => {
-                      setJoining(true);
-                      try {
-                        const updated = await window.clipdrop.joinRoom(joinInput);
-                        onSnapshotUpdate(updated);
-                        setRelayUrlDraft(updated.config.relayUrl);
-                        setJoinInput("");
-                        onToast("Joined Sync Room ✓");
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : "Invalid pairing code");
-                      } finally {
-                        setJoining(false);
-                      }
-                    }}
-                  >
-                    Join
-                  </button>
-                </div>
                 <button
                   className="btn btn-secondary"
                   onClick={async () => {
@@ -601,7 +638,7 @@ export function SettingsPage({
           {section === "devices" && (
             <div className="cc-settings-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <h3>Paired Devices ({devices.length})</h3>
+                <h3>Connected Devices ({devices.length})</h3>
                 <button className="btn btn-primary" onClick={onOpenPairModal}>
                   Pair New Device
                 </button>
@@ -630,22 +667,10 @@ export function SettingsPage({
                             {d.deviceName} {isSelf ? "(This PC)" : ""}
                           </div>
                           <div className="muted" style={{ fontSize: 11.5 }}>
-                            {d.role === "desktop" ? "Windows PC" : "Mobile / Tablet"} • {isOnline ? "Online" : "Asleep"}
-                            {d.hasPushSubscription ? " • Push Enabled ✓" : ""}
+                            {d.role === "desktop" ? "Windows PC" : "Mobile / Tablet"} • {isOnline ? "Connected on LAN" : "Offline"}
                           </div>
                         </div>
                       </div>
-                      {!isSelf && (
-                        <button
-                          className="btn btn-secondary"
-                          onClick={async () => {
-                            await window.clipdrop.forgetDevice(d.deviceId);
-                            onToast(`Forgot ${d.deviceName}`);
-                          }}
-                        >
-                          × Forget
-                        </button>
-                      )}
                     </div>
                   );
                 })}
@@ -671,32 +696,19 @@ export function SettingsPage({
 
                 <label className="toggle-row">
                   <div>
-                    <div className="toggle-title">Auto-resize Cloud Photos (1080p)</div>
-                    <div className="muted">Cloud Relay (5G) only — Local Wi-Fi always stays full resolution</div>
+                    <div className="toggle-title">Auto-copy received images &amp; text to clipboard</div>
+                    <div className="muted">Instant Ctrl+V when a drop arrives from your phone</div>
                   </div>
                   <input
                     type="checkbox"
-                    checked={config.autoResize1080p}
-                    onChange={(e) => void savePatch({ autoResize1080p: e.target.checked })}
+                    checked={config.autoCopyReceived !== false}
+                    onChange={(e) => void savePatch({ autoCopyReceived: e.target.checked })}
                   />
                 </label>
 
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 4 }}>
                   <span className="muted">Global Toggle Hotkey</span>
                   <code>Ctrl+Shift+Alt+V</code>
-                </div>
-              </div>
-
-              <div className="cc-settings-card">
-                <h3>Mobile Web Push Readiness</h3>
-                <p className="muted" style={{ margin: 0 }}>
-                  When your Cloudflare Relay is configured, ClipDrop automatically sends lock-screen Web Push alerts to sleeping iPhone, iPad, and Android Home Screen PWAs that have enabled Push in Mobile Settings.
-                </p>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Devices with Push enabled:{" "}
-                  <strong style={{ color: "var(--green)" }}>
-                    {devices.filter((d) => d.hasPushSubscription).length}
-                  </strong>
                 </div>
               </div>
             </div>
@@ -706,8 +718,8 @@ export function SettingsPage({
             <div className="cc-settings-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
                 <div>
-                  <h3>System Health Diagnostics</h3>
-                  <div className="muted">Verify Cloudflare Relay, Room WebSocket/SQLite, Local Wi-Fi, Storage &amp; Windows hooks</div>
+                  <h3>System Health &amp; Firewall Check</h3>
+                  <div className="muted">Verify Local HTTP/WS Server, LAN interfaces, Windows Firewall (Private profile), Storage &amp; Explorer hooks</div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button className="btn btn-primary" disabled={systemChecking} onClick={() => void runSystemCheck()}>
@@ -728,40 +740,70 @@ export function SettingsPage({
               </div>
 
               {systemCheckReport && (
-                <div className="diag-list">
-                  {systemCheckReport.checks.map((c) => (
-                    <div key={c.name} className="diag-row">
-                      <span className={`diag-badge diag-${c.status}`}>
-                        {c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕"}
-                      </span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                          {c.name}
-                          {c.latencyMs !== undefined && <span className="muted"> ({c.latencyMs} ms)</span>}
-                        </div>
-                        <div className="muted" style={{ fontSize: 11.5, wordBreak: "break-word" }}>
-                          {c.detail}
+                <>
+                  <div className="diag-list">
+                    {systemCheckReport.checks.map((c) => (
+                      <div key={c.name} className="diag-row">
+                        <span className={`diag-badge diag-${c.status}`}>
+                          {c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕"}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                            {c.name}
+                            {c.latencyMs !== undefined && <span className="muted"> ({c.latencyMs} ms)</span>}
+                          </div>
+                          <div className="muted" style={{ fontSize: 11.5, wordBreak: "break-word" }}>
+                            {c.detail}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
 
-              <div
-                style={{
-                  marginTop: 6,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "#0b0f17",
-                  border: "1px solid var(--border)",
-                  fontFamily: 'Consolas, "Cascadia Code", monospace',
-                  fontSize: 11.5,
-                  color: "var(--muted)",
-                }}
-              >
-                WebRTC LAN: ICE={rtcDiag.iceState} • DC={rtcDiag.dcState} • LAN Peers={snapshot.lanPeerCount} • Step={rtcDiag.lastStep} (tx:{rtcDiag.iceTxCount}/rx:{rtcDiag.iceRxCount})
-              </div>
+                  {systemCheckReport.firewallCommand && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "#0b0f17",
+                        border: "1px solid var(--border)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>
+                          Windows Firewall Rule (Run in Administrator PowerShell if phone cannot reach PC)
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: 11.5 }}
+                          onClick={async () => {
+                            await window.clipdrop.copyText(systemCheckReport.firewallCommand || "");
+                            onToast("PowerShell firewall rule copied ✓");
+                          }}
+                        >
+                          Copy Command
+                        </button>
+                      </div>
+                      <code
+                        style={{
+                          fontFamily: 'Consolas, "Cascadia Code", monospace',
+                          fontSize: 11.5,
+                          color: "#7dd3fc",
+                          wordBreak: "break-all",
+                          userSelect: "text",
+                        }}
+                      >
+                        {systemCheckReport.firewallCommand}
+                      </code>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </main>
@@ -770,8 +812,7 @@ export function SettingsPage({
       {/* Bottom Status Bar */}
       <footer className="cc-statusbar">
         <span>
-          Ready • Local Wi-Fi ({snapshot.localUrl}) •{" "}
-          {hasCloud ? `Cloud Relay (${snapshot.relayVersion ? `v${snapshot.relayVersion}` : connectionState})` : "Local-Only Mode"}
+          {snapshot.serverRunning ? `Ready • Local Server (${activeUrl})` : "Local Server Offline"}
         </span>
         <span>ClipDrop Desktop v{snapshot.appVersion}</span>
       </footer>

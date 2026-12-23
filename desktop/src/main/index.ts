@@ -27,21 +27,15 @@ import {
 import {
   ClipboardHashGuard,
   createLocalTextDrop,
-  processIncomingDrop,
-  processIncomingFileDrop,
   processIncomingTextDrop,
   processLocalClipboardSnip,
+  processStreamedFileDrop,
   recopyHistoryItemToClipboard,
 } from "./image-pipeline";
 import { LocalLanServer } from "./local-server";
-import {
-  generatePairingInfo,
-  normalizeRelayUrl,
-  parsePairingInput,
-  type PairingInfo,
-} from "./pairing";
-import type { DeviceInfo, RelayedDropStartMessage, RtcSignalMessage } from "./protocol";
-import { RelayClient, type ConnectionState } from "./relay-client";
+import { MdnsResponder, getCleanMdnsHostname } from "./mdns-responder";
+import { generatePairingInfo, normalizeBaseUrl, type PairingInfo } from "./pairing";
+import type { DeviceInfo, RelayedDropStartMessage } from "./protocol";
 import { ClipDropStore, type AppConfig, type DropHistoryItem } from "./store";
 import { createTrayIcon, resolveAppIconPath } from "./tray-icon";
 import { ClipDropUpdater, type UpdateState } from "./updater";
@@ -90,23 +84,24 @@ interface DropToastPayload {
 
 interface AppSnapshot {
   config: AppConfig;
-  connectionState: ConnectionState;
-  connectionError?: string;
+  serverRunning: boolean;
+  serverPort: number;
   localUrl: string;
-  lanPeerCount: number;
+  lanIps: string[];
+  localHostnameHint: string | null;
+  mdnsActive: boolean;
+  mdnsHostname: string;
   popoverPinned: boolean;
   explorerContextMenuEnabled: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
-  lastActiveDesktopId: string | null;
   history: DropHistoryItem[];
   pairing: PairingInfo;
   update: UpdateState;
   appVersion: string;
-  relayVersion?: string;
 }
 
-/** Deduplicates incoming drops by dropId across Local Wi-Fi + Cloudflare Relay (2-min TTL). */
+/** Deduplicates incoming drops by dropId (2-min TTL). */
 class DropIdDeduplicator {
   private readonly seen = new Map<string, number>();
   private readonly ttlMs = 120_000;
@@ -129,16 +124,13 @@ let toastWindow: BrowserWindow | null = null;
 let toastWindowReady = false;
 let pendingToastPayload: DropToastPayload | null = null;
 let store: ClipDropStore;
-let relay: RelayClient;
 let localServer: LocalLanServer;
+let mdnsResponder: MdnsResponder | null = null;
 let clipboardWatcher: ClipboardWatcher;
 let updater: ClipDropUpdater;
 const hashGuard = new ClipboardHashGuard();
 const dropDeduper = new DropIdDeduplicator();
-const activeLanPeers = new Set<string>();
 let lastTransferError: string | undefined;
-let relayVersion: string | undefined;
-let lastProbedClipboardUrl = "";
 let isPinned = false;
 let isQuitting = false;
 let isAppReady = false;
@@ -318,15 +310,6 @@ function showWindowsNotification(title: string, body: string, force = false): vo
   }
 }
 
-async function waitForRelayReady(maxWaitMs = 4000): Promise<void> {
-  if (!store?.getConfig().relayUrl) return;
-  const deadline = Date.now() + maxWaitMs;
-  while (Date.now() < deadline) {
-    if (relay?.getState().state === "connected") return;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-}
-
 async function handleSendInvocation(commandLine: string[], workingDirectory?: string): Promise<boolean> {
   const sendPaths = extractSendFilePaths(commandLine, workingDirectory);
   if (sendPaths.length > 0) {
@@ -340,14 +323,6 @@ async function handleSendInvocation(commandLine: string[], workingDirectory?: st
     return true;
   }
   return false;
-}
-
-function resolveAdvertisedLocalUrl(cfg: AppConfig): string | null {
-  const customHttps = (cfg.localHttpsUrl || "").trim().replace(/\/+$/, "");
-  if (customHttps && /^https:\/\//i.test(customHttps)) {
-    return customHttps;
-  }
-  return localServer ? localServer.getLocalUrl() : null;
 }
 
 function syncClipboardWatcherState(cfg: AppConfig): void {
@@ -419,11 +394,32 @@ if (!gotLock) {
         return new Response("Internal Error", { status: 500 });
       }
     });
-    relay = new RelayClient(store.getConfig());
     localServer = new LocalLanServer(
       store.getConfig(),
-      async (meta, bytes) => {
-        return processIncomingDropUnified(meta, bytes, false);
+      {
+        onIncomingStreamedFile: (tempFilePath, sha256, byteLength, meta) =>
+          processIncomingStreamedFileUnified(tempFilePath, sha256, byteLength, meta),
+        onIncomingText: (textBytes, meta) => processIncomingTextUnified(textBytes, meta),
+        getHistory: () => store.getHistory(),
+        findHistoryItem: (id) => store.findHistoryItem(id),
+        deleteHistoryItems: async (ids) => {
+          store.deleteHistoryItems(ids);
+          void broadcastSnapshot();
+        },
+        clearUnpinnedHistory: async () => {
+          const before = store.getHistory();
+          const kept = store.clearHistory();
+          void broadcastSnapshot();
+          return {
+            removedCount: Math.max(0, before.length - kept.length),
+            keptPinnedCount: kept.length,
+          };
+        },
+        togglePinHistoryItem: async (id) => {
+          store.togglePinHistoryItem(id);
+          void broadcastSnapshot();
+          return store.findHistoryItem(id);
+        },
       },
       app.getVersion(),
     );
@@ -432,7 +428,8 @@ if (!gotLock) {
       void broadcastSnapshot();
     });
     await localServer.start();
-    relay.setLocalUrl(resolveAdvertisedLocalUrl(store.getConfig()));
+    mdnsResponder = new MdnsResponder();
+    await mdnsResponder.start();
 
     clipboardWatcher = new ClipboardWatcher(hashGuard, (snip) => {
       handleLocalClipboardSnip(snip);
@@ -443,13 +440,9 @@ if (!gotLock) {
 
     applyAutoStart(store.getConfig().autoStart);
     createSystemTray();
-    wireRelayEvents();
     wirePowerMonitor();
     registerIpcHandlers();
 
-    if (store.getConfig().relayUrl) {
-      relay.start();
-    }
     syncClipboardWatcherState(store.getConfig());
     updater.start();
     updateTrayVisuals();
@@ -459,7 +452,6 @@ if (!gotLock) {
     if (pendingSecondInstanceSends.length > 0) {
       const queued = pendingSecondInstanceSends.splice(0, pendingSecondInstanceSends.length);
       void (async () => {
-        await waitForRelayReady(4000);
         for (const item of queued) {
           await handleSendInvocation(item.commandLine, item.workingDirectory);
         }
@@ -470,10 +462,7 @@ if (!gotLock) {
     const coldSendPaths = extractSendFilePaths(process.argv, process.cwd());
     const hasColdSend = hasSendFlagInArgv(process.argv);
     if (coldSendPaths.length > 0 || hasColdSend) {
-      void (async () => {
-        await waitForRelayReady(4000);
-        await handleSendInvocation(process.argv, process.cwd());
-      })();
+      void handleSendInvocation(process.argv, process.cwd());
     } else if (!store.getConfig().setupCompleted || !store.getConfig().startMinimized) {
       // Open First-Run Setup Wizard automatically on brand-new installs (or if startMinimized is OFF)
       // When startMinimized is ON, skip creating BrowserWindow at boot to keep idle RAM minimal.
@@ -506,8 +495,8 @@ if (!gotLock) {
     }
     updater?.stop();
     clipboardWatcher?.stop();
-    localServer?.stop();
-    relay?.stop();
+    mdnsResponder?.stop();
+    void localServer?.stop();
   });
 }
 
@@ -534,7 +523,6 @@ function destroyPopoverWindow(): void {
     popoverWindow.destroy();
   }
   popoverWindow = null;
-  activeLanPeers.clear();
   updateTrayVisuals();
 }
 
@@ -629,7 +617,6 @@ function createPopoverWindow(showWhenReady = false): void {
   win.on("closed", () => {
     if (popoverWindow === win) {
       popoverWindow = null;
-      activeLanPeers.clear();
       updateTrayVisuals();
     }
   });
@@ -830,8 +817,7 @@ function buildTrayMenu(): Menu {
       type: "checkbox",
       checked: cfg.paused,
       click: (item) => {
-        const updated = store.updateConfig({ paused: item.checked });
-        relay.updateConfig(updated);
+        store.updateConfig({ paused: item.checked });
         updateTrayVisuals();
         void broadcastSnapshot();
       },
@@ -841,20 +827,12 @@ function buildTrayMenu(): Menu {
       type: "checkbox",
       checked: Boolean(cfg.autoSyncClipboard),
       click: (item) => {
-        const updated = store.updateConfig({
-          autoSyncClipboard: item.checked,
-          shareSnips: item.checked,
-        });
+        const updated = store.updateConfig({ autoSyncClipboard: item.checked });
         syncClipboardWatcherState(updated);
-        relay.updateConfig(updated);
         void broadcastSnapshot();
       },
     },
     { type: "separator" },
-    {
-      label: "Reconnect Now",
-      click: () => relay.forceReconnect(store.getConfig()),
-    },
     {
       label: "Quit ClipDrop",
       click: () => {
@@ -914,255 +892,155 @@ function positionPopoverAboveTray(): void {
 function updateTrayVisuals(): void {
   if (!tray) return;
   const cfg = store.getConfig();
-  const { state } = relay.getState();
-  const mergedDevices = getMergedDevices();
-  const onlineCount = mergedDevices.filter((d) => d.online !== false).length;
+  const localUrl = localServer?.getLocalUrl();
+  const onlineCount = getMergedDevices().length;
 
   if (cfg.paused) {
     tray.setImage(createTrayIcon("paused"));
     tray.setToolTip("ClipDrop — Sync Paused");
-  } else if (cfg.relayUrl && state === "connected") {
+  } else if (localUrl) {
     tray.setImage(createTrayIcon("online"));
-    tray.setToolTip(`ClipDrop — Hybrid Online (${onlineCount} online)`);
-  } else if (!cfg.relayUrl && localServer?.getLocalUrl()) {
-    tray.setImage(createTrayIcon("online"));
-    tray.setToolTip(`ClipDrop — Local Wi-Fi Ready (${onlineCount} online)`);
+    tray.setToolTip(`ClipDrop — Local Server Ready (${onlineCount} online)`);
   } else {
     tray.setImage(createTrayIcon("offline"));
-    tray.setToolTip(`ClipDrop — ${state === "connecting" ? "Connecting…" : "Local Wi-Fi Ready"}`);
+    tray.setToolTip("ClipDrop — Starting Local Server…");
   }
-}
-
-const MOBILE_PRESENCE_GRACE_MS = 50_000; // 50s grace period so iOS screen locks / Photos switches don't flicker offline
-const mobileOnlineGraceUntil = new Map<string, number>();
-const mobileGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-function scheduleMobileGraceExpiry(deviceId: string, delayMs: number): void {
-  const existing = mobileGraceTimers.get(deviceId);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(() => {
-    mobileGraceTimers.delete(deviceId);
-    updateTrayVisuals();
-    void broadcastSnapshot();
-  }, delayMs + 250);
-  mobileGraceTimers.set(deviceId, timer);
 }
 
 function getMergedDevices(): DeviceInfo[] {
   const cfg = store.getConfig();
   const now = Date.now();
   const byId = new Map<string, DeviceInfo>();
-  // Always include this PC as online
   byId.set(cfg.deviceId, {
     deviceId: cfg.deviceId,
     deviceName: cfg.deviceName,
     role: "desktop",
     platform: "windows",
     paused: cfg.paused,
-    shareSnips: cfg.shareSnips,
     connectedAt: now,
     lastSeenAt: now,
     online: true,
   });
-  for (const d of relay.getState().devices) {
-    if (d.deviceId === cfg.deviceId) {
-      byId.set(d.deviceId, { ...d, online: true });
-    } else {
-      const isOnline = d.online !== false;
-      if (d.role === "mobile" && isOnline) {
-        mobileOnlineGraceUntil.set(d.deviceId, now + MOBILE_PRESENCE_GRACE_MS);
-      }
-      const graceUntil = d.role === "mobile" ? mobileOnlineGraceUntil.get(d.deviceId) ?? 0 : 0;
-      const inGrace = !isOnline && d.role === "mobile" && now < graceUntil;
-      if (inGrace) {
-        scheduleMobileGraceExpiry(d.deviceId, graceUntil - now);
-      }
-      byId.set(d.deviceId, { ...d, online: isOnline || inGrace });
-    }
-  }
   for (const d of localServer?.getConnectedDevices() ?? []) {
-    if (d.role === "mobile") {
-      mobileOnlineGraceUntil.set(d.deviceId, now + MOBILE_PRESENCE_GRACE_MS);
-    }
-    const existing = byId.get(d.deviceId);
-    if (!existing) {
-      byId.set(d.deviceId, { ...d, online: true });
-    } else if (existing.online === false) {
-      byId.set(d.deviceId, { ...existing, online: true });
-    }
+    byId.set(d.deviceId, { ...d, online: true });
   }
-  // Sort online devices first, then sleeping/offline devices
-  return Array.from(byId.values()).sort((a, b) => {
-    const aOn = a.online !== false ? 1 : 0;
-    const bOn = b.online !== false ? 1 : 0;
-    if (aOn !== bOn) return bOn - aOn;
-    return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
-  });
-}
-
-function wireRelayEvents(): void {
-  relay.on("state", (state: ConnectionState) => {
-    updateTrayVisuals();
-    if (state === "connected" && store.getConfig().relayUrl) {
-      void refreshRelayVersion(store.getConfig().relayUrl);
-    } else if (state !== "connected") {
-      relayVersion = undefined;
-      activeLanPeers.clear();
-    }
-    void broadcastSnapshot();
-  });
-
-  relay.on("rtc-signal", (msg: RtcSignalMessage) => {
-    if (popoverWindow && !popoverWindow.isDestroyed()) {
-      popoverWindow.webContents.send("clipdrop:rtc-signal", msg);
-    }
-  });
-
-  relay.on("presence", () => {
-    updateTrayVisuals();
-    void broadcastSnapshot();
-  });
-
-  relay.on("drop", (meta: RelayedDropStartMessage, bytes: Buffer) => {
-    void processIncomingDropUnified(meta, bytes, true);
-  });
+  return Array.from(byId.values());
 }
 
 const DUPLICATE_SIGNATURE_WINDOW_MS = 3_000;
 const recentDropSignatures = new Map<string, number>();
 
-async function processIncomingDropUnified(
-  meta: RelayedDropStartMessage,
-  bytes: Buffer,
-  fromCloudRelay: boolean,
-): Promise<{ ok: boolean; error?: string }> {
-  const cfg = store.getConfig();
-  if (cfg.paused) {
-    if (fromCloudRelay) relay.sendAck(meta.dropId, "error", "Receiver is paused");
-    return { ok: false, error: "Receiver is paused" };
-  }
-
-  // Hybrid deduplication by dropId, transferId, AND (sourceDevice, filename, byteLength) within 3s:
-  // Blocks duplicate submissions and keeps the larger/full-res Local Wi-Fi copy when both arrive.
-  const transferId = (meta.transferId || meta.dropId || "").trim();
-  if (dropDeduper.checkAndMark(meta.dropId)) {
-    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    return { ok: true };
-  }
+function isDuplicateSignature(fromDeviceName: string, filename: string, byteLength: number): boolean {
   const nowMs = Date.now();
-  const sigKey = `${(meta.fromDeviceName || "").toLowerCase()}|${(meta.filename || "").toLowerCase()}|${bytes.byteLength}`;
+  const sigKey = `${(fromDeviceName || "").toLowerCase()}|${(filename || "").toLowerCase()}|${byteLength}`;
   for (const [k, ts] of recentDropSignatures) {
     if (nowMs - ts > DUPLICATE_SIGNATURE_WINDOW_MS) recentDropSignatures.delete(k);
   }
-  const prevSigTs = recentDropSignatures.get(sigKey);
-  if (prevSigTs !== undefined && nowMs - prevSigTs <= DUPLICATE_SIGNATURE_WINDOW_MS) {
-    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    return { ok: true };
+  const prev = recentDropSignatures.get(sigKey);
+  if (prev !== undefined && nowMs - prev <= DUPLICATE_SIGNATURE_WINDOW_MS) {
+    return true;
   }
   recentDropSignatures.set(sigKey, nowMs);
+  return false;
+}
 
-  const existingByTransfer = transferId ? store.findHistoryByTransferId(transferId) : undefined;
-  let replacingExistingTransfer = false;
-  if (existingByTransfer) {
-    const incomingIsBetter =
-      bytes.byteLength > existingByTransfer.byteLength ||
-      (!fromCloudRelay &&
-        existingByTransfer.transport === "cloud" &&
-        bytes.byteLength >= existingByTransfer.byteLength);
-    if (!incomingIsBetter) {
-      if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-      return { ok: true };
+async function processIncomingStreamedFileUnified(
+  tempFilePath: string,
+  sha256: string,
+  byteLength: number,
+  meta: RelayedDropStartMessage,
+): Promise<{ ok: boolean; item?: DropHistoryItem; deduplicated?: boolean; error?: string }> {
+  const cfg = store.getConfig();
+  if (cfg.paused) {
+    return { ok: false, error: "Receiver is paused" };
+  }
+
+  const transferId = (meta.transferId || meta.dropId || "").trim();
+  const existingByTx = transferId ? store.findHistoryByTransferId(transferId) : undefined;
+  if (existingByTx || dropDeduper.checkAndMark(meta.dropId)) {
+    try {
+      if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+    } catch {
+      // ignore
     }
-    replacingExistingTransfer = true;
+    return { ok: true, item: existingByTx, deduplicated: true };
+  }
+
+  if (isDuplicateSignature(meta.fromDeviceName || "", meta.filename || "", byteLength)) {
+    try {
+      if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+    } catch {
+      // ignore
+    }
+    const recent = store.getHistory()[0];
+    return { ok: true, item: recent, deduplicated: true };
   }
 
   try {
-    const mime = (meta.mimeType || "").toLowerCase();
-    const isText = mime.startsWith("text/");
-    const transportTag: "local" | "cloud" = fromCloudRelay ? "cloud" : "local";
-    const saveItem = (item: DropHistoryItem) => {
-      if (replacingExistingTransfer && transferId) {
-        store.replaceHistoryItemByTransferId(transferId, item);
-      } else {
-        store.addHistoryItem(item);
-      }
-    };
-    if (isText) {
-      const historyItem: DropHistoryItem = {
-        ...processIncomingTextDrop(bytes, meta, hashGuard),
-        transferId: transferId || undefined,
-        transport: transportTag,
-        transportNote: meta.transportNote,
-      };
-      lastTransferError = undefined;
-      saveItem(historyItem);
-      if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-      if (!replacingExistingTransfer) {
-        showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem, true);
-      }
-      void broadcastSnapshot();
-      return { ok: true };
-    }
-
-    const isNonImageFile =
-      mime.length > 0 &&
-      !mime.startsWith("image/") &&
-      mime !== "application/octet-stream";
-
-    if (isNonImageFile) {
-      const historyItem: DropHistoryItem = {
-        ...processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir()),
-        transferId: transferId || undefined,
-        transport: transportTag,
-        transportNote: meta.transportNote,
-      };
-      lastTransferError = undefined;
-      saveItem(historyItem);
-      if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
-      if (!replacingExistingTransfer) {
-        showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem, false);
-      }
-      void broadcastSnapshot();
-      return { ok: true };
-    }
-
-    // Suppress clipboard watcher before & immediately sync read-back hashes after write
     clipboardWatcher.suppressFor(1500);
-    const result = await processIncomingDrop(
-      bytes,
+    const result = await processStreamedFileDrop(
+      tempFilePath,
+      sha256,
+      byteLength,
       meta,
       cfg,
       store.getHistoryImagesDir(),
       hashGuard,
-      fromCloudRelay,
     );
     if (result.copiedToClipboard) {
       clipboardWatcher.syncAfterProgrammaticWrite(1500);
     }
     lastTransferError = undefined;
-    const savedHistoryItem: DropHistoryItem = {
-      ...result.historyItem,
-      transferId: transferId || undefined,
-      transport: transportTag,
-      transportNote: meta.transportNote,
-    };
-    saveItem(savedHistoryItem);
-    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    if (!replacingExistingTransfer) {
-      showDropNotification(
-        cfg,
-        savedHistoryItem.fromDeviceName,
-        "image",
-        savedHistoryItem,
-        result.copiedToClipboard,
-      );
-    }
+    store.addHistoryItem(result.historyItem);
+    showDropNotification(
+      cfg,
+      result.historyItem.fromDeviceName,
+      result.historyItem.kind === "file" ? "file" : "image",
+      result.historyItem,
+      result.copiedToClipboard,
+    );
     void broadcastSnapshot();
-    return { ok: true };
+    return { ok: true, item: result.historyItem };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to process drop";
-    lastTransferError = `Incoming drop failed: ${message}`;
-    if (fromCloudRelay) relay.sendAck(meta.dropId, "error", message);
+    const message = err instanceof Error ? err.message : "Failed to save upload";
+    lastTransferError = `Incoming upload failed: ${message}`;
+    void broadcastSnapshot();
+    return { ok: false, error: message };
+  }
+}
+
+async function processIncomingTextUnified(
+  textBytes: Buffer,
+  meta: RelayedDropStartMessage,
+): Promise<{ ok: boolean; item?: DropHistoryItem; deduplicated?: boolean; error?: string }> {
+  const cfg = store.getConfig();
+  if (cfg.paused) {
+    return { ok: false, error: "Receiver is paused" };
+  }
+
+  const transferId = (meta.transferId || meta.dropId || "").trim();
+  const existingByTx = transferId ? store.findHistoryByTransferId(transferId) : undefined;
+  if (existingByTx || dropDeduper.checkAndMark(meta.dropId)) {
+    return { ok: true, item: existingByTx, deduplicated: true };
+  }
+
+  if (isDuplicateSignature(meta.fromDeviceName || "", meta.filename || "clip.txt", textBytes.byteLength)) {
+    return { ok: true, item: store.getHistory()[0], deduplicated: true };
+  }
+
+  try {
+    const historyItem: DropHistoryItem = {
+      ...processIncomingTextDrop(textBytes, meta, hashGuard),
+      transferId: transferId || undefined,
+    };
+    lastTransferError = undefined;
+    store.addHistoryItem(historyItem);
+    showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem, true);
+    void broadcastSnapshot();
+    return { ok: true, item: historyItem };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to process text";
+    lastTransferError = `Incoming text failed: ${message}`;
     void broadcastSnapshot();
     return { ok: false, error: message };
   }
@@ -1266,24 +1144,7 @@ async function sendFilesFromPaths(
       const dropId = crypto.randomUUID();
       const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
 
-      const dropMeta = {
-        dropId,
-        mimeType,
-        sha256,
-        filename,
-        targetDeviceId: "all",
-        source: "desktop" as const,
-      };
-
-      const localCount = localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
-      const cloudSent = cfg.relayUrl ? relay.sendDrop(rawBytes, dropMeta) : false;
-      const delivered = localCount > 0 || cloudSent;
-      if (delivered) {
-        deliveredCount += 1;
-      }
-
-      // Record in local History (always record, even if nativeImage cannot decode exotic image formats)
-      let addedImageHistory = false;
+      let historyItem: DropHistoryItem | null = null;
       if (mimeType.startsWith("image/")) {
         const img = nativeImage.createFromBuffer(rawBytes);
         if (!img.isEmpty()) {
@@ -1291,14 +1152,15 @@ async function sendFilesFromPaths(
           const thumbW = Math.min(260, Math.max(1, size.width));
           const thumbImg = size.width > thumbW ? img.resize({ width: thumbW }) : img;
           const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
-          const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}.png`);
-          fs.writeFileSync(localFilePath, img.toPNG());
-          store.addHistoryItem({
+          const rawExt = path.extname(filename).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".png";
+          const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}${rawExt}`);
+          fs.writeFileSync(localFilePath, rawBytes);
+          historyItem = {
             id: dropId,
             kind: "image",
             category: "Photos",
             filename,
-            mimeType: "image/png",
+            mimeType,
             width: size.width,
             height: size.height,
             byteLength: rawBytes.byteLength,
@@ -1309,12 +1171,11 @@ async function sendFilesFromPaths(
             savedPath: filePath,
             localFilePath,
             thumbnailDataUrl: `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`,
-          });
-          addedImageHistory = true;
+          };
         }
       }
-      if (!addedImageHistory) {
-        store.addHistoryItem({
+      if (!historyItem) {
+        historyItem = {
           id: dropId,
           kind: "file",
           category: "Files",
@@ -1330,9 +1191,12 @@ async function sendFilesFromPaths(
           savedPath: filePath,
           localFilePath: filePath,
           thumbnailDataUrl: "",
-        });
+        };
       }
 
+      store.addHistoryItem(historyItem);
+      localServer.broadcastItemAdded(historyItem);
+      deliveredCount += 1;
       sentCount += 1;
       emitTransferProgress({
         active: true,
@@ -1361,11 +1225,6 @@ async function sendFilesFromPaths(
   if (errors.length > 0 && sentCount === 0) {
     finalError = errors[0];
     lastTransferError = finalError;
-  } else if (sentCount > 0 && deliveredCount === 0) {
-    finalError = cfg.relayUrl
-      ? `Added ${path.basename(validPaths[0])} to History, but Cloud Relay is disconnected and no local phone is connected.`
-      : `Added ${path.basename(validPaths[0])} to History, but no phone is connected on Local Wi-Fi.`;
-    lastTransferError = finalError;
   } else {
     lastTransferError = undefined;
   }
@@ -1376,18 +1235,9 @@ async function sendFilesFromPaths(
     if (finalError) {
       showWindowsNotification("ClipDrop — Send Issue", finalError, true);
     } else if (deliveredCount > 0) {
-      const others = getMergedDevices().filter((d) => d.deviceId !== cfg.deviceId);
-      const otherOnlineCount = others.filter((d) => d.online !== false).length;
-      const sleepingNames = others.filter((d) => d.online === false).map((d) => d.deviceName);
       const itemLabel =
-        deliveredCount === 1
-          ? path.basename(validPaths[0])
-          : `${deliveredCount} files`;
-      const label =
-        otherOnlineCount === 0 && sleepingNames.length > 0
-          ? `Queued ${itemLabel} for ${sleepingNames.join(", ")} (Asleep — will sync on open) ✓`
-          : `Sent ${itemLabel} to your devices ✓`;
-      showWindowsNotification("ClipDrop", label, true);
+        deliveredCount === 1 ? path.basename(validPaths[0]) : `${deliveredCount} files`;
+      showWindowsNotification("ClipDrop", `Added ${itemLabel} to Local Feed ✓`, true);
     }
   }
 
@@ -1404,19 +1254,7 @@ function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
     store.addHistoryItem(processed.historyItem);
 
     if (!cfg.paused && cfg.autoSyncClipboard) {
-      const dropMeta = {
-        dropId: processed.dropId,
-        mimeType: "image/png",
-        sha256: processed.sha256,
-        filename: processed.historyItem.filename,
-        targetDeviceId: "all",
-        source: "desktop" as const,
-      };
-      const localCount = localServer.broadcastDropToLocalPhones(processed.uploadPng, dropMeta);
-      const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.uploadPng, dropMeta) : false;
-      if (cfg.relayUrl && !cloudSent && localCount === 0) {
-        lastTransferError = "Captured snip locally, but cloud relay is disconnected";
-      }
+      localServer.broadcastItemAdded(processed.historyItem);
     }
 
     void broadcastSnapshot();
@@ -1430,13 +1268,14 @@ function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
 function wirePowerMonitor(): void {
   powerMonitor.on("suspend", () => {
     clipboardWatcher.setSuspended(true);
-    relay.suspend();
     updateTrayVisuals();
   });
 
   powerMonitor.on("resume", () => {
     clipboardWatcher.setSuspended(false);
-    relay.forceReconnect(store.getConfig());
+    mdnsResponder?.announce();
+    updateTrayVisuals();
+    void broadcastSnapshot();
   });
 
   powerMonitor.on("lock-screen", () => {
@@ -1445,9 +1284,6 @@ function wirePowerMonitor(): void {
 
   powerMonitor.on("unlock-screen", () => {
     clipboardWatcher.setSuspended(false);
-    if (relay.getState().state !== "connected") {
-      relay.forceReconnect(store.getConfig());
-    }
   });
 }
 
@@ -1464,25 +1300,28 @@ function applyAutoStart(enabled: boolean): void {
 
 async function buildSnapshot(): Promise<AppSnapshot> {
   const config = store.getConfig();
-  const relayState = relay.getState();
-  const localUrl = localServer?.getLocalUrl() || "http://127.0.0.1:47821";
-  const pairing = await generatePairingInfo(config, localUrl);
+  const port = localServer?.getPort() || config.serverPort || 47821;
+  const localUrl = localServer?.getLocalUrl() || `http://127.0.0.1:${port}`;
+  const mdnsHostname = mdnsResponder?.getHostname() || getCleanMdnsHostname();
+  const mdnsUrl = `http://${mdnsHostname}:${port}`;
+  const pairing = await generatePairingInfo(config, localUrl, mdnsUrl);
   return {
     config,
-    connectionState: relayState.state,
-    connectionError: relayState.error,
+    serverRunning: Boolean(localServer?.getPort()),
+    serverPort: port,
     localUrl,
-    lanPeerCount: activeLanPeers.size,
+    lanIps: localServer ? localServer.getLanIps() : ["127.0.0.1"],
+    localHostnameHint: localServer ? localServer.getLocalHostnameHint() : mdnsUrl,
+    mdnsActive: Boolean(mdnsResponder?.isActive()),
+    mdnsHostname,
     popoverPinned: isPinned,
     explorerContextMenuEnabled: isExplorerContextMenuEnabled(),
     lastTransferError,
     devices: getMergedDevices(),
-    lastActiveDesktopId: relayState.lastActiveDesktopId,
     history: store.getHistory(),
     pairing,
     update: updater ? updater.getState() : { status: "idle" },
     appVersion: app.getVersion(),
-    relayVersion,
   };
 }
 
@@ -1508,25 +1347,20 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:update-config", async (_event, patch: Partial<AppConfig>) => {
+    const prevCfg = store.getConfig();
     const sanitizedPatch: Partial<AppConfig> = { ...patch };
 
-    if (typeof sanitizedPatch.relayUrl === "string") {
-      sanitizedPatch.relayUrl =
-        sanitizedPatch.relayUrl.trim() === "" ? "" : normalizeRelayUrl(sanitizedPatch.relayUrl);
+    if (typeof sanitizedPatch.customShareUrl === "string") {
+      const trimmed = sanitizedPatch.customShareUrl.trim().replace(/\/+$/, "");
+      sanitizedPatch.customShareUrl = trimmed === "" ? "" : normalizeBaseUrl(trimmed);
     }
-    if (typeof sanitizedPatch.localHttpsUrl === "string") {
-      const trimmedHttps = sanitizedPatch.localHttpsUrl.trim().replace(/\/+$/, "");
-      sanitizedPatch.localHttpsUrl =
-        trimmedHttps === ""
-          ? ""
-          : /^https:\/\//i.test(trimmedHttps)
-            ? trimmedHttps
-            : `https://${trimmedHttps.replace(/^http:\/\//i, "")}`;
+    if (typeof sanitizedPatch.serverPort === "number") {
+      const p = Math.round(sanitizedPatch.serverPort);
+      sanitizedPatch.serverPort = p >= 1024 && p <= 65535 ? p : prevCfg.serverPort;
     }
-    if (typeof sanitizedPatch.autoSyncClipboard === "boolean") {
-      sanitizedPatch.shareSnips = sanitizedPatch.autoSyncClipboard;
-    } else if (typeof sanitizedPatch.shareSnips === "boolean") {
-      sanitizedPatch.autoSyncClipboard = sanitizedPatch.shareSnips;
+    if (typeof sanitizedPatch.maxUploadMb === "number") {
+      const m = Math.round(sanitizedPatch.maxUploadMb);
+      sanitizedPatch.maxUploadMb = Math.max(10, Math.min(2048, m));
     }
     if (typeof sanitizedPatch.deviceName === "string") {
       sanitizedPatch.deviceName = sanitizedPatch.deviceName.trim().slice(0, 48) || "Windows PC";
@@ -1539,140 +1373,19 @@ function registerIpcHandlers(): void {
     syncClipboardWatcherState(updated);
 
     localServer.updateConfig(updated);
-    relay.setLocalUrl(resolveAdvertisedLocalUrl(updated));
-    if (updated.relayUrl) {
-      relay.updateConfig(updated);
-    } else {
-      relay.stop();
+    if (updated.serverPort !== prevCfg.serverPort) {
+      await localServer.restart(updated.serverPort);
     }
+    localServer.broadcastPresence();
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
   });
 
-  ipcMain.handle("clipdrop:join-room", async (_event, pairingInput: string) => {
-    const trimmed = pairingInput.trim();
-    const normalizedPin = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    let bundle: { relayUrl: string; roomId: string; token: string };
-
-    if (normalizedPin.length === 6 && /^[A-Z0-9]{6}$/.test(normalizedPin)) {
-      const configuredRelay = (store.getConfig().relayUrl || "").trim();
-      if (!configuredRelay) {
-        throw new Error(
-          "Configure your Cloudflare Relay URL in Settings first, or paste a full pairing code (clipdrop:...).",
-        );
-      }
-      const base = normalizeRelayUrl(configuredRelay);
-      const res = await fetch(`${base}/api/pin/claim`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin: normalizedPin }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        roomId?: string;
-        token?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.roomId || !data.token) {
-        throw new Error(data.error || "PIN invalid or expired");
-      }
-      bundle = { relayUrl: base, roomId: data.roomId, token: data.token };
-    } else {
-      bundle = parsePairingInput(trimmed);
-    }
-
-    const updated = store.updateConfig({
-      relayUrl: bundle.relayUrl,
-      roomId: bundle.roomId,
-      token: bundle.token,
-      setupCompleted: true,
-    });
-    lastTransferError = undefined;
-    localServer.updateConfig(updated);
-    relay.forceReconnect(updated);
-    updateTrayVisuals();
-    const snapshot = await buildSnapshot();
-    void broadcastSnapshot();
-    return snapshot;
-  });
-
-  ipcMain.handle("clipdrop:generate-pin", async (_event, preferLocal?: boolean) => {
-    const cfg = store.getConfig();
-    if (preferLocal || !cfg.relayUrl) {
-      const localPin = localServer.generateLocalPin();
-      return { ok: true, pin: localPin.pin, expiresAt: localPin.expiresAt, mode: "local" as const };
-    }
-    const base = normalizeRelayUrl(cfg.relayUrl);
-    const res = await fetch(`${base}/api/pin`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        "X-Room-Id": cfg.roomId,
-      },
-    });
-    const data = (await res.json()) as {
-      ok?: boolean;
-      pin?: string;
-      expiresAt?: number;
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.pin || !data.expiresAt) {
-      throw new Error(data.error || `Failed to generate PIN (HTTP ${res.status})`);
-    }
-    return { ok: true, pin: data.pin, expiresAt: data.expiresAt, mode: "cloud" as const };
-  });
-
-  ipcMain.handle("clipdrop:verify-relay-url", async (_event, rawUrl: string) => {
-    const normalized = normalizeRelayUrl(rawUrl);
-    const ok = await verifyCloudflareRelayHealth(normalized);
-    if (!ok) {
-      return {
-        ok: false,
-        error: "Could not verify ClipDrop relay at that URL (expected /health -> clipdrop-relay)",
-      };
-    }
-    const updated = store.updateConfig({ relayUrl: normalized });
-    localServer.updateConfig(updated);
-    relay.forceReconnect(updated);
-    updateTrayVisuals();
-    const snapshot = await buildSnapshot();
-    void broadcastSnapshot();
-    return { ok: true, relayUrl: normalized, snapshot };
-  });
-
-  ipcMain.handle("clipdrop:probe-clipboard-relay-url", async () => {
-    const text = clipboard.readText().trim();
-    if (!text || text === lastProbedClipboardUrl) {
-      return { found: false };
-    }
-    // Extract first https:// URL (e.g. https://clipdrop-relay.name.workers.dev)
-    const match = /https:\/\/[a-zA-Z0-9._-]+(?::\d+)?(?:\/[^\s]*)?/i.exec(text);
-    if (!match) return { found: false };
-    let candidate: string;
-    try {
-      const parsed = new URL(match[0]);
-      candidate = parsed.origin;
-    } catch {
-      return { found: false };
-    }
-    lastProbedClipboardUrl = text;
-    const ok = await verifyCloudflareRelayHealth(candidate);
-    if (!ok) return { found: false };
-
-    const updated = store.updateConfig({ relayUrl: candidate });
-    localServer.updateConfig(updated);
-    relay.forceReconnect(updated);
-    updateTrayVisuals();
-    const snapshot = await buildSnapshot();
-    void broadcastSnapshot();
-    return { found: true, relayUrl: candidate, snapshot };
-  });
-
-  ipcMain.handle("clipdrop:reset-clipboard-probe", () => {
-    lastProbedClipboardUrl = clipboard.readText().trim();
-    return { ok: true };
+  ipcMain.handle("clipdrop:generate-pin", async () => {
+    const localPin = localServer.generateLocalPin();
+    return { ok: true, pin: localPin.pin, expiresAt: localPin.expiresAt };
   });
 
   ipcMain.handle("clipdrop:send-clipboard", async () => {
@@ -1683,26 +1396,10 @@ function registerIpcHandlers(): void {
         const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
         clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
         store.addHistoryItem(processed.historyItem);
-        const dropMeta = {
-          dropId: processed.dropId,
-          mimeType: "image/png",
-          sha256: processed.sha256,
-          filename: processed.historyItem.filename,
-          targetDeviceId: "all",
-          source: "desktop" as const,
-        };
-        const localCount = localServer.broadcastDropToLocalPhones(processed.uploadPng, dropMeta);
-        const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.uploadPng, dropMeta) : false;
-        const sent = cloudSent || localCount > 0;
-        lastTransferError = sent
-          ? undefined
-          : cfg.relayUrl
-            ? "Saved to History, but cloud relay is offline"
-            : undefined;
+        localServer.broadcastItemAdded(processed.historyItem);
+        lastTransferError = undefined;
         void broadcastSnapshot();
-        return sent
-          ? { ok: true, kind: "image" }
-          : { ok: true, kind: "image", note: "Saved to History (no phones connected yet)" };
+        return { ok: true, kind: "image" };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to send clipboard image";
         lastTransferError = msg;
@@ -1715,22 +1412,8 @@ function registerIpcHandlers(): void {
     if (text.length > 0) {
       const processed = createLocalTextDrop(text, cfg);
       store.addHistoryItem(processed.historyItem);
-      const dropMeta = {
-        dropId: processed.dropId,
-        mimeType: "text/plain; charset=utf-8",
-        sha256: processed.sha256,
-        filename: "clip.txt",
-        targetDeviceId: "all",
-        source: "desktop" as const,
-      };
-      const localCount = localServer.broadcastDropToLocalPhones(processed.utf8Buffer, dropMeta);
-      const cloudSent = cfg.relayUrl ? relay.sendDrop(processed.utf8Buffer, dropMeta) : false;
-      const sent = cloudSent || localCount > 0;
-      lastTransferError = sent
-        ? undefined
-        : cfg.relayUrl
-          ? "Saved to History, but cloud relay is offline"
-          : undefined;
+      localServer.broadcastItemAdded(processed.historyItem);
+      lastTransferError = undefined;
       void broadcastSnapshot();
       return { ok: true, kind: "text" };
     }
@@ -1762,7 +1445,7 @@ function registerIpcHandlers(): void {
       roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
       token: crypto.randomBytes(24).toString("base64url"),
     });
-    relay.forceReconnect(updated);
+    localServer.updateConfig(updated);
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
@@ -1782,13 +1465,16 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:delete-history-item", async (_event, dropId: string) => {
     store.deleteHistoryItem(dropId);
+    localServer.broadcastItemsDeleted([dropId]);
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
   });
 
   ipcMain.handle("clipdrop:delete-history-items", async (_event, dropIds: string[]) => {
-    store.deleteHistoryItems(Array.isArray(dropIds) ? dropIds : []);
+    const ids = Array.isArray(dropIds) ? dropIds : [];
+    store.deleteHistoryItems(ids);
+    if (ids.length > 0) localServer.broadcastItemsDeleted(ids);
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
@@ -1975,6 +1661,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:toggle-pin-history", async (_event, dropId: string) => {
     store.togglePinHistoryItem(dropId);
+    const updatedItem = store.findHistoryItem(dropId);
+    if (updatedItem) localServer.broadcastItemUpdated(updatedItem);
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
@@ -2002,26 +1690,10 @@ function registerIpcHandlers(): void {
     if (!text) return { ok: false, error: "Enter text or a link first" };
     const cfg = store.getConfig();
     const created = createLocalTextDrop(text, cfg);
-    const meta = {
-      dropId: created.dropId,
-      mimeType: "text/plain; charset=utf-8",
-      sha256: created.sha256,
-      filename: "clip.txt",
-      targetDeviceId: "all",
-      source: "desktop" as const,
-    };
-    const localCount = localServer.broadcastDropToLocalPhones(created.utf8Buffer, meta);
-    const cloudSent = cfg.relayUrl ? relay.sendDrop(created.utf8Buffer, meta) : false;
-    const item = {
-      ...created.historyItem,
-      transport: (localCount > 0 ? "local" : "cloud") as "local" | "cloud",
-    };
-    store.addHistoryItem(item);
+    store.addHistoryItem(created.historyItem);
+    localServer.broadcastItemAdded(created.historyItem);
     void broadcastSnapshot();
-    if (localCount > 0 || cloudSent) {
-      return { ok: true };
-    }
-    return { ok: false, error: "Saved to history, but no Cloud Relay or Local Wi-Fi phone is connected" };
+    return { ok: true };
   });
 
   ipcMain.handle("clipdrop:send-files", async (_event, filePaths: string[]) => {
@@ -2177,53 +1849,37 @@ function registerIpcHandlers(): void {
         const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
         const cleanName = filename || (mimeType === "image/jpeg" ? "annotated.jpg" : "annotated.png");
 
-        const dropMeta = {
-          dropId,
-          mimeType,
-          sha256,
-          filename: cleanName,
-          targetDeviceId: "all",
-          source: "desktop" as const,
-        };
-
-        const localCount = localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
-        const cloudSent = cfg.relayUrl ? relay.sendDrop(rawBytes, dropMeta) : false;
-
-        // Also record the flattened edited image in local Desktop History
         const img = nativeImage.createFromBuffer(rawBytes);
-        if (!img.isEmpty()) {
-          const size = img.getSize();
-          const thumbW = Math.min(260, Math.max(1, size.width));
-          const thumbImg = size.width > thumbW ? img.resize({ width: thumbW }) : img;
-          const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
-          const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}.png`);
-          fs.writeFileSync(localFilePath, img.toPNG());
-          store.addHistoryItem({
-            id: dropId,
-            kind: "image",
-            category: "Photos",
-            filename: cleanName,
-            mimeType,
-            width: size.width,
-            height: size.height,
-            byteLength: rawBytes.byteLength,
-            sha256,
-            fromDeviceName: cfg.deviceName,
-            source: "desktop",
-            createdAt: Date.now(),
-            localFilePath,
-            thumbnailDataUrl: `data:image/png;base64,${thumbImg.toPNG().toString("base64")}`,
-          });
-          void broadcastSnapshot();
-        }
+        const size = img.isEmpty() ? { width: 0, height: 0 } : img.getSize();
+        const thumbW = Math.min(260, Math.max(1, size.width));
+        const thumbImg = !img.isEmpty() && size.width > thumbW ? img.resize({ width: thumbW }) : img;
+        const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+        const ext = mimeType === "image/jpeg" ? ".jpg" : ".png";
+        const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}${ext}`);
+        fs.writeFileSync(localFilePath, rawBytes);
 
-        if (localCount > 0 || cloudSent) {
-          return { ok: true };
-        }
-        return {
-          ok: false,
-          error: "Saved to history, but no Cloud Relay or Local Wi-Fi phone is connected",
+        const item: DropHistoryItem = {
+          id: dropId,
+          kind: "image",
+          category: "Photos",
+          filename: cleanName,
+          mimeType,
+          width: size.width,
+          height: size.height,
+          byteLength: rawBytes.byteLength,
+          sha256,
+          fromDeviceName: cfg.deviceName,
+          source: "desktop",
+          createdAt: Date.now(),
+          localFilePath,
+          thumbnailDataUrl: img.isEmpty()
+            ? ""
+            : `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`,
         };
+        store.addHistoryItem(item);
+        localServer.broadcastItemAdded(item);
+        void broadcastSnapshot();
+        return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : "Send failed" };
       }
@@ -2232,6 +1888,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:clear-history", async () => {
     store.clearHistory();
+    localServer.broadcastHistoryCleared();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;
@@ -2285,18 +1942,12 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
-  ipcMain.handle("clipdrop:reconnect", async () => {
-    relay.forceReconnect(store.getConfig());
-    return { ok: true };
-  });
-
-  ipcMain.handle("clipdrop:forget-device", async (_event, deviceId: string) => {
-    const ok = relay.forgetDevice(deviceId);
-    return { ok };
-  });
-
   ipcMain.handle("clipdrop:run-system-check", async () => {
     const cfg = store.getConfig();
+    const port = localServer?.getPort() || cfg.serverPort || 47821;
+    const localUrl = localServer?.getLocalUrl() || "";
+    const lanIps = localServer ? localServer.getLanIps() : [];
+    const firewallCommand = `New-NetFirewallRule -DisplayName "ClipDrop Local Server" -Direction Inbound -Protocol TCP -LocalPort ${port} -Profile Private -Action Allow`;
     const checks: Array<{
       name: string;
       status: "pass" | "warn" | "fail";
@@ -2304,121 +1955,69 @@ function registerIpcHandlers(): void {
       detail: string;
     }> = [];
 
-    // 1. Cloudflare Relay GET /health
-    if (!cfg.relayUrl.trim()) {
-      checks.push({
-        name: "Cloudflare Relay",
-        status: "warn",
-        detail: "Local-Only Mode (no Cloudflare Relay URL configured)",
-      });
-    } else {
-      const t0 = Date.now();
-      try {
-        const base = normalizeRelayUrl(cfg.relayUrl);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        try {
-          const res = await fetch(`${base}/health`, { signal: controller.signal });
-          const rttMs = Math.max(1, Date.now() - t0);
-          const data = (await res.json()) as { ok?: boolean; version?: string; service?: string };
-          if (res.ok && data.ok) {
-            const verMatch = data.version === app.getVersion();
-            checks.push({
-              name: "Cloudflare Relay",
-              status: verMatch ? "pass" : "warn",
-              latencyMs: rttMs,
-              detail: verMatch
-                ? `Reachable • Worker v${data.version} matches Desktop`
-                : `Reachable • Worker v${data.version || "?"} (Desktop v${app.getVersion()})`,
-            });
-          } else {
-            checks.push({
-              name: "Cloudflare Relay",
-              status: "fail",
-              latencyMs: rttMs,
-              detail: `HTTP ${res.status} from /health`,
-            });
-          }
-        } finally {
-          clearTimeout(timer);
-        }
-      } catch (err) {
-        checks.push({
-          name: "Cloudflare Relay",
-          status: "fail",
-          detail: err instanceof Error ? err.message : "Could not reach relay /health",
-        });
-      }
-    }
-
-    // 2. Room WebSocket & Durable Object (diag:ping -> diag:pong)
-    const mergedDevices = getMergedDevices();
-    const onlineCnt = mergedDevices.filter((d) => d.online !== false).length;
-    const asleepCnt = mergedDevices.filter((d) => d.online === false).length;
-    if (!cfg.relayUrl.trim()) {
-      checks.push({
-        name: "Room WebSocket & DO",
-        status: "warn",
-        detail: `Local-Only Mode • ${onlineCnt} local device(s)`,
-      });
-    } else {
-      const ping = await relay.pingDiagnostics(5000);
-      if (ping.ok) {
-        const pushBit = ping.lastPushStatus ? ` • Last push: ${ping.lastPushStatus}` : "";
-        checks.push({
-          name: "Room WebSocket & DO",
-          status: "pass",
-          latencyMs: ping.rttMs,
-          detail: `Connected • ${onlineCnt} online, ${asleepCnt} asleep • ${ping.historyCount ?? 0} cached drops • VAPID ${ping.vapidReady ? "ready" : "on-demand"}${pushBit}`,
-        });
-      } else {
-        checks.push({
-          name: "Room WebSocket & DO",
-          status: "fail",
-          detail: ping.error || "WebSocket ping failed",
-        });
-      }
-    }
-
-    // 3. Local Wi-Fi Server
-    const localUrl = localServer?.getLocalUrl() || "";
+    // 1. Local HTTP/WS Server & LAN Listening Check
     if (!localUrl) {
       checks.push({
-        name: "Local Wi-Fi Server",
+        name: "Local Server",
         status: "fail",
-        detail: "Local Wi-Fi server is not running",
+        detail: `Local server is not running on port ${port}`,
       });
     } else {
       try {
-        const parsed = new URL(localUrl);
-        const port = parsed.port || "47821";
         const t0 = Date.now();
         const res = await fetch(`http://127.0.0.1:${port}/health`);
         const rttMs = Math.max(1, Date.now() - t0);
         if (res.ok) {
           checks.push({
-            name: "Local Wi-Fi Server",
+            name: "Local Server",
             status: "pass",
             latencyMs: rttMs,
-            detail: `Listening on LAN port ${port}`,
+            detail: `Listening on 0.0.0.0:${port} • LAN IP(s): ${lanIps.join(", ")}`,
           });
         } else {
           checks.push({
-            name: "Local Wi-Fi Server",
+            name: "Local Server",
             status: "fail",
             detail: `Port ${port} returned HTTP ${res.status}`,
           });
         }
       } catch (err) {
         checks.push({
-          name: "Local Wi-Fi Server",
+          name: "Local Server",
           status: "fail",
           detail: err instanceof Error ? err.message : "Local server health check failed",
         });
       }
     }
 
-    // 4. Storage Folders (Photos/, Screenshots/, Files/ writable)
+    // 1.5. Built-in mDNS (.local) Responder Check
+    const mdnsHost = mdnsResponder?.getHostname() || getCleanMdnsHostname();
+    if (mdnsResponder?.isActive()) {
+      checks.push({
+        name: "mDNS (.local) Address",
+        status: "pass",
+        detail: `Active on UDP 5353 — http://${mdnsHost}:${port} resolves automatically even if your LAN IP changes`,
+      });
+    } else {
+      checks.push({
+        name: "mDNS (.local) Address",
+        status: "warn",
+        detail: `UDP 5353 responder inactive (${mdnsResponder?.getLastError() || "OS mDNS fallback"}). Windows 11 native mDNS may still resolve http://${mdnsHost}:${port}.`,
+      });
+    }
+
+    // 2. LAN Reachability & Windows Firewall Guidance
+    const connectedPhones = localServer ? localServer.getConnectedDevices().length : 0;
+    const hasPrivateIp = lanIps.some((ip) => ip !== "127.0.0.1");
+    checks.push({
+      name: "LAN Network & Firewall",
+      status: hasPrivateIp ? "pass" : "warn",
+      detail: hasPrivateIp
+        ? `Private LAN ready (${localUrl}) • ${connectedPhones} connected device(s). If phones cannot reach TCP ${port}, run the Private Firewall PowerShell rule below.`
+        : "Only loopback 127.0.0.1 detected — connect Windows to your Wi-Fi or Ethernet LAN.",
+    });
+
+    // 3. Storage Folders (Photos/, Screenshots/, Files/ writable)
     const folders: Array<{ label: string; dir: string }> = [
       { label: "Photos", dir: cfg.customPhotosFolder || path.join(cfg.saveFolderPath, "Photos") },
       {
@@ -2452,14 +2051,14 @@ function registerIpcHandlers(): void {
       });
     }
 
-    // 5. Windows Integration (Clipboard + Explorer Context Menu)
+    // 4. Windows Integration (Clipboard + Explorer Context Menu)
     try {
       const formats = clipboard.availableFormats();
       const ctxEnabled = isExplorerContextMenuEnabled();
       checks.push({
         name: "Windows Integration",
         status: ctxEnabled ? "pass" : "warn",
-        detail: `Clipboard OK (${formats.length} format(s)) • Explorer "Send to ClipDrop": ${ctxEnabled ? "Registered ✓" : "Not registered (enable above)"}`,
+        detail: `Clipboard OK (${formats.length} format(s)) • Auto-Sync Clipboard: ${cfg.autoSyncClipboard ? "ON" : "OFF (default)"} • Explorer "Send to ClipDrop": ${ctxEnabled ? "Registered ✓" : "Not registered"}`,
       });
     } catch (err) {
       checks.push({
@@ -2473,9 +2072,8 @@ function registerIpcHandlers(): void {
       "ClipDrop Windows Desktop Diagnostic Report",
       `Version: v${app.getVersion()}`,
       `Platform: ${process.platform} (${process.arch})`,
-      `Mode: ${cfg.relayUrl.trim() ? "Hybrid (Local LAN + Cloud Relay)" : "Local-Only"}`,
-      "Relay URL: [REDACTED]",
-      "Room / Token: [REDACTED]",
+      "Mode: Local-Only LAN Server",
+      `Port: ${port}`,
       `Timestamp: ${new Date().toISOString()}`,
       "---",
       ...checks.map((c) => {
@@ -2488,6 +2086,7 @@ function registerIpcHandlers(): void {
     return {
       ok: checks.every((c) => c.status !== "fail"),
       checks,
+      firewallCommand,
       redactedReport: reportLines.join("\n"),
     };
   });
@@ -2513,26 +2112,6 @@ function registerIpcHandlers(): void {
     updater.installNow();
   });
 
-  ipcMain.handle("clipdrop:send-rtc-signal", (_event, msg: RtcSignalMessage) => {
-    relay.sendRtcSignal(msg);
-    return { ok: true };
-  });
-
-  ipcMain.handle("clipdrop:set-lan-peer-status", (_event, peerId: string, open: boolean) => {
-    if (open) activeLanPeers.add(peerId);
-    else activeLanPeers.delete(peerId);
-    updateTrayVisuals();
-    void broadcastSnapshot();
-    return { ok: true };
-  });
-
-  ipcMain.handle(
-    "clipdrop:deliver-lan-drop",
-    async (_event, meta: RelayedDropStartMessage, rawBytes: Uint8Array) => {
-      return processIncomingDropUnified(meta, Buffer.from(rawBytes), false);
-    },
-  );
-
   ipcMain.handle("clipdrop:quit", () => {
     isQuitting = true;
     app.quit();
@@ -2540,47 +2119,7 @@ function registerIpcHandlers(): void {
 }
 
 async function resendHistoryItemToPhone(item: DropHistoryItem): Promise<void> {
-  const cfg = store.getConfig();
-  const newDropId = crypto.randomUUID();
-  try {
-    if (item.kind === "text" && item.textContent) {
-      const bytes = Buffer.from(item.textContent, "utf8");
-      const meta = {
-        dropId: newDropId,
-        mimeType: "text/plain; charset=utf-8",
-        sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-        filename: "clip.txt",
-        targetDeviceId: "all",
-        source: "desktop" as const,
-      };
-      localServer.broadcastDropToLocalPhones(bytes, meta);
-      if (cfg.relayUrl) relay.sendDrop(bytes, meta);
-      return;
-    }
-
-    const sourcePath =
-      item.savedPath && fs.existsSync(item.savedPath) ? item.savedPath : item.localFilePath;
-    if (!sourcePath || !fs.existsSync(sourcePath)) {
-      lastTransferError = "Cannot resend: file no longer exists on disk";
-      void broadcastSnapshot();
-      return;
-    }
-
-    const bytes = fs.readFileSync(sourcePath);
-    const meta = {
-      dropId: newDropId,
-      mimeType: item.mimeType || guessMimeFromPath(sourcePath),
-      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-      filename: item.filename,
-      targetDeviceId: "all",
-      source: "desktop" as const,
-    };
-    localServer.broadcastDropToLocalPhones(bytes, meta);
-    if (cfg.relayUrl) relay.sendDrop(bytes, meta);
-  } catch (err) {
-    lastTransferError = err instanceof Error ? `Resend failed: ${err.message}` : "Resend failed";
-    void broadcastSnapshot();
-  }
+  localServer.broadcastItemAdded(item);
 }
 
 function resolveSetupGuidePath(): string | null {
@@ -2601,49 +2140,4 @@ function resolveSetupGuidePath(): string | null {
     }
   }
   return null;
-}
-
-async function verifyCloudflareRelayHealth(baseUrl: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(`${baseUrl}/health`, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { ok?: boolean; service?: string; version?: string };
-    if (data.ok === true && data.service === "clipdrop-relay") {
-      if (typeof data.version === "string" && data.version) {
-        relayVersion = data.version;
-      }
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function refreshRelayVersion(rawUrl: string): Promise<void> {
-  try {
-    const base = normalizeRelayUrl(rawUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    try {
-      const res = await fetch(`${base}/health`, { method: "GET", signal: controller.signal });
-      if (!res.ok) return;
-      const data = (await res.json()) as { version?: string };
-      if (typeof data.version === "string" && data.version && data.version !== relayVersion) {
-        relayVersion = data.version;
-        void broadcastSnapshot();
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    // ignore
-  }
 }

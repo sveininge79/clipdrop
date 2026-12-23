@@ -11,10 +11,14 @@ export interface AppConfig {
   token: string;
   deviceId: string;
   deviceName: string;
-  /** Optional Cloudflare Worker URL (empty string = Local Wi-Fi Only mode) */
-  relayUrl: string;
-  /** Optional TLS LAN URL (e.g. Tailscale Serve / mkcert / local reverse proxy) advertised ahead of plain http://<ip>:47821 */
-  localHttpsUrl: string;
+  /** Built-in local HTTP/WS server port (default 47821) */
+  serverPort: number;
+  /** Use zero-config mDNS (.local) hostname by default so pairing survives DHCP IP changes */
+  useMdnsHostname: boolean;
+  /** Optional custom share/QR base URL override (e.g. http://my-pc.local:47821 or custom LAN proxy) */
+  customShareUrl: string;
+  /** Maximum upload size in MiB for streamed local uploads (default 250) */
+  maxUploadMb: number;
   /** False on brand-new installs to show the First-Run Setup Wizard */
   setupCompleted: boolean;
   paused: boolean;
@@ -22,13 +26,9 @@ export interface AppConfig {
   autoSyncClipboard: boolean;
   /** One-time migration flag resetting pre-v0.1.30 installs to autoSyncClipboard:false */
   autoSyncClipboardDefaultOffMigrated?: boolean;
-  shareSnips: boolean;
   autoStart: boolean;
   startMinimized: boolean;
   autoCopyReceived: boolean;
-  autoResize1080p: boolean;
-  /** One-time migration flag so pre-v0.1.27 installs reset stale autoResize1080p:true -> false */
-  fullResDefaultMigrated?: boolean;
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
@@ -60,21 +60,16 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
-  transport?: "local" | "cloud";
-  transportNote?: string;
-  wasResized?: boolean;
-  originalByteLength?: number;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
-  /** Local PNG path inside userData/history for instant one-click re-copy */
+  /** Local file path inside userData/history-images (or savedPath) for instant re-copy & download */
   localFilePath: string;
-  /** Small JPEG/PNG data URL for crisp thumbnail rendering in the tray popover */
+  /** Small JPEG data URL for crisp thumbnail rendering in the feed */
   thumbnailDataUrl: string;
 }
 
-const DEFAULT_RELAY_URL = "";
-const MAX_HISTORY_ITEMS = 40;
+const MAX_HISTORY_ITEMS = 100;
 
 export class ClipDropStore {
   private readonly userDataDir: string;
@@ -84,8 +79,8 @@ export class ClipDropStore {
   private config: AppConfig;
   private history: DropHistoryItem[];
 
-  constructor() {
-    this.userDataDir = app.getPath("userData");
+  constructor(customUserDataDir?: string) {
+    this.userDataDir = customUserDataDir || app.getPath("userData");
     this.configPath = path.join(this.userDataDir, "config.json");
     this.historyIndexPath = path.join(this.userDataDir, "history.json");
     this.historyImagesDir = path.join(this.userDataDir, "history-images");
@@ -123,53 +118,32 @@ export class ClipDropStore {
     return this.history.find((h) => h.transferId === transferId || h.id === transferId);
   }
 
-  replaceHistoryItemByTransferId(transferId: string, replacement: DropHistoryItem): DropHistoryItem[] {
-    const existing = this.findHistoryByTransferId(transferId);
-    if (existing) {
-      // Remove smaller/superseded cached & saved files if different from the replacement
-      try {
-        if (
-          existing.localFilePath &&
-          existing.localFilePath !== replacement.localFilePath &&
-          fs.existsSync(existing.localFilePath)
-        ) {
-          fs.unlinkSync(existing.localFilePath);
-        }
-      } catch {
-        // ignore
-      }
-      try {
-        if (
-          existing.savedPath &&
-          existing.savedPath !== replacement.savedPath &&
-          fs.existsSync(existing.savedPath)
-        ) {
-          fs.unlinkSync(existing.savedPath);
-        }
-      } catch {
-        // ignore
-      }
-      this.history = [
-        replacement,
-        ...this.history.filter((h) => h.id !== existing.id && h.id !== replacement.id && h.transferId !== transferId),
-      ];
-      this.saveHistory();
-      return this.getHistory();
-    }
-    return this.addHistoryItem(replacement);
-  }
-
   addHistoryItem(item: DropHistoryItem): DropHistoryItem[] {
-    // Remove duplicate id if any
-    this.history = [item, ...this.history.filter((h) => h.id !== item.id)];
+    this.history = [
+      item,
+      ...this.history.filter(
+        (h) => h.id !== item.id && (!item.transferId || h.transferId !== item.transferId),
+      ),
+    ];
 
-    // Trim beyond MAX_HISTORY_ITEMS and delete evicted local cache files
     if (this.history.length > MAX_HISTORY_ITEMS) {
-      const evicted = this.history.slice(MAX_HISTORY_ITEMS);
-      this.history = this.history.slice(0, MAX_HISTORY_ITEMS);
+      const kept: DropHistoryItem[] = [];
+      const evicted: DropHistoryItem[] = [];
+      for (const h of this.history) {
+        if (kept.length < MAX_HISTORY_ITEMS || h.pinned) {
+          kept.push(h);
+        } else {
+          evicted.push(h);
+        }
+      }
+      this.history = kept;
       for (const old of evicted) {
         try {
-          if (old.localFilePath && fs.existsSync(old.localFilePath)) {
+          if (
+            old.localFilePath &&
+            old.localFilePath !== old.savedPath &&
+            fs.existsSync(old.localFilePath)
+          ) {
             fs.unlinkSync(old.localFilePath);
           }
         } catch {
@@ -190,7 +164,11 @@ export class ClipDropStore {
         continue;
       }
       try {
-        if (item.localFilePath && item.localFilePath !== item.savedPath && fs.existsSync(item.localFilePath)) {
+        if (
+          item.localFilePath &&
+          item.localFilePath !== item.savedPath &&
+          fs.existsSync(item.localFilePath)
+        ) {
           fs.unlinkSync(item.localFilePath);
         }
       } catch {
@@ -237,24 +215,29 @@ export class ClipDropStore {
   }
 
   private loadOrCreateConfig(): AppConfig {
-    const defaultSaveDir = path.join(app.getPath("pictures"), "ClipDrop");
+    let defaultSaveDir = path.join(os.homedir(), "Pictures", "ClipDrop");
+    try {
+      defaultSaveDir = path.join(app.getPath("pictures"), "ClipDrop");
+    } catch {
+      // fallback when running outside Electron (e.g. smoke tests)
+    }
+
     const defaults: AppConfig = {
       roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
       token: crypto.randomBytes(24).toString("base64url"),
       deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
       deviceName: sanitizeHostname(os.hostname()),
-      relayUrl: DEFAULT_RELAY_URL,
-      localHttpsUrl: "",
+      serverPort: 47821,
+      useMdnsHostname: true,
+      customShareUrl: "",
+      maxUploadMb: 250,
       setupCompleted: false,
       paused: false,
       autoSyncClipboard: false,
       autoSyncClipboardDefaultOffMigrated: true,
-      shareSnips: false,
       autoStart: false,
       startMinimized: true,
       autoCopyReceived: true,
-      autoResize1080p: false,
-      fullResDefaultMigrated: true,
       notifications: true,
       saveToFolder: true,
       saveFolderPath: defaultSaveDir,
@@ -274,29 +257,28 @@ export class ClipDropStore {
 
     try {
       const raw = JSON.parse(fs.readFileSync(this.configPath, "utf8")) as Partial<AppConfig>;
-      // Preserve existing installs: if a Cloudflare relay URL was already saved, skip the First-Run Wizard
-      const hasExistingRelay =
-        typeof raw.relayUrl === "string" &&
-        raw.relayUrl.trim().length > 0 &&
-        raw.relayUrl.trim() !== "http://127.0.0.1:8787";
       const migratedAutoSync = raw.autoSyncClipboardDefaultOffMigrated
         ? Boolean(raw.autoSyncClipboard)
         : false;
+      const portNum = Number(raw.serverPort);
+      const maxMb = Number(raw.maxUploadMb);
+
       const merged: AppConfig = {
         ...defaults,
         ...raw,
-        relayUrl:
-          raw.relayUrl === "http://127.0.0.1:8787" ? "" : (raw.relayUrl ?? defaults.relayUrl),
-        localHttpsUrl: typeof raw.localHttpsUrl === "string" ? raw.localHttpsUrl.trim() : "",
-        // One-time migration for existing installs so stale pre-v0.1.27 autoResize1080p:true resets to full-res default
-        autoResize1080p: raw.fullResDefaultMigrated ? Boolean(raw.autoResize1080p) : false,
-        fullResDefaultMigrated: true,
-        // One-time migration for existing installs so background Windows clipboard capture defaults OFF
+        serverPort:
+          Number.isInteger(portNum) && portNum >= 1024 && portNum <= 65535
+            ? portNum
+            : defaults.serverPort,
+        useMdnsHostname: typeof raw.useMdnsHostname === "boolean" ? raw.useMdnsHostname : true,
+        customShareUrl: typeof raw.customShareUrl === "string" ? raw.customShareUrl.trim() : "",
+        maxUploadMb:
+          Number.isFinite(maxMb) && maxMb >= 10 && maxMb <= 2048
+            ? Math.round(maxMb)
+            : defaults.maxUploadMb,
         autoSyncClipboard: migratedAutoSync,
         autoSyncClipboardDefaultOffMigrated: true,
-        shareSnips: migratedAutoSync,
-        setupCompleted:
-          typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : hasExistingRelay,
+        setupCompleted: typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : true,
       };
       this.writeJsonAtomic(this.configPath, merged);
       return merged;
@@ -313,15 +295,15 @@ export class ClipDropStore {
   private loadHistory(): DropHistoryItem[] {
     if (!fs.existsSync(this.historyIndexPath)) return [];
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.historyIndexPath, "utf8")) as DropHistoryItem[];
+      const parsed = JSON.parse(fs.readFileSync(this.historyIndexPath, "utf8")) as unknown;
       if (!Array.isArray(parsed)) return [];
       return parsed.filter(
-        (item) =>
-          item &&
+        (item): item is DropHistoryItem =>
+          Boolean(item) &&
           typeof item.id === "string" &&
           (item.kind === "text" ||
             item.kind === "file" ||
-            (item.localFilePath && fs.existsSync(item.localFilePath))),
+            typeof item.thumbnailDataUrl === "string"),
       );
     } catch {
       return [];
@@ -341,5 +323,5 @@ export class ClipDropStore {
 
 function sanitizeHostname(hostname: string): string {
   const cleaned = hostname.replace(/\.local$/i, "").trim();
-  return (cleaned || "Windows PC").slice(0, 48);
+  return cleaned.slice(0, 32) || "Windows PC";
 }

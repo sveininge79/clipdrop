@@ -1,154 +1,92 @@
 import QRCode from "qrcode";
 import type { AppConfig } from "./store";
 
-export interface PairingBundle {
-  relayUrl: string;
-  roomId: string;
-  token: string;
-}
-
 export interface PairingInfo {
-  mode: "hybrid" | "local";
+  /** Primary URL used for QR, Home Screen PWA, and Shortcut (customShareUrl > .local > IPv4) */
   activeBaseUrl: string;
+  /** Raw LAN IPv4 URL (e.g. http://192.168.1.50:47821) */
   localBaseUrl: string;
+  /** Stable mDNS URL (e.g. http://my-pc.local:47821) if available */
+  mdnsBaseUrl: string | null;
   pwaUrl: string;
-  localPwaUrl: string;
+  ipPwaUrl: string;
   pairingCode: string;
   qrDataUrl: string;
-  localQrDataUrl: string;
+  ipQrDataUrl: string;
   shortcutEndpoint: string;
 }
 
-const ROOM_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
-
-export function normalizeRelayUrl(rawUrl: string): string {
+export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
   const parsed = new URL(trimmed);
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("Relay URL must start with https:// or http://");
+    throw new Error("URL must start with http:// or https://");
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
-export function buildPairingUrl(config: Pick<AppConfig, "relayUrl" | "roomId" | "token">): string {
-  const base = normalizeRelayUrl(config.relayUrl);
-  // Use URL hash fragment (#) so the secret token is never sent in HTTP logs/proxies.
-  return `${base}/#room=${encodeURIComponent(config.roomId)}&token=${encodeURIComponent(config.token)}`;
+export function buildPairingUrl(baseUrl: string, roomId: string, token: string): string {
+  const base = normalizeBaseUrl(baseUrl);
+  // Use URL hash fragment (#) so the secret token is never logged in server/proxy access logs.
+  return `${base}/#room=${encodeURIComponent(roomId)}&token=${encodeURIComponent(token)}`;
 }
 
-export function encodePairingCode(config: Pick<AppConfig, "relayUrl" | "roomId" | "token">): string {
+export function encodePairingCode(baseUrl: string, roomId: string, token: string): string {
   const payload = JSON.stringify({
-    r: normalizeRelayUrl(config.relayUrl),
-    i: config.roomId,
-    t: config.token,
+    r: normalizeBaseUrl(baseUrl),
+    i: roomId,
+    t: token,
   });
   return `clipdrop:${Buffer.from(payload, "utf8").toString("base64url")}`;
-}
-
-export function parsePairingInput(input: string): PairingBundle {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    throw new Error("Paste a ClipDrop pairing code or pairing URL");
-  }
-
-  // Format 1: clipdrop:<base64url JSON>
-  if (trimmed.toLowerCase().startsWith("clipdrop:")) {
-    const encoded = trimmed.slice("clipdrop:".length).trim();
-    let parsed: { r?: string; i?: string; t?: string };
-    try {
-      parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
-        r?: string;
-        i?: string;
-        t?: string;
-      };
-    } catch {
-      throw new Error("Invalid pairing code format");
-    }
-    return validateBundle(parsed.r, parsed.i, parsed.t);
-  }
-
-  // Format 2: Full pairing URL (https://<relay>/#room=<roomId>&token=<token>)
-  try {
-    const url = new URL(trimmed);
-    const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
-    const params = new URLSearchParams(hash || url.search);
-    const roomId = params.get("room") ?? undefined;
-    const token = params.get("token") ?? undefined;
-    const relayUrl = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
-    return validateBundle(relayUrl, roomId, token);
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("Room")) throw err;
-    throw new Error("Unrecognized pairing code. Paste a clipdrop:... code or pairing URL.");
-  }
-}
-
-function validateBundle(
-  relayUrl: string | undefined,
-  roomId: string | undefined,
-  token: string | undefined,
-): PairingBundle {
-  if (!relayUrl) throw new Error("Pairing code is missing relay URL");
-  const normalizedRelay = normalizeRelayUrl(relayUrl);
-  if (!roomId || !ROOM_ID_RE.test(roomId)) {
-    throw new Error("Room ID in pairing code is invalid");
-  }
-  if (!token || token.length < 16 || token.length > 256) {
-    throw new Error("Room token in pairing code is invalid");
-  }
-  return {
-    relayUrl: normalizedRelay,
-    roomId,
-    token,
-  };
 }
 
 export async function generatePairingInfo(
   config: AppConfig,
   localUrl: string,
+  mdnsUrl: string | null = null,
 ): Promise<PairingInfo> {
-  const hasCloud = Boolean(config.relayUrl && config.relayUrl.trim().length > 0);
-  const localBaseUrl = normalizeRelayUrl(localUrl);
-  const activeBaseUrl = hasCloud ? normalizeRelayUrl(config.relayUrl) : localBaseUrl;
+  const localBaseUrl = normalizeBaseUrl(localUrl);
+  const mdnsBaseUrl = mdnsUrl ? normalizeBaseUrl(mdnsUrl) : null;
 
-  const pwaUrl = buildPairingUrl({
-    relayUrl: activeBaseUrl,
-    roomId: config.roomId,
-    token: config.token,
-  });
-  const localPwaUrl = buildPairingUrl({
-    relayUrl: localBaseUrl,
-    roomId: config.roomId,
-    token: config.token,
-  });
-  const pairingCode = encodePairingCode({
-    relayUrl: activeBaseUrl,
-    roomId: config.roomId,
-    token: config.token,
-  });
+  let activeBaseUrl = localBaseUrl;
+  if (config.customShareUrl && config.customShareUrl.trim().length > 0) {
+    try {
+      activeBaseUrl = normalizeBaseUrl(config.customShareUrl);
+    } catch {
+      activeBaseUrl = config.useMdnsHostname !== false && mdnsBaseUrl ? mdnsBaseUrl : localBaseUrl;
+    }
+  } else if (config.useMdnsHostname !== false && mdnsBaseUrl) {
+    activeBaseUrl = mdnsBaseUrl;
+  }
 
-  const qrOptions = {
-    width: 220,
+  const pwaUrl = buildPairingUrl(activeBaseUrl, config.roomId, config.token);
+  const ipPwaUrl = buildPairingUrl(localBaseUrl, config.roomId, config.token);
+  const pairingCode = encodePairingCode(activeBaseUrl, config.roomId, config.token);
+
+  const qrOpts = {
+    width: 240,
     margin: 2,
     color: {
-      dark: "#f1f5f9",
-      light: "#121722",
+      dark: "#0b0f17",
+      light: "#ffffff",
     },
   };
 
-  const [qrDataUrl, localQrDataUrl] = await Promise.all([
-    QRCode.toDataURL(pwaUrl, qrOptions),
-    hasCloud ? QRCode.toDataURL(localPwaUrl, qrOptions) : Promise.resolve(""),
-  ]);
+  const qrDataUrl = await QRCode.toDataURL(pwaUrl, qrOpts);
+  const ipQrDataUrl =
+    ipPwaUrl === pwaUrl ? qrDataUrl : await QRCode.toDataURL(ipPwaUrl, qrOpts);
+
+  const shortcutEndpoint = `${activeBaseUrl}/api/shortcut?room=${encodeURIComponent(config.roomId)}&token=${encodeURIComponent(config.token)}`;
 
   return {
-    mode: hasCloud ? "hybrid" : "local",
     activeBaseUrl,
     localBaseUrl,
+    mdnsBaseUrl,
     pwaUrl,
-    localPwaUrl,
+    ipPwaUrl,
     pairingCode,
     qrDataUrl,
-    localQrDataUrl: hasCloud ? localQrDataUrl : qrDataUrl,
-    shortcutEndpoint: `${activeBaseUrl}/api/drop`,
+    ipQrDataUrl,
+    shortcutEndpoint,
   };
 }

@@ -1,23 +1,17 @@
 <p align="center">
-  <img src="desktop/build/icon.png" alt="ClipDrop Icon" width="96" height="96" />
+  <img src="desktop/build/icon.png" alt="ClipDrop Icon" width="108" height="108" />
 </p>
 
 <h1 align="center">ClipDrop</h1>
 
 <p align="center">
-  <strong>Instant, zero-VPN clipboard, screenshot, photo, file, and link sync across Windows 11, iPhone, iPad, and Android.</strong><br />
-  Drop from your phone straight into your Windows clipboard for instant <code>Ctrl+V</code> — over Local Wi-Fi (full resolution) or your own free Cloudflare Worker (5G / anywhere).
+  <strong>Fast, 100% local-Wi-Fi photo, file, screenshot, and link transfers between your iPhone, iPad, Android, and Windows 11 PC — full original quality, zero cloud accounts, and zero static IP required.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/sveininge79/clipdrop/releases/latest">
-    <img src="https://img.shields.io/badge/Windows%2011-Download%20Installer-0ea5e9?style=for-the-badge&logo=windows" alt="Download Windows Installer" />
+    <img src="https://img.shields.io/github/v/release/sveininge79/clipdrop?label=Latest%20Windows%20Release&color=0ea5e9&style=for-the-badge" alt="Latest Windows Release" />
   </a>
-  &nbsp;
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/sveininge79/clipdrop/tree/main/worker">
-    <img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" />
-  </a>
-  &nbsp;
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT License" />
   </a>
@@ -25,101 +19,93 @@
 
 ---
 
-## Key Features
+## Why ClipDrop?
 
-- **Smart Hybrid Transport (Local Wi-Fi + Cloudflare 5G Relay)** — Automatically establishes a direct **WebRTC Local LAN** DataChannel for full-resolution transfers whenever devices share Wi-Fi, and seamlessly falls back to outbound HTTPS/WSS (port 443) via your private **Cloudflare Worker** when on 5G or restricted networks. Zero VPNs, zero static IPs, zero inbound port forwarding.
-- **24/7 Device Mesh (Windows ↔ iPhone ↔ iPad ↔ Android)** — Sync between any combination of devices in your private room, including iPhone ↔ iPad when your Windows PC is asleep or off. Features a responsive **two-column dashboard on iPad/tablets** and a streamlined dark-mode mobile UI.
-- **Persistent History & Live Delivery Receipts** — Drops are saved locally in **IndexedDB** on mobile/tablet and cached in the Durable Object's **SQLite** room queue so sleeping devices automatically pull missed drops on reopen. Senders see live status flips from **`Queued ✓`** to **`Delivered to <Device> ✓`**.
-- **Lock-Screen Web Push Notifications** — Auto-generates P-256 VAPID keys directly inside your Durable Object's SQLite storage (zero hardcoded secrets) and sends native lock-screen Push Notifications to sleeping iPhone, iPad, and Android Home Screen PWAs.
-- **1-Tap iOS Share Sheet Shortcut & Android Native Share Menu** — Share photos, screenshots, or links directly from iOS Photos/Safari using a single-URL Shortcut (`POST /api/drop?room=...&token=...`) that broadcasts to all devices in your room, or install the Chrome PWA on Android to appear directly in the system **Share** menu.
-- **Native Windows 11 Desktop Experience** —
-  - Incoming images land directly on the Windows clipboard (`Ctrl+V` into AI chats, IDEs, browsers) with HEIC→PNG decoding and duplicate echo-loop protection.
-  - Automatic capture of native `Win+Shift+S` snips to push to your phone/tablet or other PCs.
-  - Custom dark-mode incoming drop popup with live thumbnail preview and quick actions (**View**, **Copy**, **Folder**).
-  - Dedicated resizable `980×740` **Pop-Out Image Viewer** (zoom, pan, rotate, Save As, `Ctrl+C`, Show in Folder, `←`/`→` navigation) and History source filters (**All / From Mobile / From PC**).
-  - Windows Explorer right-click **Send to ClipDrop**, Drag-and-Drop onto the app window, global hotkey (`Ctrl+Shift+Alt+V`), Always-on-Top **Pin**, and categorized auto-save folders (**`Photos/`**, **`Screenshots/`**, **`Files/`**).
-- **System Health Diagnostics & Built-In Offline Setup Guide** — One-click **Run System Check** and **Send Test Push** (with redacted **Copy Diagnostic Report**) in both Desktop and Mobile Settings, plus a complete illustrated offline **Setup & Installation Guide** accessible directly from Desktop Settings.
+Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
 
----
+## Key Features (`v0.2.0`)
 
-## Download & Quick Start
-
-### 1. Install ClipDrop on Windows 11
-Download and run the latest `ClipDrop-Setup-*.exe` from **[GitHub Releases](https://github.com/sveininge79/clipdrop/releases/latest)** (includes automatic updates via `electron-updater`).
-
-> **Windows SmartScreen Note:** Because ClipDrop is an independent open-source build without a commercial code-signing certificate, Windows SmartScreen may prompt on first run. Click **More info → Run anyway** to launch the installer.
-
-### 2. Choose Your Mode
-
-#### Option A: Local-Only Mode (Zero Account, Instant Wi-Fi)
-1. Complete the First-Run Setup Wizard and leave **Cloudflare Relay URL** blank.
-2. Open the **Pair** tab and scan the **Local Wi-Fi QR code** from your iPhone, iPad, or Android on the same Wi-Fi network.
-3. Start dropping full-resolution photos, files, and text immediately.
-
-#### Option B: Free Cloudflare Worker Relay (Works Anywhere on 5G + Web Push)
-Runs on Cloudflare's **Free plan** (SQLite Durable Objects + WebSocket Hibernation = zero idle cost, no credit card required):
-1. Click **[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/sveininge79/clipdrop/tree/main/worker)** — or deploy from your terminal (see [Self-Hosting](#development--self-hosting) below).
-2. Copy your generated `https://clipdrop-relay.<your-subdomain>.workers.dev` URL.
-3. Paste it into ClipDrop Desktop → **Settings → Cloudflare Relay URL** and click **Apply**.
-4. Scan the updated **Cloud QR code** (or enter a 6-character PIN) on your iPhone, iPad, or Android, then **Add to Home Screen** (iOS/iPadOS) or **Install App** (Android) to enable lock-screen Push Notifications.
-
-> **Need step-by-step screenshots?** Open ClipDrop Desktop → **Settings → Open Setup & Installation Guide** to launch the built-in illustrated offline guide in your browser.
+- **100% Local Wi-Fi Server (Full Original Quality):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, configurable) streams raw photos and files up to `250 MB` (configurable) straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
+- **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.
+- **Same-Origin Mobile & Tablet PWA:** Scan the QR code (or enter a 6-character PIN) on iPhone, iPad, or Android to open the responsive dark-mode PWA directly from your PC — with live WebSocket sync, 15s heartbeat, and automatic catch-up on resume.
+- **Modern 3-Column Desktop Command Center:**
+  - Resizable & maximizable dark-mode window with persistent bounds + **Low-RAM Tray Mode** (destroys the Chromium window when closed to the system tray while keeping the local server & mDNS responder active).
+  - Live **Devices** sidebar, **Photos / Files / Links & Text / Pinned Clips** filters, global `Ctrl+F` search, right-hand **Inspector** preview, per-card trashcan, multi-select **`Select`** batch delete, and guarded **`Clear Unpinned`**.
+  - **Auto-Sync Clipboard is OFF by default** — zero background clipboard snooping; only sends when you click **Paste** / **Send**, drop files, or explicitly enable opt-in clipboard watching.
+- **Integrated Technical Photo Editor:**
+  - Open any photo in Normal Split Studio or **Full-Window Mode (`F` / `F11`)** with optional Grid overlay.
+  - Non-destructive vector annotations: Freehand Pen, Highlighter, Rectangle, Ellipse, Straight Line, Plain Text, Smart Arrows, Leader Callouts, Numbered Steps, Magnifier Loupe, Blur/Pixelate, Crop, **Manual CAD Dimension Lines**, and **Manual Angle Tool**.
+- **Organized Local Save Folders & Explorer Integration:**
+  - Automatically sorts drops into `Photos/`, `Screenshots/`, and `Files/` with optional date subfolders (`YYYY-MM`, `YYYY-MM-DD`, or `Flat`).
+  - Right-click any file in Windows Explorer → **Send to ClipDrop** (toggleable in Settings) + Drag-and-Drop onto the app window.
+- **Built-In System Health & Windows Firewall Check:** One-click diagnostics verifying the local server, mDNS (`.local`) responder, LAN interfaces, Windows Firewall (Private profile) with a copyable PowerShell rule, storage write access, and Explorer integration.
+- **iOS Shortcut Support:** One-tap `POST http://<your-pc-name>.local:47821/api/shortcut?room=...&token=...` endpoint for sending directly from the iPhone Share Sheet or Action Button on home Wi-Fi.
 
 ---
 
-## Security & Privacy
+## Quick Start (3 Steps)
 
-- **BYO Private Relay:** Every user deploys their own private Cloudflare Worker. No personal Worker URLs, `account_id`s, room tokens, or VAPID keys are hardcoded anywhere in this repository or in the Windows installer.
-- **Local-Only Credentials:** Your room ID, bearer token, and custom Cloudflare Relay URL are generated and stored strictly locally in `%APPDATA%\ClipDrop\`. Pairing links pass credentials in URL `#hash` fragments so they stay out of standard HTTP proxy logs.
-- **Keep Your QR Code & Drop Link Private:** Treat your Pairing QR code, Pairing Code, and iOS Shortcut Drop Link like a password. If you ever expose a code or replace a device, use **Settings → Generate New Room** on Windows to rotate to a brand-new room ID and token immediately, or use **× Forget** to remove stale devices.
+1. **Install ClipDrop on Windows 11:** Download and run `ClipDrop-Setup-*.exe` from [GitHub Releases](https://github.com/sveininge79/clipdrop/releases/latest) (if Windows SmartScreen appears, click **More info → Run anyway**).
+2. **Allow Private Network Access:** When Windows Firewall prompts, allow ClipDrop on **Private networks** (or run the copyable PowerShell rule in **Settings → System Health**).
+3. **Scan the QR Code on Your Phone:** Click the green **`● Local Server`** pill in the ClipDrop header and scan the **`Stable .local (Recommended)`** QR code with your iPhone, iPad, or Android camera (on the same Wi-Fi). Add it to your Home Screen for 1-tap access.
 
 ---
 
-## Development & Self-Hosting
-
-ClipDrop is organized as a single repository with two **100% self-contained** directories (no npm workspaces and no cross-folder imports) so `worker/` deploys cleanly via Cloudflare Workers GitHub Auto-Deploy (root directory: `worker`) or `wrangler deploy`.
+## Repository Structure
 
 ```text
 clipdrop/
-├── desktop/                # Windows 11 Electron + React + Vite + TypeScript app + NSIS installer
-│   ├── build/              # App icons (icon.ico / icon.png) & NSIS Explorer context-menu script
-│   ├── resources/          # Bundled offline illustrated Setup & Installation Guide (setup-guide.html)
-│   └── src/
-│       ├── main/           # Tray, windows, relay client, local Wi-Fi server, clipboard & storage
-│       ├── preload/        # Sandboxed contextBridge IPC API
-│       └── renderer/       # Main window, Pop-Out Viewer, Setup Wizard, & Dark Drop Toast UI
-└── worker/                 # 100% self-contained Cloudflare Worker + SQLite Durable Objects + PWA
-    ├── wrangler.jsonc      # Free-Tier SQLite DO config (zero hardcoded account_id or secrets)
-    ├── src/                # Worker router, Hibernation RoomDO, Web Push (RFC 8291/8292) & PWA
-    └── scripts/            # 19-check end-to-end relay, push, history sync & receipts test suite
+├── desktop/                  # Active Windows 11 Electron + Vite + React + TypeScript app
+│   ├── src/main/             # Main process, local HTTP/WS server, mDNS responder, same-origin PWA, file pipeline
+│   ├── src/preload/          # Context-isolated IPC bridge
+│   ├── src/renderer/         # 3-column Command Center UI, Photo Editor, Settings, Setup Wizard
+│   ├── resources/            # Bundled offline illustrated Setup Guide (setup-guide.html)
+│   └── scripts/              # Icon generator & local smoke test suite
+└── legacy/
+    └── cloudflare-worker/    # Archived pre-v0.2.0 Cloudflare Worker relay (not part of active build)
 ```
 
-### Cloudflare Worker (`worker/`)
+---
 
-```bash
-cd worker
-npm install
-npx wrangler login        # authenticate once with your free Cloudflare account
-npx wrangler deploy       # deploys to https://clipdrop-relay.<your-subdomain>.workers.dev
-
-# Local development & E2E verification
-npm run dev               # local relay on http://127.0.0.1:8787
-npm run typecheck         # TypeScript check
-npm run test:e2e          # run 19-check E2E test suite against local wrangler dev
-```
-
-### Windows Desktop App (`desktop/`)
+## Local Development
 
 ```bash
 cd desktop
 npm install
-npm run typecheck         # TypeScript check (main + renderer)
-npm run build             # compiles main/preload, Vite renderer & bundles setup-guide.html
-npm run dist:win          # builds desktop/release/ClipDrop-Setup-<version>.exe
+npm run typecheck
+npm run build
+npm start
 ```
+
+### Run the Local Server Smoke Test
+
+Verifies the rendered PWA script syntax, mDNS (`.local`) DNS codec, `/health`, 6-character PIN pairing, a **25 MB full-resolution streamed upload** with exact SHA-256 byte-match verification, `transferId` deduplication, live WebSocket events + heartbeat, pin preservation on clear, and single/multi delete:
+
+```bash
+cd desktop
+npm run build
+node scripts/smoke-test-local.mjs
+```
+
+### Build the Windows NSIS Installer
+
+```bash
+cd desktop
+npm run dist:win
+```
+
+The installer is output to `desktop/release/ClipDrop-Setup-<version>.exe`.
+
+---
+
+## Privacy & Security
+
+- **100% Local:** All photos, files, and clipboard items stay strictly on your local Wi-Fi network.
+- **Private Room Token:** A random per-install `roomId` and `token` are stored locally in `%APPDATA%\ClipDrop\config.json` and can be rotated anytime from **Settings → Local Server & Pairing**.
+- **Zero Hardcoded Credentials:** No personal URLs, IPs, hostnames, or tokens exist anywhere in the repository.
 
 ---
 
 ## License
 
-ClipDrop is open-source software licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)

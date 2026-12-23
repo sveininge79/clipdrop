@@ -1,50 +1,20 @@
-export type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
-
 export type SaveDateGrouping = "month" | "day" | "flat";
-
-export type HistorySourceFilter = "all" | "mobile" | "pc";
-
-export function matchesHistoryFilter(item: DropHistoryItem, filter: HistorySourceFilter): boolean {
-  if (filter === "all") return true;
-  const isDesktop = item.source === "desktop";
-  return filter === "pc" ? isDesktop : !isDesktop;
-}
-
-export function isTabletDeviceName(name?: string): boolean {
-  return /ipad|tablet|\btab\b/i.test(name || "");
-}
-
-export interface DropToastPayload {
-  id: string;
-  kind: "image" | "text" | "file";
-  fromDeviceName: string;
-  filename: string;
-  textPreview?: string;
-  thumbnailDataUrl?: string;
-  copiedToClipboard: boolean;
-  hasSavedFile: boolean;
-}
-
-export interface ViewerSelectPayload {
-  dropId: string;
-  filter?: HistorySourceFilter;
-}
 
 export interface AppConfig {
   roomId: string;
   token: string;
   deviceId: string;
   deviceName: string;
-  relayUrl: string;
-  localHttpsUrl: string;
+  serverPort: number;
+  useMdnsHostname: boolean;
+  customShareUrl: string;
+  maxUploadMb: number;
   setupCompleted: boolean;
   paused: boolean;
   autoSyncClipboard: boolean;
-  shareSnips: boolean;
   autoStart: boolean;
   startMinimized: boolean;
   autoCopyReceived: boolean;
-  autoResize1080p: boolean;
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
@@ -62,26 +32,15 @@ export interface AppConfig {
   lastWindowMaximized?: boolean;
 }
 
-export interface TransferProgress {
-  active: boolean;
-  current: number;
-  total: number;
-  filename: string;
-  percent: number;
-}
-
 export interface DeviceInfo {
   deviceId: string;
   deviceName: string;
   role: "desktop" | "mobile";
   paused: boolean;
-  shareSnips: boolean;
   connectedAt: number;
   lastSeenAt: number;
   online?: boolean;
   platform?: string;
-  hasPushSubscription?: boolean;
-  localUrl?: string;
 }
 
 export interface DropHistoryItem {
@@ -98,10 +57,6 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
-  transport?: "local" | "cloud";
-  transportNote?: string;
-  wasResized?: boolean;
-  originalByteLength?: number;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
@@ -109,15 +64,46 @@ export interface DropHistoryItem {
   thumbnailDataUrl: string;
 }
 
+export interface DropToastPayload {
+  id: string;
+  kind: "image" | "text" | "file";
+  fromDeviceName: string;
+  filename: string;
+  textPreview?: string;
+  thumbnailDataUrl?: string;
+  copiedToClipboard?: boolean;
+  hasSavedFile?: boolean;
+}
+
+export interface TransferProgress {
+  active: boolean;
+  current: number;
+  total: number;
+  filename: string;
+  percent: number;
+}
+
+export type HistorySourceFilter = "all" | "mobile" | "pc";
+
+export function isTabletDeviceName(name: string): boolean {
+  return /ipad|tablet|tab/i.test(name || "");
+}
+
+export function matchesHistoryFilter(item: DropHistoryItem, filter: HistorySourceFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "pc") return item.source === "desktop";
+  return item.source !== "desktop";
+}
+
 export interface PairingInfo {
-  mode: "hybrid" | "local";
   activeBaseUrl: string;
   localBaseUrl: string;
+  mdnsBaseUrl: string | null;
   pwaUrl: string;
-  localPwaUrl: string;
+  ipPwaUrl: string;
   pairingCode: string;
   qrDataUrl: string;
-  localQrDataUrl: string;
+  ipQrDataUrl: string;
   shortcutEndpoint: string;
 }
 
@@ -125,14 +111,6 @@ export interface UpdateState {
   status: "idle" | "checking" | "available" | "downloaded" | "error";
   version?: string;
   message?: string;
-}
-
-export interface RtcSignalMessage {
-  type: "rtc-offer" | "rtc-answer" | "rtc-ice";
-  targetDeviceId: string;
-  sdp?: string;
-  candidate?: unknown;
-  fromDeviceId?: string;
 }
 
 export interface SystemCheckItem {
@@ -145,36 +123,34 @@ export interface SystemCheckItem {
 export interface SystemCheckReport {
   ok: boolean;
   checks: SystemCheckItem[];
+  firewallCommand: string;
   redactedReport: string;
 }
 
 export interface AppSnapshot {
   config: AppConfig;
-  connectionState: ConnectionState;
-  connectionError?: string;
+  serverRunning: boolean;
+  serverPort: number;
   localUrl: string;
-  lanPeerCount: number;
+  lanIps: string[];
+  localHostnameHint: string | null;
+  mdnsActive: boolean;
+  mdnsHostname: string;
   popoverPinned: boolean;
   explorerContextMenuEnabled: boolean;
   lastTransferError?: string;
   devices: DeviceInfo[];
-  lastActiveDesktopId: string | null;
   history: DropHistoryItem[];
   pairing: PairingInfo;
   update: UpdateState;
   appVersion: string;
-  relayVersion?: string;
 }
 
 export interface ClipDropApi {
   getVersion: () => Promise<string>;
   getState: () => Promise<AppSnapshot>;
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
-  joinRoom: (pairingInput: string) => Promise<AppSnapshot>;
-  generatePin: (preferLocal?: boolean) => Promise<{ ok: boolean; pin: string; expiresAt: number; mode?: "local" | "cloud" }>;
-  verifyRelayUrl: (rawUrl: string) => Promise<{ ok: boolean; relayUrl?: string; error?: string; snapshot?: AppSnapshot }>;
-  probeClipboardRelayUrl: () => Promise<{ found: boolean; relayUrl?: string; snapshot?: AppSnapshot }>;
-  resetClipboardProbe: () => Promise<{ ok: boolean }>;
+  generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
   sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
@@ -211,7 +187,7 @@ export interface ClipDropApi {
   getHistoryImageBytes: (
     dropId: string,
   ) => Promise<{ ok: boolean; bytes?: Uint8Array; mimeType?: string; error?: string }>;
-  saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
+  saveHistoryAs: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
   saveImageDataUrl: (
     dataUrl: string,
@@ -230,15 +206,9 @@ export interface ClipDropApi {
   resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: AppSnapshot }>;
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
-  reconnect: () => Promise<{ ok: boolean }>;
-  forgetDevice: (deviceId: string) => Promise<{ ok: boolean }>;
   runSystemCheck: () => Promise<SystemCheckReport>;
   installUpdate: () => Promise<void>;
-  sendRtcSignal: (msg: RtcSignalMessage) => Promise<{ ok: boolean }>;
-  setLanPeerStatus: (peerId: string, open: boolean) => Promise<{ ok: boolean }>;
-  deliverLanDrop: (meta: Record<string, unknown>, bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
-  onRtcSignal: (listener: (msg: RtcSignalMessage) => void) => () => void;
-  onViewerSelect: (listener: (payload: ViewerSelectPayload) => void) => () => void;
+  onViewerSelect: (listener: (payload: { dropId: string; filter?: HistorySourceFilter }) => void) => () => void;
   onTransferProgress: (listener: (progress: TransferProgress) => void) => () => void;
   quit: () => Promise<void>;
   onStateChange: (listener: (snapshot: AppSnapshot) => void) => () => void;

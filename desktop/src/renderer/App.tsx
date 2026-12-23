@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import appIconUrl from "./assets/icon.png";
 import { PhotoEditor } from "./PhotoEditor";
-import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
 import { SettingsPage } from "./SettingsPage";
 import { SetupWizard } from "./SetupWizard";
 import {
@@ -72,7 +71,7 @@ export function App() {
   const [view, setView] = useState<AppView>("feed");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
-  const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
+  const [pairQrMode, setPairQrMode] = useState<"primary" | "ip">("primary");
 
   // Feed filters & selection
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("all");
@@ -113,34 +112,11 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composeInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [rtcDiag, setRtcDiag] = useState<RtcDiagnostics>({
-    iceState: "idle",
-    dcState: "none",
-    lastStep: "waiting for mobile offer",
-    iceRxCount: 0,
-    iceTxCount: 0,
-    peerId: null,
-  });
-  const rtcRef = useRef<DesktopRtcManager | null>(null);
-
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 2400);
-  }, []);
-
-  // WebRTC LAN signaling manager
-  useEffect(() => {
-    const rtc = new DesktopRtcManager((diag) => setRtcDiag(diag));
-    rtcRef.current = rtc;
-    const unsubRtc = window.clipdrop.onRtcSignal((msg) => {
-      void rtc.handleSignal(msg);
-    });
-    return () => {
-      unsubRtc();
-      rtc.closeAll();
-    };
   }, []);
 
   // Initial snapshot & live updates
@@ -156,7 +132,6 @@ export function App() {
     });
     const unsubState = window.clipdrop.onStateChange((next) => {
       setSnapshot(next);
-      rtcRef.current?.setDeviceName(next.config.deviceName);
     });
     const unsubProgress = window.clipdrop.onTransferProgress((prog) => {
       setTransferProgress(prog.active ? prog : null);
@@ -388,9 +363,8 @@ export function App() {
     );
   }
 
-  const hasCloud = Boolean(config.relayUrl.trim());
-  const cloudOnline = hasCloud && snapshot.connectionState === "connected";
-  const localOnline = Boolean(snapshot.localUrl);
+  const localOnline = snapshot.serverRunning && Boolean(snapshot.localUrl);
+  const activeServerUrl = snapshot.pairing.activeBaseUrl || snapshot.localUrl;
 
   const handleFileDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -432,7 +406,7 @@ export function App() {
     setPinError(null);
     setPinLoading(true);
     try {
-      const res = await window.clipdrop.generatePin(pairQrMode === "local");
+      const res = await window.clipdrop.generatePin();
       setPinState({ pin: res.pin, expiresAt: res.expiresAt });
       setNowTick(Date.now());
     } catch (err) {
@@ -460,7 +434,6 @@ export function App() {
       {view === "settings" ? (
         <SettingsPage
           snapshot={snapshot}
-          rtcDiag={rtcDiag}
           onBack={() => setView("feed")}
           onPatchConfig={patchConfig}
           onSnapshotUpdate={setSnapshot}
@@ -562,14 +535,15 @@ export function App() {
               <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
               <strong style={{ fontSize: 15, letterSpacing: "-0.02em" }}>ClipDrop</strong>
               <span className="pill pill-slate">v{snapshot.appVersion}</span>
-              <span className={`pill ${localOnline ? "pill-green" : "pill-slate"}`}>
-                • Local Wi-Fi
-              </span>
-              {hasCloud && (
-                <span className={`pill ${cloudOnline ? "pill-blue" : "pill-amber"}`}>
-                  • Cloud Relay
-                </span>
-              )}
+              <button
+                type="button"
+                className={`pill ${localOnline ? "pill-green" : "pill-amber"}`}
+                onClick={() => setPairModalOpen(true)}
+                title="Click to show Pairing QR & PIN"
+                style={{ cursor: "pointer", border: "none", fontFamily: "inherit" }}
+              >
+                {localOnline ? `● Local Server (${activeServerUrl})` : "● Local Server Offline"}
+              </button>
             </div>
 
             <div className="cc-topbar-center">
@@ -1088,18 +1062,7 @@ export function App() {
                     const isSelected = selectedItem?.id === item.id;
                     const isText = item.kind === "text";
                     const isFile = item.kind === "file";
-                    const transportLabel =
-                      item.transport === "local"
-                        ? "Local Wi-Fi"
-                        : item.transport === "cloud"
-                          ? item.transportNote
-                            ? `Cloud Relay (${item.transportNote})`
-                            : "Cloud Relay"
-                          : hasCloud
-                            ? item.transportNote
-                              ? `Cloud Relay (${item.transportNote})`
-                              : "Cloud Relay"
-                            : "Local Wi-Fi";
+                    const transportLabel = "Local Wi-Fi";
                     return (
                       <div
                         key={item.id}
@@ -1335,12 +1298,7 @@ export function App() {
                     )}
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Size</span>
-                      <span className="cc-meta-val">
-                        {selectedItem.originalByteLength &&
-                        selectedItem.originalByteLength !== selectedItem.byteLength
-                          ? `${formatBytes(selectedItem.originalByteLength)} → ${formatBytes(selectedItem.byteLength)}`
-                          : formatBytes(selectedItem.byteLength)}
-                      </span>
+                      <span className="cc-meta-val">{formatBytes(selectedItem.byteLength)}</span>
                     </div>
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Sent From</span>
@@ -1349,24 +1307,9 @@ export function App() {
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Transport</span>
                       <span className="cc-meta-val">
-                        {(() => {
-                          const qualityTag =
-                            selectedItem.kind === "text" || selectedItem.kind === "file"
-                              ? ""
-                              : selectedItem.wasResized === true
-                                ? " (Resized)"
-                                : selectedItem.wasResized === false
-                                  ? " (Full Res)"
-                                  : "";
-                          if (selectedItem.transport === "local") {
-                            return `Local Wi-Fi${qualityTag}`;
-                          }
-                          if (selectedItem.transport === "cloud" || hasCloud) {
-                            const note = selectedItem.transportNote ? ` • ${selectedItem.transportNote}` : "";
-                            return `Cloud Relay${qualityTag}${note}`;
-                          }
-                          return `Local Wi-Fi${qualityTag}`;
-                        })()}
+                        {selectedItem.kind === "text" || selectedItem.kind === "file"
+                          ? "Local Wi-Fi"
+                          : "Local Wi-Fi (Full Res)"}
                       </span>
                     </div>
                     <div className="cc-meta-row">
@@ -1463,8 +1406,7 @@ export function App() {
           {/* Bottom Status Bar */}
           <footer className="cc-statusbar">
             <span>
-              Ready • Local Wi-Fi ({snapshot.localUrl}) •{" "}
-              {hasCloud ? `Cloud Relay (${snapshot.relayVersion ? `v${snapshot.relayVersion}` : snapshot.connectionState})` : "Local-Only"}
+              {localOnline ? `Ready • Local Server (${activeServerUrl})` : "Local Server Offline"}
             </span>
             <span>ClipDrop v{snapshot.appVersion} • Ctrl+Shift+Alt+V to Toggle</span>
           </footer>
@@ -1476,37 +1418,67 @@ export function App() {
         <div className="cc-modal-backdrop" onClick={() => setPairModalOpen(false)}>
           <div className="cc-modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0, fontSize: 15 }}>Pair New Device</h3>
+              <h3 style={{ margin: 0, fontSize: 15 }}>Pair New Device (Local Wi-Fi)</h3>
               <button className="icon-btn" onClick={() => setPairModalOpen(false)}>
                 ✕
               </button>
             </div>
 
-            {hasCloud && (
+            {snapshot.pairing.activeBaseUrl !== snapshot.pairing.localBaseUrl && (
               <div className="cc-seg-pills" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
                 <button
                   type="button"
                   className={`cc-seg-pill ${pairQrMode === "primary" ? "active" : ""}`}
                   onClick={() => setPairQrMode("primary")}
                 >
-                  Cloud Relay (5G + LAN)
+                  Stable .local (Recommended)
                 </button>
                 <button
                   type="button"
-                  className={`cc-seg-pill ${pairQrMode === "local" ? "active" : ""}`}
-                  onClick={() => setPairQrMode("local")}
+                  className={`cc-seg-pill ${pairQrMode === "ip" ? "active" : ""}`}
+                  onClick={() => setPairQrMode("ip")}
                 >
-                  Local Wi-Fi Direct
+                  Direct IP Fallback
                 </button>
               </div>
             )}
 
             <div style={{ display: "flex", justifyContent: "center", padding: "8px 0" }}>
               <img
-                src={pairQrMode === "local" || !hasCloud ? snapshot.pairing.localQrDataUrl : snapshot.pairing.qrDataUrl}
+                src={pairQrMode === "ip" ? snapshot.pairing.ipQrDataUrl : snapshot.pairing.qrDataUrl}
                 alt="ClipDrop Pairing QR Code"
                 style={{ width: 210, height: 210, borderRadius: 12, background: "#ffffff", padding: 8 }}
               />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "7px 10px",
+                borderRadius: 8,
+                background: "#0a0e16",
+                border: "1px solid var(--border)",
+                fontSize: 11.5,
+              }}
+            >
+              <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {pairQrMode === "ip" ? snapshot.pairing.localBaseUrl : activeServerUrl}
+              </code>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={async () => {
+                  await window.clipdrop.copyText(
+                    pairQrMode === "ip" ? snapshot.pairing.ipPwaUrl : snapshot.pairing.pwaUrl,
+                  );
+                  showToast("Pairing link copied ✓");
+                }}
+              >
+                Copy Link
+              </button>
             </div>
 
             <div style={{ display: "flex", gap: 8 }}>

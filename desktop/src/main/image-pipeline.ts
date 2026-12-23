@@ -165,25 +165,16 @@ export async function processIncomingDrop(
 
   const category = detectImageCategory(meta);
 
-  // Full-resolution over Local Wi-Fi (fromCloudRelay === false) and for Screenshots;
-  // only apply 1080p optimization on Cloud Relay (5G/WAN) photo transfers if explicitly enabled.
-  const initialSize = img.getSize();
-  let desktopResized = false;
-  if (fromCloudRelay && category !== "Screenshots" && config.autoResize1080p && initialSize.width > 1080) {
-    img = img.resize({ width: 1080, quality: "better" });
-    desktopResized = true;
-  }
-
-  const wasResized = Boolean(meta.wasResized || desktopResized);
+  // Local-only v0.2.0: NEVER resize or re-encode incoming photos — always preserve untouched original bytes
   const finalSize = img.getSize();
   const finalPng = img.toPNG();
-  const sha256 = sha256Buffer(finalPng);
+  const sha256 = sha256Buffer(rawBytes);
 
   // Record hash BEFORE writing to clipboard, and read back Windows' re-encoded PNG bytes
   // immediately AFTER writing so ClipboardWatcher never echoes incoming drops as PC snips.
   let copiedToClipboard = false;
   if (config.autoCopyReceived !== false) {
-    hashGuard.remember(sha256);
+    hashGuard.remember(sha256Buffer(finalPng));
     clipboard.writeImage(img);
     copiedToClipboard = true;
     try {
@@ -196,44 +187,42 @@ export async function processIncomingDrop(
     }
   }
 
-  // Save full PNG in app history cache for one-click re-copy & lightbox
+  // Save untouched original bytes (preserve extension)
+  const rawExt = path.extname(meta.filename || "").replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".png";
   const safeId = meta.dropId.replace(/[^a-zA-Z0-9_-]/g, "");
-  const localFilePath = path.join(historyImagesDir, `${safeId}.png`);
-  fs.writeFileSync(localFilePath, finalPng);
-
-  // Categorized auto-save to user-configured storage folder
   let savedPath: string | undefined;
+  let localFilePath = path.join(historyImagesDir, `${safeId}${rawExt}`);
   if (config.saveToFolder && config.saveFolderPath) {
     const targetDir = resolveCategoryFolder(config, category, meta.createdAt);
     fs.mkdirSync(targetDir, { recursive: true });
-    const fileName = buildTimestampedFilename(
-      meta.createdAt,
-      meta.fromDeviceName || "phone",
-      ".png",
-    );
+    const fileName =
+      meta.filename?.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 90) ||
+      buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", rawExt);
     const candidate = ensureUniquePath(path.join(targetDir, fileName));
-    fs.writeFileSync(candidate, finalPng);
+    fs.writeFileSync(candidate, rawBytes);
     savedPath = candidate;
+    localFilePath = candidate;
+  } else {
+    fs.writeFileSync(localFilePath, rawBytes);
   }
 
-  // Build lightweight thumbnail data URL for the tray history grid
+  // Build lightweight thumbnail data URL for the feed
   const thumbWidth = Math.min(260, Math.max(1, finalSize.width));
   const thumbImg = finalSize.width > thumbWidth ? img.resize({ width: thumbWidth }) : img;
   const thumbnailDataUrl = `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`;
 
   const historyItem: DropHistoryItem = {
     id: meta.dropId,
+    transferId: meta.transferId,
     kind: "image",
     category,
-    filename: meta.filename || buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", ".png"),
-    mimeType: "image/png",
+    filename: meta.filename || buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", rawExt),
+    mimeType: meta.mimeType || "image/png",
     width: finalSize.width,
     height: finalSize.height,
     byteLength: rawBytes.byteLength,
-    originalByteLength: meta.originalByteLength ?? rawBytes.byteLength,
-    wasResized,
     sha256,
-    fromDeviceName: meta.fromDeviceName || "iPhone",
+    fromDeviceName: meta.fromDeviceName || "Mobile Device",
     source: meta.source,
     createdAt: meta.createdAt || Date.now(),
     savedPath,
@@ -245,6 +234,138 @@ export async function processIncomingDrop(
     historyItem,
     copiedToClipboard,
   };
+}
+
+function moveFileSafe(srcPath: string, destPath: string): void {
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch {
+    fs.copyFileSync(srcPath, destPath);
+    try {
+      fs.unlinkSync(srcPath);
+    } catch {
+      // ignore temp cleanup
+    }
+  }
+}
+
+/**
+ * Processes a streamed multi-MB upload directly from a temp file on disk with ZERO
+ * re-encoding or full-res downscaling. Moves the exact original bytes into the
+ * configured Save Folder (`Photos/`, `Screenshots/`, `Files/`) and builds a thumbnail.
+ */
+export async function processStreamedFileDrop(
+  tempFilePath: string,
+  sha256: string,
+  byteLength: number,
+  meta: RelayedDropStartMessage,
+  config: AppConfig,
+  historyImagesDir: string,
+  hashGuard: ClipboardHashGuard,
+): Promise<ProcessIncomingDropResult> {
+  const mime = (meta.mimeType || "application/octet-stream").toLowerCase();
+  const isImage =
+    mime.startsWith("image/") ||
+    /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(meta.filename || "");
+
+  const category: "Photos" | "Screenshots" | "Files" = isImage
+    ? detectImageCategory(meta)
+    : "Files";
+
+  const fallbackExt = isImage
+    ? mime.includes("jpeg") || mime.includes("jpg")
+      ? ".jpg"
+      : mime.includes("webp")
+        ? ".webp"
+        : mime.includes("heic")
+          ? ".heic"
+          : ".png"
+    : ".bin";
+  const rawExt =
+    path.extname(meta.filename || "").replace(/[^a-zA-Z0-9.]/g, "").slice(0, 12) || fallbackExt;
+  const cleanName =
+    meta.filename?.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96) ||
+    buildTimestampedFilename(meta.createdAt, meta.fromDeviceName || "phone", rawExt);
+
+  const safeId = meta.dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+  let savedPath: string | undefined;
+  let finalPath: string;
+
+  if (config.saveToFolder && config.saveFolderPath) {
+    const targetDir = resolveCategoryFolder(config, category, meta.createdAt);
+    fs.mkdirSync(targetDir, { recursive: true });
+    finalPath = ensureUniquePath(path.join(targetDir, cleanName));
+    moveFileSafe(tempFilePath, finalPath);
+    savedPath = finalPath;
+  } else {
+    fs.mkdirSync(historyImagesDir, { recursive: true });
+    finalPath = ensureUniquePath(path.join(historyImagesDir, `${safeId}${rawExt}`));
+    moveFileSafe(tempFilePath, finalPath);
+  }
+
+  let width = 0;
+  let height = 0;
+  let thumbnailDataUrl = "";
+  let copiedToClipboard = false;
+
+  if (isImage) {
+    try {
+      let decodeBuf: Buffer | null = null;
+      if (isHeicImage(Buffer.alloc(0), mime, cleanName) || /\.(heic|heif)$/i.test(cleanName)) {
+        const raw = fs.readFileSync(finalPath);
+        const convert = getHeicConvert();
+        decodeBuf = Buffer.from(await convert({ buffer: raw, format: "PNG" }));
+      }
+      const img = decodeBuf
+        ? nativeImage.createFromBuffer(decodeBuf)
+        : nativeImage.createFromPath(finalPath);
+      if (!img.isEmpty()) {
+        const sz = img.getSize();
+        width = sz.width;
+        height = sz.height;
+        const thumbWidth = Math.min(260, Math.max(1, sz.width));
+        const thumbImg = sz.width > thumbWidth ? img.resize({ width: thumbWidth }) : img;
+        thumbnailDataUrl = `data:image/jpeg;base64,${thumbImg.toJPEG(82).toString("base64")}`;
+
+        if (config.autoCopyReceived !== false && byteLength <= 40 * 1024 * 1024) {
+          hashGuard.remember(sha256Buffer(img.toPNG()));
+          clipboard.writeImage(img);
+          copiedToClipboard = true;
+          try {
+            const readBack = clipboard.readImage();
+            if (!readBack.isEmpty()) {
+              hashGuard.remember(sha256Buffer(readBack.toPNG()));
+            }
+          } catch {
+            // ignore transient clipboard lock
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: exact full-res file is still safely saved on disk
+    }
+  }
+
+  const historyItem: DropHistoryItem = {
+    id: meta.dropId,
+    transferId: meta.transferId,
+    kind: isImage ? "image" : "file",
+    category,
+    filename: cleanName,
+    mimeType: meta.mimeType || (isImage ? "image/jpeg" : "application/octet-stream"),
+    width,
+    height,
+    byteLength,
+    sha256,
+    fromDeviceName: meta.fromDeviceName || "Mobile Device",
+    source: meta.source,
+    createdAt: meta.createdAt || Date.now(),
+    savedPath,
+    localFilePath: finalPath,
+    thumbnailDataUrl,
+  };
+
+  return { historyItem, copiedToClipboard };
 }
 
 export function processIncomingFileDrop(
@@ -385,12 +506,7 @@ export function processLocalClipboardSnip(
   config: AppConfig,
   historyImagesDir: string,
 ): ProcessLocalSnipResult {
-  let img = rawImg;
-  const initialSize = img.getSize();
-  if (config.autoResize1080p && initialSize.width > 1080) {
-    img = img.resize({ width: 1080, quality: "better" });
-  }
-
+  const img = rawImg;
   const finalSize = img.getSize();
   const uploadPng = img.toPNG();
   const sha256 = sha256Buffer(uploadPng);
