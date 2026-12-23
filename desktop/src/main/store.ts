@@ -29,8 +29,13 @@ export interface AppConfig {
   customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
   alwaysOnTop: boolean;
+  lowRamTrayMode: boolean;
+  editorFullWindowMode: boolean;
   lastWindowX?: number;
   lastWindowY?: number;
+  lastWindowWidth?: number;
+  lastWindowHeight?: number;
+  lastWindowMaximized?: boolean;
 }
 
 export interface DropHistoryItem {
@@ -46,6 +51,8 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
+  transport?: "local" | "cloud";
+  pinned?: boolean;
   createdAt: number;
   savedPath?: string;
   /** Local PNG path inside userData/history for instant one-click re-copy */
@@ -123,18 +130,29 @@ export class ClipDropStore {
   }
 
   clearHistory(): DropHistoryItem[] {
+    const kept: DropHistoryItem[] = [];
     for (const item of this.history) {
+      if (item.pinned) {
+        kept.push(item);
+        continue;
+      }
       try {
-        if (item.localFilePath && fs.existsSync(item.localFilePath)) {
+        if (item.localFilePath && item.localFilePath !== item.savedPath && fs.existsSync(item.localFilePath)) {
           fs.unlinkSync(item.localFilePath);
         }
       } catch {
         // ignore
       }
     }
-    this.history = [];
+    this.history = kept;
     this.saveHistory();
-    return [];
+    return this.getHistory();
+  }
+
+  togglePinHistoryItem(id: string): DropHistoryItem[] {
+    this.history = this.history.map((h) => (h.id === id ? { ...h, pinned: !h.pinned } : h));
+    this.saveHistory();
+    return this.getHistory();
   }
 
   findHistoryItem(id: string): DropHistoryItem | undefined {
@@ -180,6 +198,8 @@ export class ClipDropStore {
       customScreenshotsFolder: "",
       saveDateGrouping: "month",
       alwaysOnTop: false,
+      lowRamTrayMode: true,
+      editorFullWindowMode: false,
     };
 
     if (!fs.existsSync(this.configPath)) {

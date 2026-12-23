@@ -51,8 +51,13 @@ export interface AppConfig {
   customScreenshotsFolder: string;
   saveDateGrouping: SaveDateGrouping;
   alwaysOnTop: boolean;
+  lowRamTrayMode: boolean;
+  editorFullWindowMode: boolean;
   lastWindowX?: number;
   lastWindowY?: number;
+  lastWindowWidth?: number;
+  lastWindowHeight?: number;
+  lastWindowMaximized?: boolean;
 }
 
 export interface TransferProgress {
@@ -89,6 +94,8 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
+  transport?: "local" | "cloud";
+  pinned?: boolean;
   createdAt: number;
   savedPath?: string;
   localFilePath: string;
@@ -174,6 +181,19 @@ export interface ClipDropApi {
   setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: AppSnapshot }>;
   showHistoryContextMenu: (dropId: string, filter?: HistorySourceFilter) => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  getWindowBoundsState: () => Promise<{
+    maximized: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+  } | null>;
+  setWindowMaximized: (
+    maximized: boolean,
+    restoreBounds?: { x: number; y: number; width: number; height: number },
+  ) => Promise<{ ok: boolean; maximized?: boolean }>;
+  togglePinHistory: (dropId: string) => Promise<AppSnapshot>;
+  pickAndSendFiles: (
+    kind?: "photos" | "files",
+  ) => Promise<{ ok: boolean; canceled?: boolean; sentCount: number; error?: string }>;
+  sendText: (text: string) => Promise<{ ok: boolean; error?: string }>;
   getPendingToast: () => Promise<DropToastPayload | null>;
   dismissToast: () => Promise<{ ok: boolean }>;
   onToastShow: (listener: (payload: DropToastPayload) => void) => () => void;

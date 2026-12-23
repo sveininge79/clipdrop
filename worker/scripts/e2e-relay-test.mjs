@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.25");
+  assert.equal(health.version, "0.1.26");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 

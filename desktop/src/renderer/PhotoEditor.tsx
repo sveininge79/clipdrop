@@ -163,6 +163,10 @@ export interface PhotoEditorProps {
   dropId: string;
   fallbackDataUrl?: string;
   filename: string;
+  backLabel?: string;
+  fullWindowMode?: boolean;
+  onToggleFullWindow?: () => void;
+  targetLabel?: string;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -624,6 +628,7 @@ function drawScene(
   draftAnglePts: Pt[],
   hoverPt: Pt | null,
   activeCropOverlay: RectBox | null,
+  showGrid = false,
 ): void {
   const sx = sourceCrop ? sourceCrop.x : 0;
   const sy = sourceCrop ? sourceCrop.y : 0;
@@ -632,6 +637,25 @@ function drawScene(
 
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
+
+  // Optional subtle reference grid overlay (UI only, never flattened on export)
+  if (showGrid) {
+    const step = Math.max(32, Math.round(Math.max(w, h) / 16));
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+    ctx.lineWidth = Math.max(1, 1 / Math.max(0.25, viewScale));
+    ctx.beginPath();
+    for (let gx = step; gx < w; gx += step) {
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, h);
+    }
+    for (let gy = step; gy < h; gy += step) {
+      ctx.moveTo(0, gy);
+      ctx.lineTo(w, gy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   const baseScale = Math.max(1, Math.min(2.6, Math.max(w, h) / 1100));
 
@@ -1100,6 +1124,10 @@ export function PhotoEditor({
   dropId,
   fallbackDataUrl,
   filename,
+  backLabel = "← Viewer",
+  fullWindowMode = false,
+  onToggleFullWindow,
+  targetLabel,
   onClose,
   onToast,
 }: PhotoEditorProps) {
@@ -1110,6 +1138,7 @@ export function PhotoEditor({
   const [arrowStyle, setArrowStyle] = useState<ArrowStyle>("straight");
   const [loupeZoom, setLoupeZoom] = useState<number>(3);
   const [exportFormat, setExportFormat] = useState<"png" | "jpeg">("png");
+  const [showGrid, setShowGrid] = useState<boolean>(false);
 
   // Immutable undo/redo history (includes crop!)
   const [past, setPast] = useState<EditorStateSnapshot[]>([]);
@@ -1345,6 +1374,7 @@ export function PhotoEditor({
       draftAnglePts,
       hoverPt,
       tool === "crop" ? cropRect : null,
+      showGrid,
     );
   }, [
     canvasSize,
@@ -1357,6 +1387,7 @@ export function PhotoEditor({
     hoverPt,
     tool,
     cropRect,
+    showGrid,
   ]);
 
   const enterCropTool = useCallback(() => {
@@ -1439,6 +1470,15 @@ export function PhotoEditor({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         redo();
+      } else if (
+        onToggleFullWindow &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === "F11" || e.key.toLowerCase() === "f")
+      ) {
+        e.preventDefault();
+        onToggleFullWindow();
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedId && tool !== "crop") {
           e.preventDefault();
@@ -1467,7 +1507,7 @@ export function PhotoEditor({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, selectedId, deleteSelected, editingLabel, pendingCalPx, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
+  }, [undo, redo, onToggleFullWindow, selectedId, deleteSelected, editingLabel, pendingCalPx, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
 
   const screenToImage = useCallback(
     (clientX: number, clientY: number): Pt | null => {
@@ -2225,9 +2265,35 @@ export function PhotoEditor({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 3, flexWrap: "wrap" }}>
-          <button className="btn btn-secondary" onClick={onClose} title="Exit Editor (Esc)">
-            ← Viewer
+          <button className="btn btn-secondary" onClick={onClose} title="Return to Feed (Esc)">
+            {backLabel}
           </button>
+          {onToggleFullWindow && (
+            <button
+              type="button"
+              className={`btn ${fullWindowMode ? "btn-primary" : "btn-secondary"}`}
+              onClick={onToggleFullWindow}
+              title={fullWindowMode ? "Exit Full-Window Mode (F / F11)" : "Full-Window Editor Mode (F / F11)"}
+              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+            >
+              {fullWindowMode ? (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="4 14 10 14 10 20" />
+                  <polyline points="20 10 14 10 14 4" />
+                  <line x1="14" y1="10" x2="21" y2="3" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              )}
+              <span>{fullWindowMode ? "Exit Full Window" : "Full Window"}</span>
+            </button>
+          )}
           <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
           {standardTools.map((t) => {
             const active = tool === t.id;
@@ -2303,8 +2369,24 @@ export function PhotoEditor({
           )}
         </div>
 
-        {/* Export Actions */}
+        {/* Export & Grid Actions */}
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className={`btn ${showGrid ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => setShowGrid((g) => !g)}
+            title="Toggle Reference Grid Overlay"
+            style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 8px" }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+              <line x1="15" y1="3" x2="15" y2="21" />
+              <line x1="3" y1="9" x2="21" y2="9" />
+              <line x1="3" y1="15" x2="21" y2="15" />
+            </svg>
+            Grid
+          </button>
           <select
             className="input"
             value={exportFormat}
@@ -2321,8 +2403,13 @@ export function PhotoEditor({
           <button className="btn btn-secondary" disabled={exporting || !canvasSize} onClick={() => void handleExportSave()}>
             Save As…
           </button>
-          <button className="btn btn-secondary" disabled={exporting || !canvasSize} onClick={() => void handleExportSend()}>
-            Send
+          <button
+            className="btn btn-secondary"
+            disabled={exporting || !canvasSize}
+            onClick={() => void handleExportSend()}
+            title={targetLabel ? `Send to ${targetLabel}` : "Send to Devices"}
+          >
+            {targetLabel ? `Send to ${targetLabel}` : "Send"}
           </button>
         </div>
       </div>

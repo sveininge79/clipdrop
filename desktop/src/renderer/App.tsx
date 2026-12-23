@@ -1,50 +1,111 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import appIconUrl from "./assets/icon.png";
+import { PhotoEditor } from "./PhotoEditor";
 import { DesktopRtcManager, type RtcDiagnostics } from "./rtc-peer";
+import { SettingsPage } from "./SettingsPage";
 import { SetupWizard } from "./SetupWizard";
 import {
   isTabletDeviceName,
-  matchesHistoryFilter,
   type AppConfig,
   type AppSnapshot,
   type DropHistoryItem,
-  type HistorySourceFilter,
-  type SystemCheckReport,
   type TransferProgress,
 } from "./types";
 
-function TabletIcon() {
+type AppView = "feed" | "editor" | "settings";
+type DirectionFilter = "all" | "sent" | "received";
+type KindFilter = "all" | "photos" | "files" | "text" | "pinned";
+
+function isHttpUrl(str?: string): boolean {
+  if (!str) return false;
+  try {
+    const u = new URL(str.trim());
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function DeviceSvg({ role, name }: { role: "desktop" | "mobile"; name: string }) {
+  if (role === "desktop") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+        <line x1="8" y1="21" x2="16" y2="21" />
+        <line x1="12" y1="17" x2="12" y2="21" />
+      </svg>
+    );
+  }
+  if (isTabletDeviceName(name)) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
+        <line x1="12" y1="18" x2="12.01" y2="18" />
+      </svg>
+    );
+  }
   return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      style={{ verticalAlign: "-1.5px", marginRight: 2 }}
-      aria-hidden="true"
-    >
-      <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="6" y="2" width="12" height="20" rx="2" ry="2" />
       <line x1="12" y1="18" x2="12.01" y2="18" />
     </svg>
   );
 }
 
-type Tab = "history" | "pair" | "settings";
-
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [tab, setTab] = useState<Tab>("history");
-  const [historyFilter, setHistoryFilter] = useState<HistorySourceFilter>("all");
+  const [view, setView] = useState<AppView>("feed");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
   const [pairQrMode, setPairQrMode] = useState<"primary" | "local">("primary");
-  const [toast, setToast] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Feed filters & selection
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("all");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  const [dirFilter, setDirFilter] = useState<DirectionFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedItemId, setSelectedItemId] = useState<string>("");
+  const [inspectorImgFailed, setInspectorImgFailed] = useState(false);
+
+  // Compose state
+  const [composeText, setComposeText] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
   const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
+
+  // Integrated Photo Editor state
+  const [editorItemId, setEditorItemId] = useState<string>("");
+  const [editorFullWindow, setEditorFullWindow] = useState<boolean>(false);
+  const [editorStripCollapsed, setEditorStripCollapsed] = useState<boolean>(false);
+  const savedWindowStateRef = useRef<{
+    maximized: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+  } | null>(null);
+
+  // Pairing PIN modal state
+  const [pinState, setPinState] = useState<{ pin: string; expiresAt: number } | null>(null);
+  const [pinLoading, setPinLoading] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  const [toast, setToast] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const composeInputRef = useRef<HTMLInputElement | null>(null);
+
   const [rtcDiag, setRtcDiag] = useState<RtcDiagnostics>({
     iceState: "idle",
     dcState: "none",
@@ -55,6 +116,14 @@ export function App() {
   });
   const rtcRef = useRef<DesktopRtcManager | null>(null);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 2400);
+  }, []);
+
+  // WebRTC LAN signaling manager
   useEffect(() => {
     const rtc = new DesktopRtcManager((diag) => setRtcDiag(diag));
     rtcRef.current = rtc;
@@ -67,44 +136,18 @@ export function App() {
     };
   }, []);
 
-  // Pair tab state
-  const [joinInput, setJoinInput] = useState("");
-  const [joinError, setJoinError] = useState<string | null>(null);
-  const [joining, setJoining] = useState(false);
-  const [pinState, setPinState] = useState<{ pin: string; expiresAt: number } | null>(null);
-  const [pinLoading, setPinLoading] = useState(false);
-  const [pinError, setPinError] = useState<string | null>(null);
-  const [nowTick, setNowTick] = useState(Date.now());
-
-  useEffect(() => {
-    if (!pinState) return;
-    const t = setInterval(() => {
-      const now = Date.now();
-      setNowTick(now);
-      if (now >= pinState.expiresAt) {
-        setPinState(null);
-      }
-    }, 1000);
-    return () => clearInterval(t);
-  }, [pinState]);
-
-  // Settings draft state
-  const [deviceNameDraft, setDeviceNameDraft] = useState("");
-  const [relayUrlDraft, setRelayUrlDraft] = useState("");
-  const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [systemCheckReport, setSystemCheckReport] = useState<SystemCheckReport | null>(null);
-  const [systemChecking, setSystemChecking] = useState(false);
-
+  // Initial snapshot & live updates
   useEffect(() => {
     let active = true;
-    window.clipdrop.getState().then((initial) => {
+    void window.clipdrop.getState().then((initial) => {
       if (!active) return;
       setSnapshot(initial);
-      setDeviceNameDraft(initial.config.deviceName);
-      setRelayUrlDraft(initial.config.relayUrl);
+      setEditorFullWindow(Boolean(initial.config.editorFullWindowMode));
+      if (initial.history.length > 0) {
+        setSelectedItemId(initial.history[0].id);
+      }
     });
-
-    const unsubscribe = window.clipdrop.onStateChange((next) => {
+    const unsubState = window.clipdrop.onStateChange((next) => {
       setSnapshot(next);
       rtcRef.current?.setDeviceName(next.config.deviceName);
     });
@@ -113,45 +156,192 @@ export function App() {
     });
     return () => {
       active = false;
-      unsubscribe();
+      unsubState();
       unsubProgress();
     };
   }, []);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 2200);
-  };
+  // PIN countdown ticker
+  useEffect(() => {
+    if (!pinState) return;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now >= pinState.expiresAt) setPinState(null);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [pinState]);
 
-  const patchConfig = async (patch: Partial<AppConfig>, feedback?: string) => {
-    try {
-      setSettingsError(null);
+  // Global Ctrl+F search shortcut on Feed view
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && view === "feed") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.key === "Escape" && pairModalOpen) {
+        setPairModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [view, pairModalOpen]);
+
+  const patchConfig = useCallback(
+    async (patch: Partial<AppConfig>, feedback?: string) => {
       const updated = await window.clipdrop.updateConfig(patch);
       setSnapshot(updated);
-      setDeviceNameDraft(updated.config.deviceName);
-      setRelayUrlDraft(updated.config.relayUrl);
+      if (typeof updated.config.editorFullWindowMode === "boolean") {
+        setEditorFullWindow(updated.config.editorFullWindowMode);
+      }
       if (feedback) showToast(feedback);
-    } catch (err) {
-      setSettingsError(err instanceof Error ? err.message : "Failed to save setting");
-    }
-  };
+    },
+    [showToast],
+  );
 
-  const handleRecopy = async (item: DropHistoryItem) => {
-    const res = await window.clipdrop.recopyHistory(item.id);
-    if (res.ok) {
-      setCopiedId(item.id);
-      showToast("Copied to clipboard — Ctrl+V ready");
-      setTimeout(() => setCopiedId((c) => (c === item.id ? null : c)), 1500);
+  // Restore previous window bounds/maximized state when leaving Full-Window Editor Mode
+  const restoreWindowFromFullEditor = useCallback(async () => {
+    const saved = savedWindowStateRef.current;
+    if (!saved) return;
+    savedWindowStateRef.current = null;
+    await window.clipdrop.setWindowMaximized(saved.maximized, saved.bounds);
+  }, []);
+
+  const enterFullWindowEditor = useCallback(async () => {
+    if (!savedWindowStateRef.current) {
+      const current = await window.clipdrop.getWindowBoundsState();
+      if (current) savedWindowStateRef.current = current;
+    }
+    await window.clipdrop.setWindowMaximized(true);
+  }, []);
+
+  const openPhotoInEditor = useCallback(
+    async (item: DropHistoryItem) => {
+      if (item.kind === "text" || item.kind === "file") return;
+      setEditorItemId(item.id);
+      setSelectedItemId(item.id);
+      setView("editor");
+      const wantFull = Boolean(snapshot?.config.editorFullWindowMode);
+      setEditorFullWindow(wantFull);
+      if (wantFull) {
+        await enterFullWindowEditor();
+      }
+    },
+    [snapshot?.config.editorFullWindowMode, enterFullWindowEditor],
+  );
+
+  const toggleEditorFullWindow = useCallback(async () => {
+    const next = !editorFullWindow;
+    setEditorFullWindow(next);
+    await patchConfig({ editorFullWindowMode: next });
+    if (next) {
+      await enterFullWindowEditor();
     } else {
-      showToast(res.error || "Could not re-copy image");
+      await restoreWindowFromFullEditor();
     }
-  };
+  }, [editorFullWindow, patchConfig, enterFullWindowEditor, restoreWindowFromFullEditor]);
 
-  const handleOpenViewer = async (item: DropHistoryItem) => {
-    await window.clipdrop.openViewer(item.id, historyFilter);
-  };
+  const exitPhotoEditor = useCallback(async () => {
+    setView("feed");
+    await restoreWindowFromFullEditor();
+  }, [restoreWindowFromFullEditor]);
+
+  const history = snapshot?.history ?? [];
+  const devices = snapshot?.devices ?? [];
+  const config = snapshot?.config;
+
+  const imageHistory = useMemo(
+    () => history.filter((h) => h.kind !== "text" && h.kind !== "file"),
+    [history],
+  );
+
+  const counts = useMemo(() => {
+    let photos = 0;
+    let files = 0;
+    let text = 0;
+    let pinned = 0;
+    for (const h of history) {
+      if (h.pinned) pinned++;
+      if (h.kind === "text") text++;
+      else if (h.kind === "file") files++;
+      else photos++;
+    }
+    return { photos, files, text, pinned };
+  }, [history]);
+
+  const selectedDeviceObj = useMemo(
+    () => devices.find((d) => d.deviceId === selectedDeviceId) || null,
+    [devices, selectedDeviceId],
+  );
+
+  const filteredHistory = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return history.filter((item) => {
+      // Kind / pinned filter
+      if (kindFilter === "photos" && (item.kind === "text" || item.kind === "file")) return false;
+      if (kindFilter === "files" && item.kind !== "file") return false;
+      if (kindFilter === "text" && item.kind !== "text") return false;
+      if (kindFilter === "pinned" && !item.pinned) return false;
+
+      // Direction filter (All | Sent | Received)
+      const isSentFromThisPc = item.source === "desktop";
+      if (dirFilter === "sent" && !isSentFromThisPc) return false;
+      if (dirFilter === "received" && isSentFromThisPc) return false;
+
+      // Device filter
+      if (selectedDeviceObj) {
+        const devName = selectedDeviceObj.deviceName.toLowerCase();
+        const itemFrom = (item.fromDeviceName || "").toLowerCase();
+        if (selectedDeviceObj.deviceId === config?.deviceId) {
+          if (item.source !== "desktop") return false;
+        } else if (itemFrom !== devName) {
+          return false;
+        }
+      }
+
+      // Global search query
+      if (q) {
+        const hay = `${item.filename} ${item.fromDeviceName} ${item.textContent || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [history, kindFilter, dirFilter, selectedDeviceObj, config?.deviceId, searchQuery]);
+
+  const selectedItem = useMemo(() => {
+    const match = filteredHistory.find((h) => h.id === selectedItemId);
+    return match || filteredHistory[0] || null;
+  }, [filteredHistory, selectedItemId]);
+
+  useEffect(() => {
+    setInspectorImgFailed(false);
+  }, [selectedItem?.id]);
+
+  const editorItem = useMemo(() => {
+    return imageHistory.find((h) => h.id === editorItemId) || imageHistory[0] || null;
+  }, [imageHistory, editorItemId]);
+
+  if (!snapshot || !config) {
+    return <div className="shell loading">Starting ClipDrop…</div>;
+  }
+
+  if (!config.setupCompleted || wizardOpen) {
+    return (
+      <SetupWizard
+        snapshot={snapshot}
+        onSnapshotUpdate={setSnapshot}
+        onDone={() => {
+          setWizardOpen(false);
+          setView("feed");
+          showToast("ClipDrop is ready ✓");
+        }}
+      />
+    );
+  }
+
+  const hasCloud = Boolean(config.relayUrl.trim());
+  const cloudOnline = hasCloud && snapshot.connectionState === "connected";
+  const localOnline = Boolean(snapshot.localUrl);
 
   const handleFileDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -172,42 +362,21 @@ export function App() {
       return;
     }
     const res = await window.clipdrop.sendFiles(paths);
-    if (res.ok) {
-      showToast(
-        res.sentCount === 1 ? "Sent 1 file to phone ✓" : `Sent ${res.sentCount} files to phone ✓`,
-      );
-    } else {
-      showToast(res.error || "Failed to send dropped files");
-    }
+    showToast(
+      res.ok
+        ? res.sentCount === 1
+          ? "Sent 1 file ✓"
+          : `Sent ${res.sentCount} files ✓`
+        : res.error || "Send failed",
+    );
   };
 
-  const handleShowInFolder = async (item: DropHistoryItem) => {
-    const res = await window.clipdrop.showInFolder(item.id);
-    if (!res.ok) {
-      showToast(res.error || "File not found on disk");
-    }
-  };
-
-  const handleJoinRoom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setJoinError(null);
-    setJoining(true);
-    try {
-      const updated = await window.clipdrop.joinRoom(joinInput);
-      setSnapshot(updated);
-      setRelayUrlDraft(updated.config.relayUrl);
-      setJoinInput("");
-      showToast("Joined Sync Room");
-    } catch (err) {
-      setJoinError(err instanceof Error ? err.message : "Invalid pairing code");
-    } finally {
-      setJoining(false);
-    }
-  };
-
-  const handleCopyText = async (text: string, label: string) => {
-    await window.clipdrop.copyText(text);
-    showToast(`${label} copied`);
+  const handleSendComposeText = async () => {
+    if (!composeText.trim()) return;
+    const val = composeText;
+    setComposeText("");
+    const res = await window.clipdrop.sendText(val);
+    showToast(res.ok ? "Text sent to devices ✓" : res.error || "Send failed");
   };
 
   const handleGeneratePin = async () => {
@@ -224,1229 +393,895 @@ export function App() {
     }
   };
 
-  const handleSendClipboard = async () => {
-    const res = await window.clipdrop.sendClipboard();
-    if (res.ok) {
-      showToast(res.kind === "text" ? "Clipboard text sent ✓" : "Clipboard image sent ✓");
-    } else {
-      showToast(res.error || "Clipboard is empty");
-    }
-  };
-
-  const isHttpUrl = (value?: string): boolean => {
-    if (!value) return false;
-    try {
-      const u = new URL(value.trim());
-      return u.protocol === "https:" || u.protocol === "http:";
-    } catch {
-      return false;
-    }
-  };
-
-  if (!snapshot) {
-    return (
-      <div className="shell loading">
-        <span>Starting ClipDrop…</span>
-      </div>
-    );
-  }
-
-  if (!snapshot.config.setupCompleted || wizardOpen) {
-    return (
-      <SetupWizard
-        snapshot={snapshot}
-        onSnapshotUpdate={(next) => {
-          setSnapshot(next);
-          setDeviceNameDraft(next.config.deviceName);
-          setRelayUrlDraft(next.config.relayUrl);
-        }}
-        onDone={() => {
-          setWizardOpen(false);
-          setTab("history");
-        }}
-      />
-    );
-  }
-
-  const { config, connectionState, connectionError, devices, history, pairing } = snapshot;
-  const hasCloud = Boolean(config.relayUrl && config.relayUrl.trim().length > 0);
-  const lanActive = snapshot.lanPeerCount > 0;
-  const statusLabel = config.paused
-    ? "Paused"
-    : !hasCloud
-      ? "Local LAN (Full Res)"
-      : lanActive
-        ? "Local LAN (Full Res)"
-        : connectionState === "connected"
-          ? "Cloud (5G)"
-          : connectionState === "connecting"
-            ? "Connecting…"
-            : connectionState === "error"
-              ? "Cloud Error (LAN OK)"
-              : "Local LAN";
-
-  const statusTone = config.paused
-    ? "amber"
-    : !hasCloud || lanActive
-      ? "green"
-      : connectionState === "connected"
-        ? "green"
-        : connectionState === "error"
-          ? "red"
-          : "amber";
-
   return (
     <div
-      className="shell"
+      className="cc-shell"
       onDragOver={(e) => {
         e.preventDefault();
-        if (!isDragOver) setIsDragOver(true);
+        if (view === "feed" && !isDragOver) setIsDragOver(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-        setIsDragOver(false);
+        if (e.currentTarget === e.target) setIsDragOver(false);
       }}
-      onDrop={(e) => void handleFileDrop(e)}
+      onDrop={(e) => {
+        if (view === "feed") void handleFileDrop(e);
+      }}
     >
-      {isDragOver && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 90,
-            background: "rgba(11, 16, 27, 0.92)",
-            border: "2px dashed #38bdf8",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            pointerEvents: "none",
-          }}
-        >
-          <div style={{ fontSize: 34 }}>📤</div>
-          <div style={{ fontWeight: 700, fontSize: 15, color: "#38bdf8" }}>
-            Drop files or images to send to your phone
-          </div>
-        </div>
-      )}
-
-      {/* Transfer Progress Bar */}
-      {transferProgress && (
-        <div
-          style={{
-            padding: "6px 14px",
-            background: "#121a2a",
-            borderBottom: "1px solid #252f44",
-            fontSize: 11.5,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              Sending {transferProgress.filename} ({transferProgress.current}/{transferProgress.total})
-            </span>
-            <span>{transferProgress.percent}%</span>
-          </div>
-          <div style={{ height: 4, borderRadius: 99, background: "#1e293b", overflow: "hidden" }}>
-            <div
-              style={{
-                width: `${transferProgress.percent}%`,
-                height: "100%",
-                background: "#38bdf8",
-                transition: "width 0.15s ease",
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Draggable Title Bar with Window Controls */}
-      <header className="header header-drag">
-        <div className="brand">
-          <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
-          <div>
-            <h1>ClipDrop</h1>
-            <div className="subtitle">
-              <span className={`pill pill-${statusTone}`}>
-                <span className="dot" />
-                {statusLabel}
-              </span>
-              <span className="device-count">
-                {(() => {
-                  const onlineCount = devices.filter((d) => d.online !== false).length;
-                  const asleepCount = devices.filter((d) => d.online === false).length;
-                  return asleepCount > 0
-                    ? `${onlineCount} online • ${asleepCount} asleep`
-                    : `${onlineCount} online`;
-                })()}
-              </span>
-            </div>
-          </div>
-        </div>
-        <div className="header-actions header-no-drag">
-          <button
-            className="icon-btn"
-            style={
-              snapshot.popoverPinned
-                ? {
-                    background: "rgba(56, 189, 248, 0.22)",
-                    borderColor: "rgba(56, 189, 248, 0.7)",
-                    color: "#38bdf8",
-                  }
-                : undefined
-            }
-            onClick={async () => {
-              const next = !snapshot.popoverPinned;
-              await window.clipdrop.setPinned(next);
-              showToast(next ? "Pinned Always on Top 📌" : "Unpinned");
-            }}
-            title={
-              snapshot.popoverPinned
-                ? "Unpin Always on Top"
-                : "Pin Always on Top (great for drag & drop)"
-            }
-          >
-            📌
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => void window.clipdrop.reconnect()}
-            title="Reconnect relay"
-          >
-            ↻
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => void window.clipdrop.windowControl("minimize")}
-            title="Minimize to taskbar"
-          >
-            ─
-          </button>
-          <button
-            className="icon-btn icon-btn-close"
-            onClick={() => void window.clipdrop.hideToTray()}
-            title="Hide to system tray (ClipDrop keeps running in tray)"
-          >
-            ✕
-          </button>
-        </div>
-      </header>
-
-      {/* Quick Actions Bar */}
-      <div className="quick-bar">
-        <button
-          className="btn btn-primary"
-          style={{ flex: 1, padding: "5px 10px", fontSize: 12 }}
-          onClick={() => void handleSendClipboard()}
-          title="Capture and send the current Windows clipboard image or text now"
-        >
-          📤 Send Clipboard
-        </button>
-        <button
-          className={`chip ${config.paused ? "chip-active-amber" : ""}`}
-          onClick={() =>
-            void patchConfig(
-              { paused: !config.paused },
-              config.paused ? "Sync resumed" : "Sync paused",
-            )
-          }
-          title="Pause or resume incoming and outgoing sync"
-        >
-          {config.paused ? "Paused" : "Pause Sync"}
-        </button>
-      </div>
-
-      {/* Surface any transfer error visibly */}
-      {snapshot.lastTransferError && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "7px 14px",
-            background: "rgba(248, 113, 113, 0.14)",
-            borderBottom: "1px solid rgba(248, 113, 113, 0.35)",
-            color: "#fca5a5",
-            fontSize: 11.5,
-          }}
-        >
-          <span>{snapshot.lastTransferError}</span>
-          <button
-            className="link-btn"
-            style={{ color: "#fca5a5" }}
-            onClick={() => void window.clipdrop.clearError()}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Auto-Update Banner (shown when a new GitHub Release is downloaded) */}
-      {snapshot.update?.status === "downloaded" && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "7px 14px",
-            background: "rgba(56, 189, 248, 0.14)",
-            borderBottom: "1px solid rgba(56, 189, 248, 0.35)",
-            fontSize: 12,
-          }}
-        >
-          <span>Update v{snapshot.update.version} ready</span>
-          <button
-            className="btn btn-primary"
-            style={{ padding: "4px 9px", fontSize: 11.5 }}
-            onClick={() => void window.clipdrop.installUpdate()}
-          >
-            Restart & Install
-          </button>
-        </div>
-      )}
-
-      {/* Quick Snips Toggle & Connected Devices Strip */}
-      <section className="strip">
-        <label className="inline-toggle">
-          <input
-            type="checkbox"
-            checked={config.shareSnips}
-            onChange={(e) =>
-              void patchConfig(
-                { shareSnips: e.target.checked },
-                e.target.checked ? "PC Snips sharing ON" : "PC Snips sharing OFF",
-              )
-            }
-          />
-          <span>Share PC Snips (Win+Shift+S)</span>
-        </label>
-        <div className="devices-row">
-          {devices.length === 0 ? (
-            <span className="muted">
-              {connectionError ? connectionError : "Waiting for relay…"}
-            </span>
-          ) : (
-            devices.map((d) => {
-              const isOnline = d.online !== false;
-              const isSelf = d.deviceId === config.deviceId;
-              return (
-                <span
-                  key={d.deviceId}
-                  className={`device-tag ${isSelf ? "device-self" : ""} ${!isOnline ? "device-asleep" : ""}`}
-                  title={
-                    isOnline
-                      ? `${d.role} • ${d.paused ? "Paused" : "Online"}`
-                      : `${d.role} • Asleep (drops queue & sync on open${d.hasPushSubscription ? " + Push alert" : ""})`
-                  }
+      {/* FULL-WINDOW SETTINGS VIEW */}
+      {view === "settings" ? (
+        <SettingsPage
+          snapshot={snapshot}
+          rtcDiag={rtcDiag}
+          onBack={() => setView("feed")}
+          onPatchConfig={patchConfig}
+          onSnapshotUpdate={setSnapshot}
+          onOpenPairModal={() => setPairModalOpen(true)}
+          onOpenWizard={() => setWizardOpen(true)}
+          onToast={showToast}
+        />
+      ) : view === "editor" && editorItem ? (
+        /* INTEGRATED PHOTO EDITOR (Split Studio OR Full-Window Mode) */
+        <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+          {!editorFullWindow && (
+            <header className="cc-topbar">
+              <div className="cc-topbar-left">
+                <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
+                <strong style={{ fontSize: 14 }}>Photo Editor</strong>
+                <span className="pill pill-slate" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {editorItem.filename}
+                </span>
+              </div>
+              <div className="cc-topbar-center">
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setEditorStripCollapsed((c) => !c)}
+                  style={{ fontSize: 11.5 }}
                 >
-                  <span className={`device-dot ${isOnline ? "device-dot-online" : "device-dot-asleep"}`} />
-                  {d.role === "mobile" ? (
-                    isTabletDeviceName(d.deviceName) ? (
-                      <TabletIcon />
-                    ) : (
-                      "📱"
-                    )
-                  ) : (
-                    "💻"
-                  )}{" "}
-                  {d.deviceName}
-                  {d.paused && isOnline ? " (paused)" : ""}
-                  {!isOnline ? ` (asleep${d.hasPushSubscription ? " 🔔" : ""})` : ""}
-                  {!isOnline && !isSelf && (
-                    <button
-                      className="device-forget-btn"
-                      title={`Forget ${d.deviceName}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void window.clipdrop.forgetDevice(d.deviceId).then((res) => {
-                          if (res.ok) showToast(`Forgot ${d.deviceName}`);
-                        });
+                  {editorStripCollapsed ? "Show Photo Strip" : "Hide Photo Strip"}
+                </button>
+              </div>
+              <div className="cc-topbar-right">
+                <button className="icon-btn" onClick={() => void window.clipdrop.windowControl("minimize")} title="Minimize">
+                  ─
+                </button>
+                <button className="icon-btn" onClick={() => void window.clipdrop.windowControl("maximize")} title="Maximize / Restore">
+                  ▢
+                </button>
+                <button className="icon-btn icon-btn-close" onClick={() => void exitPhotoEditor()} title="Back to Feed">
+                  ✕
+                </button>
+              </div>
+            </header>
+          )}
+
+          <div className="cc-editor-wrap">
+            {!editorFullWindow && !editorStripCollapsed && (
+              <aside className="cc-editor-strip">
+                <div className="cc-nav-group-label" style={{ padding: "0 4px 4px" }}>
+                  Photos ({imageHistory.length})
+                </div>
+                {imageHistory.map((imgItem) => (
+                  <button
+                    key={imgItem.id}
+                    type="button"
+                    className={`cc-strip-thumb ${imgItem.id === editorItem.id ? "active" : ""}`}
+                    onClick={() => {
+                      setEditorItemId(imgItem.id);
+                      setSelectedItemId(imgItem.id);
+                    }}
+                    title={imgItem.filename}
+                  >
+                    <img src={imgItem.thumbnailDataUrl} alt={imgItem.filename} />
+                    <div
+                      style={{
+                        padding: "4px 6px",
+                        fontSize: 10.5,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        color: "#cbd5e1",
                       }}
                     >
-                      ×
-                    </button>
-                  )}
-                </span>
-              );
-            })
-          )}
-        </div>
-      </section>
-
-      {/* Tabs */}
-      <nav className="tabs">
-        <button
-          className={`tab ${tab === "history" ? "tab-active" : ""}`}
-          onClick={() => setTab("history")}
-        >
-          History ({history.length})
-        </button>
-        <button
-          className={`tab ${tab === "pair" ? "tab-active" : ""}`}
-          onClick={() => setTab("pair")}
-        >
-          Pair
-        </button>
-        <button
-          className={`tab ${tab === "settings" ? "tab-active" : ""}`}
-          onClick={() => setTab("settings")}
-        >
-          Settings
-        </button>
-      </nav>
-
-      {/* Tab Content */}
-      <main className="content">
-        {tab === "history" && (
-          <div className="history-panel">
-            {history.length === 0 ? (
-              <div className="empty-state">
-                <div className="empty-icon">📋</div>
-                <p>No drops yet.</p>
-                <span className="muted">
-                  Scan the QR code in the <strong>Pair</strong> tab from your iPhone to send screenshots straight to your clipboard.
-                </span>
-              </div>
-            ) : (
-              <>
-                {(() => {
-                  const mobileCount = history.filter((item) => matchesHistoryFilter(item, "mobile")).length;
-                  const pcCount = history.filter((item) => matchesHistoryFilter(item, "pc")).length;
-                  const filteredHistory = history.filter((item) => matchesHistoryFilter(item, historyFilter));
-                  return (
-                    <>
-                      <div className="history-bar">
-                        <span className="muted">Click to view • Right-click card for menu</span>
-                        <button
-                          className="link-btn"
-                          onClick={async () => {
-                            const updated = await window.clipdrop.clearHistory();
-                            setSnapshot(updated);
-                            showToast("History cleared");
-                          }}
-                        >
-                          Clear
-                        </button>
-                      </div>
-                      <div className="history-filter-bar" role="tablist" aria-label="Filter history by source">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={historyFilter === "all"}
-                          className={`history-filter-pill ${historyFilter === "all" ? "history-filter-pill-active" : ""}`}
-                          onClick={() => setHistoryFilter("all")}
-                        >
-                          All <span className="history-filter-count">{history.length}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={historyFilter === "mobile"}
-                          className={`history-filter-pill ${historyFilter === "mobile" ? "history-filter-pill-active" : ""}`}
-                          onClick={() => setHistoryFilter("mobile")}
-                        >
-                          📱 From Mobile <span className="history-filter-count">{mobileCount}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={historyFilter === "pc"}
-                          className={`history-filter-pill ${historyFilter === "pc" ? "history-filter-pill-active" : ""}`}
-                          onClick={() => setHistoryFilter("pc")}
-                        >
-                          💻 From PC <span className="history-filter-count">{pcCount}</span>
-                        </button>
-                      </div>
-                      {filteredHistory.length === 0 ? (
-                        <div className="empty-state" style={{ padding: "30px 16px" }}>
-                          <div className="empty-icon">{historyFilter === "mobile" ? "📱" : "💻"}</div>
-                          <p>
-                            {historyFilter === "mobile"
-                              ? "No drops from mobile devices yet."
-                              : "No drops from PC yet."}
-                          </p>
-                          <button
-                            className="btn btn-secondary"
-                            style={{ marginTop: 8 }}
-                            onClick={() => setHistoryFilter("all")}
-                          >
-                            Show All ({history.length})
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="history-grid">
-                          {filteredHistory.map((item) => {
-                            const isText = item.kind === "text";
-                            const isFile = item.kind === "file";
-                            const isLink = isText && isHttpUrl(item.textContent);
-                            return (
-                              <div
-                                key={item.id}
-                                className={`thumb-card ${copiedId === item.id ? "thumb-copied" : ""}`}
-                                onClick={() =>
-                                  void (isText
-                                    ? handleRecopy(item)
-                                    : isFile
-                                      ? handleShowInFolder(item)
-                                      : handleOpenViewer(item))
-                                }
-                                onContextMenu={(e) => {
-                                  e.preventDefault();
-                                  void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
-                                }}
-                                role="button"
-                                tabIndex={0}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    void (isText
-                                      ? handleRecopy(item)
-                                      : isFile
-                                        ? handleShowInFolder(item)
-                                        : handleOpenViewer(item));
-                                  }
-                                }}
-                                title={
-                                  isText
-                                    ? `${item.textContent || "Text drop"} (click to copy, right-click for menu)`
-                                    : isFile
-                                      ? `${item.filename} (click to show in folder, right-click for menu)`
-                                      : `${item.filename} (${item.width}×${item.height}) — click to view, right-click for menu`
-                                }
-                              >
-                                {isText ? (
-                                  <div
-                                    style={{
-                                      height: 108,
-                                      padding: "10px 10px 8px",
-                                      background: "#0b101b",
-                                      color: isLink ? "#7dd3fc" : "#dbe4f3",
-                                      fontSize: 11.5,
-                                      lineHeight: 1.4,
-                                      overflow: "hidden",
-                                      wordBreak: "break-word",
-                                      display: "flex",
-                                      flexDirection: "column",
-                                      justifyContent: "space-between",
-                                    }}
-                                  >
-                                    <div
-                                      style={{
-                                        display: "-webkit-box",
-                                        WebkitLineClamp: 4,
-                                        WebkitBoxOrient: "vertical",
-                                        overflow: "hidden",
-                                      }}
-                                    >
-                                      {item.textContent}
-                                    </div>
-                                    {isLink && (
-                                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                                        <button
-                                          className="link-btn"
-                                          style={{ fontSize: 11, padding: "1px 4px" }}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (item.textContent) {
-                                              void window.clipdrop.openExternal(item.textContent);
-                                            }
-                                          }}
-                                          title="Open link in browser"
-                                        >
-                                          Open ↗
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                ) : isFile ? (
-                                  <div
-                                    style={{
-                                      height: 108,
-                                      padding: 10,
-                                      background: "#0b101b",
-                                      display: "flex",
-                                      flexDirection: "column",
-                                      alignItems: "center",
-                                      justifyContent: "center",
-                                      gap: 6,
-                                      textAlign: "center",
-                                    }}
-                                  >
-                                    <span style={{ fontSize: 26 }}>📄</span>
-                                    <span
-                                      style={{
-                                        fontSize: 11,
-                                        color: "#cbd5e1",
-                                        overflow: "hidden",
-                                        textOverflow: "ellipsis",
-                                        whiteSpace: "nowrap",
-                                        maxWidth: "100%",
-                                      }}
-                                    >
-                                      {item.filename}
-                                    </span>
-                                  </div>
-                                ) : (
-                                  <img src={item.thumbnailDataUrl} alt={item.filename} style={{ cursor: "zoom-in" }} />
-                                )}
-                                <div className="thumb-meta">
-                                  <span className="thumb-from">
-                                    {item.source === "desktop" ? (
-                                      "💻 "
-                                    ) : item.source === "shortcut" ? (
-                                      "⚡ "
-                                    ) : isTabletDeviceName(item.fromDeviceName) ? (
-                                      <>
-                                        <TabletIcon />{" "}
-                                      </>
-                                    ) : (
-                                      "📱 "
-                                    )}
-                                    {item.fromDeviceName}
-                                  </span>
-                                  {!isText ? (
-                                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                                      {!isFile && (
-                                        <button
-                                          className="link-btn"
-                                          style={{ fontSize: 10.5, padding: "1px 3px" }}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleRecopy(item);
-                                          }}
-                                        >
-                                          {copiedId === item.id ? "Copied ✓" : "Copy"}
-                                        </button>
-                                      )}
-                                      <button
-                                        className="link-btn"
-                                        style={{ fontSize: 11, padding: "1px 3px" }}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
-                                        }}
-                                        title="More actions (right-click)"
-                                      >
-                                        ⋯
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                                      <span className="thumb-dim">
-                                        {copiedId === item.id ? "Copied ✓" : isLink ? "Link" : "Text"}
-                                      </span>
-                                      <button
-                                        className="link-btn"
-                                        style={{ fontSize: 11, padding: "1px 3px" }}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void window.clipdrop.showHistoryContextMenu(item.id, historyFilter);
-                                        }}
-                                        title="More actions (right-click)"
-                                      >
-                                        ⋯
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-              </>
+                      {imgItem.filename}
+                    </div>
+                  </button>
+                ))}
+              </aside>
             )}
-          </div>
-        )}
 
-        {tab === "pair" && (
-          <div className="pair-panel">
-            {/* 6-Character Temporary Pairing PIN */}
-            <div className="card" style={{ textAlign: "center" }}>
-              <h3>6-Character iPhone Pairing PIN</h3>
-              <p className="muted">
-                Type this short PIN on your iPhone (great after Add to Home Screen). Valid 5 minutes, one-time use.
-              </p>
-              {pinState ? (
-                <div style={{ margin: "8px 0" }}>
-                  <div
+            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+              <PhotoEditor
+                dropId={editorItem.id}
+                fallbackDataUrl={editorItem.thumbnailDataUrl}
+                filename={editorItem.filename}
+                backLabel="← Back to Feed"
+                fullWindowMode={editorFullWindow}
+                onToggleFullWindow={() => void toggleEditorFullWindow()}
+                targetLabel={selectedDeviceObj ? selectedDeviceObj.deviceName : "All Devices"}
+                onClose={() => void exitPhotoEditor()}
+                onToast={showToast}
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* 3-COLUMN COMMAND CENTER VIEW */
+        <>
+          {/* Top Header Bar */}
+          <header className="cc-topbar">
+            <div className="cc-topbar-left">
+              <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
+              <strong style={{ fontSize: 15, letterSpacing: "-0.02em" }}>ClipDrop</strong>
+              <span className="pill pill-slate">v{snapshot.appVersion}</span>
+              <span className={`pill ${localOnline ? "pill-green" : "pill-slate"}`}>
+                • Local Wi-Fi
+              </span>
+              {hasCloud && (
+                <span className={`pill ${cloudOnline ? "pill-blue" : "pill-amber"}`}>
+                  • Cloud Relay
+                </span>
+              )}
+            </div>
+
+            <div className="cc-topbar-center">
+              <div className="cc-search-wrap">
+                <span className="cc-search-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </span>
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="cc-search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search history, files, or devices..."
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
                     style={{
-                      fontFamily: 'Consolas, "Cascadia Code", monospace',
-                      fontSize: 28,
-                      fontWeight: 700,
-                      letterSpacing: "0.26em",
-                      color: "#38bdf8",
-                      background: "#0c1018",
-                      border: "1px solid #252f44",
-                      borderRadius: 9,
-                      padding: "8px 12px",
-                      userSelect: "text",
+                      position: "absolute",
+                      right: 8,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--muted)",
+                      cursor: "pointer",
+                      fontSize: 12,
                     }}
                   >
-                    {pinState.pin}
-                  </div>
-                  <div className="muted" style={{ marginTop: 5 }}>
-                    Expires in {Math.max(0, Math.ceil((pinState.expiresAt - nowTick) / 1000))}s
-                  </div>
-                </div>
-              ) : null}
-              <div className="btn-row" style={{ marginTop: 8 }}>
-                <button
-                  className="btn btn-primary"
-                  disabled={pinLoading}
-                  onClick={() => void handleGeneratePin()}
-                >
-                  {pinLoading ? "Generating…" : pinState ? "New 6-Char PIN" : "Generate 6-Char PIN"}
-                </button>
-                {pinState && (
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => void handleCopyText(pinState.pin, "6-char PIN")}
-                  >
-                    Copy PIN
+                    ✕
                   </button>
+                ) : (
+                  <span className="cc-search-kbd">Ctrl+F</span>
                 )}
               </div>
-              {pinError && <div className="error-text">{pinError}</div>}
             </div>
 
-            <div className="qr-card">
-              {pairing.mode === "hybrid" && (
-                <div className="btn-row" style={{ marginBottom: 8 }}>
-                  <button
-                    className={`btn ${pairQrMode === "primary" ? "btn-primary" : "btn-secondary"}`}
-                    onClick={() => setPairQrMode("primary")}
-                  >
-                    Cloud QR (Anywhere)
-                  </button>
-                  <button
-                    className={`btn ${pairQrMode === "local" ? "btn-primary" : "btn-secondary"}`}
-                    onClick={() => setPairQrMode("local")}
-                  >
-                    Local Wi-Fi QR
-                  </button>
-                </div>
-              )}
-              <img
-                src={pairQrMode === "local" ? pairing.localQrDataUrl : pairing.qrDataUrl}
-                alt="Pair iPhone QR Code"
-                className="qr-img"
-              />
-              <p className="qr-caption">
-                {pairQrMode === "local" || pairing.mode === "local"
-                  ? `Local Wi-Fi (${pairing.localBaseUrl}) — works instantly on the same Wi-Fi.`
-                  : "Or scan with your iPhone Camera to open the pre-paired Cloud PWA."}
-              </p>
-              <div className="btn-row">
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => void handleCopyText(pairing.pairingCode, "Pairing code")}
-                >
-                  Copy Pairing Code
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    void handleCopyText(
-                      pairQrMode === "local" ? pairing.localPwaUrl : pairing.pwaUrl,
-                      "PWA link",
-                    )
+            <div className="cc-topbar-right">
+              <button
+                className="btn btn-primary"
+                onClick={async () => {
+                  const res = await window.clipdrop.pickAndSendFiles("files");
+                  if (!res.canceled) {
+                    showToast(res.ok ? `Sent ${res.sentCount} item(s) ✓` : res.error || "Send failed");
                   }
-                >
-                  Copy PWA Link
-                </button>
-              </div>
+                }}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+                Send
+              </button>
+              <button
+                className="icon-btn"
+                onClick={() => setView("settings")}
+                title="Settings"
+                aria-label="Settings"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </button>
+              <button
+                className="icon-btn"
+                onClick={() => void window.clipdrop.windowControl("minimize")}
+                title="Minimize"
+              >
+                ─
+              </button>
+              <button
+                className="icon-btn"
+                onClick={() => void window.clipdrop.windowControl("maximize")}
+                title="Maximize / Restore"
+              >
+                ▢
+              </button>
+              <button
+                className="icon-btn icon-btn-close"
+                onClick={() => void window.clipdrop.windowControl("close")}
+                title="Close to Tray"
+              >
+                ✕
+              </button>
             </div>
+          </header>
 
-            {/* Join Existing Room (Second Windows PC) */}
-            <form className="card" onSubmit={(e) => void handleJoinRoom(e)}>
-              <h3>Join Existing Room</h3>
-              <p className="muted">
-                Enter a 6-char PIN or paste the pairing code from another Windows PC.
-              </p>
-              <div className="join-row">
-                <input
-                  type="text"
-                  value={joinInput}
-                  onChange={(e) => setJoinInput(e.target.value)}
-                  placeholder="A7K9M2 or clipdrop:eyJyIjo..."
-                  className="input"
-                />
-                <button type="submit" className="btn btn-primary" disabled={joining || !joinInput.trim()}>
-                  {joining ? "Joining…" : "Join"}
-                </button>
-              </div>
-              {joinError && <div className="error-text">{joinError}</div>}
-            </form>
-
-            {/* iOS Shortcut Info */}
-            <div className="card">
-              <h3>iOS Shortcut Endpoint</h3>
-              <div className="code-row">
-                <code>POST {pairing.shortcutEndpoint}</code>
-                <button
-                  className="link-btn"
-                  onClick={() => void handleCopyText(pairing.shortcutEndpoint, "Endpoint URL")}
-                >
-                  Copy
-                </button>
-              </div>
-              <div className="code-row">
-                <code>X-Room-Id: {config.roomId}</code>
-                <button
-                  className="link-btn"
-                  onClick={() => void handleCopyText(config.roomId, "Room ID")}
-                >
-                  Copy
-                </button>
-              </div>
-              <div className="code-row">
-                <code>Authorization: Bearer ••••••••</code>
-                <button
-                  className="link-btn"
-                  onClick={() => void handleCopyText(`Bearer ${config.token}`, "Bearer header")}
-                >
-                  Copy
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === "settings" && (
-          <div className="settings-panel">
-            {/* Prominent Setup Wizard Launcher at Top of Settings */}
+          {/* Auto-update notification bar */}
+          {snapshot.update.status === "downloaded" && (
             <div
-              className="card"
               style={{
                 display: "flex",
-                justifyContent: "space-between",
                 alignItems: "center",
-                borderColor: "rgba(56, 189, 248, 0.45)",
-                background: "rgba(56, 189, 248, 0.07)",
+                justifyContent: "space-between",
+                padding: "6px 14px",
+                background: "rgba(52, 211, 153, 0.14)",
+                borderBottom: "1px solid rgba(52, 211, 153, 0.35)",
+                fontSize: 12,
               }}
             >
-              <div>
-                <div className="toggle-title">Setup Wizard</div>
-                <div className="muted">Configure device, folders, sync &amp; phone pairing</div>
-              </div>
-              <button className="btn btn-primary" onClick={() => setWizardOpen(true)}>
-                Run Setup Wizard
+              <span style={{ color: "var(--green)", fontWeight: 600 }}>
+                ClipDrop v{snapshot.update.version} is ready to install
+              </span>
+              <button className="btn btn-primary" onClick={() => void window.clipdrop.installUpdate()}>
+                Restart &amp; Update
               </button>
             </div>
+          )}
 
-            {/* Illustrated Offline Setup & Installation Guide (Desktop-only) */}
-            <div
-              className="card"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
+          {/* 3-Column Body */}
+          <div className="cc-body">
+            {/* LEFT SIDEBAR */}
+            <aside className="cc-sidebar">
               <div>
-                <div className="toggle-title">Setup &amp; Installation Guide</div>
-                <div className="muted">Illustrated guide for Windows, Cloudflare, iPhone, iPad &amp; Android</div>
-              </div>
-              <button
-                className="btn btn-secondary"
-                style={{ width: "100%" }}
-                onClick={async () => {
-                  const res = await window.clipdrop.openSetupGuide();
-                  if (!res.ok) {
-                    showToast(res.error || "Could not open Setup Guide");
-                  } else {
-                    showToast("Opened Setup Guide in browser");
-                  }
-                }}
-              >
-                Open Setup &amp; Installation Guide
-              </button>
-            </div>
-
-            <div className="card">
-              <label className="field-label">This PC's Name</label>
-              <div className="join-row">
-                <input
-                  type="text"
-                  value={deviceNameDraft}
-                  onChange={(e) => setDeviceNameDraft(e.target.value)}
-                  className="input"
-                />
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => void patchConfig({ deviceName: deviceNameDraft }, "Device name saved")}
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-
-            <div className="card toggles-card">
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Launch on Windows login</div>
-                  <div className="muted">Start ClipDrop automatically in the system tray</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.autoStart}
-                  onChange={(e) => void patchConfig({ autoStart: e.target.checked })}
-                />
-              </label>
-
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Start minimized in tray</div>
-                  <div className="muted">Keep ClipDrop hidden in taskbar on startup</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.startMinimized !== false}
-                  onChange={(e) => void patchConfig({ startMinimized: e.target.checked })}
-                />
-              </label>
-
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Auto-copy received images</div>
-                  <div className="muted">Place incoming photos straight on clipboard</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.autoCopyReceived !== false}
-                  onChange={(e) => void patchConfig({ autoCopyReceived: e.target.checked })}
-                />
-              </label>
-
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Windows Notifications</div>
-                  <div className="muted">Show toast when an image or text lands on clipboard</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.notifications}
-                  onChange={(e) => void patchConfig({ notifications: e.target.checked })}
-                />
-              </label>
-
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Auto-resize Cloud photos (1080p)</div>
-                  <div className="muted">Cloud Relay (5G/WAN) only — Local Wi-Fi stays full-res</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.autoResize1080p}
-                  onChange={(e) => void patchConfig({ autoResize1080p: e.target.checked })}
-                />
-              </label>
-            </div>
-
-            {/* Storage Settings */}
-            <div className="card toggles-card">
-              <div style={{ fontWeight: 600, fontSize: 12.5 }}>Storage (Photos / Screenshots / Files)</div>
-
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Auto-save received items</div>
-                  <div className="muted">Saves into Photos/, Screenshots/, and Files/ subfolders</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.saveToFolder}
-                  onChange={(e) => void patchConfig({ saveToFolder: e.target.checked })}
-                />
-              </label>
-
-              <div className="folder-path" title={config.saveFolderPath} style={{ padding: "5px 8px", background: "#0c1018", border: "1px solid #252f44", borderRadius: 6 }}>
-                {config.saveFolderPath}
-              </div>
-
-              <div className="btn-row" style={{ justifyContent: "space-between" }}>
-                <button
-                  className="btn btn-secondary"
-                  style={{ flex: 1 }}
-                  onClick={async () => {
-                    const res = await window.clipdrop.pickSaveFolder();
-                    if (!res.canceled && res.snapshot) {
-                      setSnapshot(res.snapshot);
-                      showToast("Storage folder updated");
-                    }
-                  }}
-                >
-                  Change Folder
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  style={{ flex: 1 }}
-                  onClick={() => void window.clipdrop.openSaveFolder()}
-                >
-                  Open Folder
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  onClick={async () => {
-                    const res = await window.clipdrop.resetSaveFolder();
-                    if (res.ok && res.snapshot) {
-                      setSnapshot(res.snapshot);
-                      showToast("Reset to Pictures\\ClipDrop");
-                    }
-                  }}
-                >
-                  Reset
-                </button>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span className="muted">Date grouping</span>
-                <select
-                  className="input"
-                  style={{ width: "auto", padding: "4px 8px", fontSize: 11.5 }}
-                  value={config.saveDateGrouping || "month"}
-                  onChange={(e) =>
-                    void patchConfig(
-                      { saveDateGrouping: e.target.value as AppConfig["saveDateGrouping"] },
-                      "Date grouping updated",
-                    )
-                  }
-                >
-                  <option value="month">By Month (YYYY-MM)</option>
-                  <option value="day">By Day (YYYY-MM-DD)</option>
-                  <option value="flat">Flat (no date subfolder)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Windows Explorer Context Menu Integration */}
-            <div className="card toggles-card">
-              <label className="toggle-row">
-                <div>
-                  <div className="toggle-title">Windows Explorer Context Menu</div>
-                  <div className="muted">Adds "Send to ClipDrop" when right-clicking files &amp; images</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={snapshot.explorerContextMenuEnabled}
-                  onChange={async (e) => {
-                    const res = await window.clipdrop.setContextMenuEnabled(e.target.checked);
-                    if (res.snapshot) setSnapshot(res.snapshot);
-                    showToast(
-                      res.ok
-                        ? e.target.checked
-                          ? "Explorer context menu enabled ✓"
-                          : "Explorer context menu removed"
-                        : res.error || "Registry update failed",
+                <div className="cc-nav-group-label">Devices</div>
+                <div className="cc-nav-list">
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${selectedDeviceId === "all" ? "active" : ""}`}
+                    onClick={() => setSelectedDeviceId("all")}
+                  >
+                    <span className="cc-nav-left">
+                      <span className="cc-dot cc-dot-online" />
+                      <span className="cc-nav-label">All Devices</span>
+                    </span>
+                    <span className="cc-nav-badge">{devices.length}</span>
+                  </button>
+                  {devices.map((dev) => {
+                    const isOnline = dev.online !== false;
+                    return (
+                      <button
+                        key={dev.deviceId}
+                        type="button"
+                        className={`cc-nav-item ${selectedDeviceId === dev.deviceId ? "active" : ""}`}
+                        onClick={() => setSelectedDeviceId(dev.deviceId)}
+                        title={`${dev.deviceName} (${isOnline ? "Online" : "Asleep"})`}
+                      >
+                        <span className="cc-nav-left">
+                          <span className={`cc-dot ${isOnline ? "cc-dot-online" : "cc-dot-offline"}`} />
+                          <DeviceSvg role={dev.role} name={dev.deviceName} />
+                          <span className="cc-nav-label">{dev.deviceName}</span>
+                        </span>
+                        {dev.deviceId === config.deviceId && <span className="cc-nav-badge">PC</span>}
+                      </button>
                     );
-                  }}
-                />
-              </label>
-
-              <div className="win11-tip">
-                💡 Windows 11 Tip: Right-click any file → &quot;Vis flere alternativer&quot; (Show more options) → &quot;Send to ClipDrop&quot;
+                  })}
+                </div>
               </div>
 
-              <button
-                className="btn btn-secondary"
-                style={{ alignSelf: "flex-start" }}
-                onClick={async () => {
-                  const res = await window.clipdrop.setContextMenuEnabled(true);
-                  if (res.snapshot) setSnapshot(res.snapshot);
-                  showToast(res.ok ? "Explorer context menu repaired ✓" : res.error || "Repair failed");
-                }}
-              >
-                Repair Context Menu
-              </button>
-            </div>
+              <div>
+                <div className="cc-nav-group-label">Filters</div>
+                <div className="cc-nav-list">
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${kindFilter === "all" ? "active" : ""}`}
+                    onClick={() => setKindFilter("all")}
+                  >
+                    <span className="cc-nav-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="8" y1="6" x2="21" y2="6" />
+                        <line x1="8" y1="12" x2="21" y2="12" />
+                        <line x1="8" y1="18" x2="21" y2="18" />
+                        <line x1="3" y1="6" x2="3.01" y2="6" />
+                        <line x1="3" y1="12" x2="3.01" y2="12" />
+                        <line x1="3" y1="18" x2="3.01" y2="18" />
+                      </svg>
+                      <span className="cc-nav-label">All Items</span>
+                    </span>
+                    <span className="cc-nav-badge">{history.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${kindFilter === "photos" ? "active" : ""}`}
+                    onClick={() => setKindFilter("photos")}
+                  >
+                    <span className="cc-nav-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <polyline points="21 15 16 10 5 21" />
+                      </svg>
+                      <span className="cc-nav-label">Photos</span>
+                    </span>
+                    <span className="cc-nav-badge">{counts.photos}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${kindFilter === "files" ? "active" : ""}`}
+                    onClick={() => setKindFilter("files")}
+                  >
+                    <span className="cc-nav-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                      </svg>
+                      <span className="cc-nav-label">Files</span>
+                    </span>
+                    <span className="cc-nav-badge">{counts.files}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${kindFilter === "text" ? "active" : ""}`}
+                    onClick={() => setKindFilter("text")}
+                  >
+                    <span className="cc-nav-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                      <span className="cc-nav-label">Links &amp; Text</span>
+                    </span>
+                    <span className="cc-nav-badge">{counts.text}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`cc-nav-item ${kindFilter === "pinned" ? "active" : ""}`}
+                    onClick={() => setKindFilter("pinned")}
+                  >
+                    <span className="cc-nav-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                      <span className="cc-nav-label">Pinned Clips</span>
+                    </span>
+                    <span className="cc-nav-badge">{counts.pinned}</span>
+                  </button>
+                </div>
+              </div>
 
-            <div className="card">
-              <label className="field-label">Cloudflare Relay URL (Optional — Works Anywhere)</label>
-              <div className="join-row">
-                <input
-                  type="url"
-                  value={relayUrlDraft}
-                  onChange={(e) => setRelayUrlDraft(e.target.value)}
-                  placeholder="https://clipdrop-relay.yourname.workers.dev"
-                  className="input"
-                />
+              {/* Bottom Pairing Card */}
+              <div className="cc-pair-card">
+                <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: "0.08em", color: "var(--accent)" }}>
+                  PAIRING
+                </div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>Pair new device</div>
+                <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.35 }}>
+                  Scan QR or enter a 6-char PIN on iPhone, iPad, or Android.
+                </div>
                 <button
                   className="btn btn-primary"
-                  onClick={() =>
-                    void patchConfig(
-                      { relayUrl: relayUrlDraft },
-                      relayUrlDraft.trim()
-                        ? "Relay URL updated — QR refreshed"
-                        : "Switched to Local Wi-Fi Only",
-                    )
-                  }
+                  style={{ width: "100%" }}
+                  onClick={() => setPairModalOpen(true)}
                 >
-                  Apply
+                  Show QR Code
                 </button>
-                {config.relayUrl && (
+              </div>
+            </aside>
+
+            {/* CENTER COLUMN: TRANSFER FEED */}
+            <section className="cc-feed">
+              <div className="cc-feed-head">
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <h2 className="cc-feed-title">Transfer Feed</h2>
+                  <span className="pill pill-slate">{filteredHistory.length}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div className="cc-seg-pills">
+                    {(["all", "sent", "received"] as DirectionFilter[]).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`cc-seg-pill ${dirFilter === d ? "active" : ""}`}
+                        onClick={() => setDirFilter(d)}
+                      >
+                        {d === "all" ? "All" : d === "sent" ? "Sent" : "Received"}
+                      </button>
+                    ))}
+                  </div>
+                  {history.length > 0 && (
+                    <button
+                      className="link-btn"
+                      onClick={async () => {
+                        const updated = await window.clipdrop.clearHistory();
+                        setSnapshot(updated);
+                        showToast(counts.pinned > 0 ? "Cleared unpinned history" : "History cleared");
+                      }}
+                      title="Clear History (keeps Pinned Clips)"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Compact Compose Area */}
+              <div className={`cc-compose ${isDragOver ? "dragover" : ""}`}>
+                <div className="cc-compose-row">
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    Drop files, paste image, or type text to send…
+                  </span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "5px 9px", fontSize: 11.5 }}
+                      onClick={async () => {
+                        const res = await window.clipdrop.pickAndSendFiles("photos");
+                        if (!res.canceled) {
+                          showToast(res.ok ? `Sent ${res.sentCount} photo(s) ✓` : res.error || "Send failed");
+                        }
+                      }}
+                    >
+                      Drop Photos
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "5px 9px", fontSize: 11.5 }}
+                      onClick={async () => {
+                        const res = await window.clipdrop.sendClipboard();
+                        showToast(
+                          res.ok
+                            ? res.kind === "text"
+                              ? "Sent clipboard text ✓"
+                              : "Sent clipboard image ✓"
+                            : res.error || "Clipboard empty",
+                        );
+                      }}
+                    >
+                      Paste
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "5px 9px", fontSize: 11.5 }}
+                      onClick={async () => {
+                        const res = await window.clipdrop.pickAndSendFiles("files");
+                        if (!res.canceled) {
+                          showToast(res.ok ? `Sent ${res.sentCount} file(s) ✓` : res.error || "Send failed");
+                        }
+                      }}
+                    >
+                      Choose Files
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    ref={composeInputRef}
+                    type="text"
+                    className="input"
+                    value={composeText}
+                    onChange={(e) => setComposeText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleSendComposeText();
+                    }}
+                    placeholder="Type a link or note and press Enter to send…"
+                    style={{ padding: "6px 10px", fontSize: 12 }}
+                  />
                   <button
-                    className="btn btn-secondary"
-                    onClick={() =>
-                      void patchConfig({ relayUrl: "" }, "Removed Cloud Relay — Local Wi-Fi Only")
-                    }
-                    title="Remove Cloudflare Relay URL and use Local Wi-Fi Only"
+                    className="btn btn-primary"
+                    disabled={!composeText.trim()}
+                    onClick={() => void handleSendComposeText()}
+                    style={{ padding: "6px 12px", fontSize: 12 }}
                   >
-                    Remove
+                    Send Text
                   </button>
+                </div>
+
+                {transferProgress && (
+                  <div style={{ fontSize: 11.5, color: "var(--accent)" }}>
+                    Sending {transferProgress.filename} ({transferProgress.percent}%)…
+                  </div>
                 )}
               </div>
-              <p className="muted" style={{ marginTop: 6 }}>
-                Local Wi-Fi server is always active at <code>{snapshot.localUrl}</code>. Leave blank for Local Wi-Fi Only.
-              </p>
-              {settingsError && <div className="error-text">{settingsError}</div>}
-            </div>
 
-            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div className="toggle-title">Global Hotkey</div>
-                <div className="muted">Toggle Recent History from anywhere on Windows</div>
-              </div>
-              <code
-                style={{
-                  background: "#0c1018",
-                  border: "1px solid #252f44",
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  fontSize: 11,
-                  color: "#7dd3fc",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Ctrl+Shift+Alt+V
-              </code>
-            </div>
+              {/* Scrollable Transfer Cards */}
+              <div className="cc-feed-list">
+                {filteredHistory.length === 0 ? (
+                  <div className="empty-state" style={{ marginTop: 32 }}>
+                    <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>No matching transfers</div>
+                    <p className="muted">
+                      Drop a file above, press <code>Win+Shift+S</code>, or send a photo from your phone.
+                    </p>
+                  </div>
+                ) : (
+                  filteredHistory.map((item) => {
+                    const isSelected = selectedItem?.id === item.id;
+                    const isText = item.kind === "text";
+                    const isFile = item.kind === "file";
+                    const transportLabel =
+                      item.transport === "local"
+                        ? "Local Wi-Fi"
+                        : item.transport === "cloud"
+                          ? "Cloud Relay"
+                          : hasCloud
+                            ? "Cloud Relay"
+                            : "Local Wi-Fi";
+                    return (
+                      <div
+                        key={item.id}
+                        className={`cc-transfer-card ${isSelected ? "selected" : ""}`}
+                        onClick={() => setSelectedItemId(item.id)}
+                        onDoubleClick={() => {
+                          if (!isText && !isFile) void openPhotoInEditor(item);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          void window.clipdrop.showHistoryContextMenu(item.id, "all");
+                        }}
+                      >
+                        {isText ? (
+                          <div className="cc-transfer-iconbox">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              {isHttpUrl(item.textContent) ? (
+                                <>
+                                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                                </>
+                              ) : (
+                                <>
+                                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                  <polyline points="14 2 14 8 20 8" />
+                                  <line x1="16" y1="13" x2="8" y2="13" />
+                                  <line x1="16" y1="17" x2="8" y2="17" />
+                                </>
+                              )}
+                            </svg>
+                          </div>
+                        ) : isFile ? (
+                          <div className="cc-transfer-iconbox">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                              <polyline points="14 2 14 8 20 8" />
+                            </svg>
+                          </div>
+                        ) : (
+                          <img src={item.thumbnailDataUrl} alt={item.filename} className="cc-transfer-thumb" />
+                        )}
 
-            {/* System Health Diagnostics */}
-            <div className="card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div>
-                  <div className="toggle-title">🩺 System Health</div>
-                  <div className="muted">Verify relay, DO WebSocket, Local Wi-Fi, storage &amp; Windows hooks</div>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  disabled={systemChecking}
-                  onClick={async () => {
-                    setSystemChecking(true);
-                    try {
-                      const res = await window.clipdrop.runSystemCheck();
-                      setSystemCheckReport(res);
-                    } finally {
-                      setSystemChecking(false);
-                    }
-                  }}
-                >
-                  {systemChecking ? "Checking…" : "Run System Check"}
-                </button>
-              </div>
-              {systemCheckReport && (
-                <>
-                  <div className="diag-list">
-                    {systemCheckReport.checks.map((c) => (
-                      <div key={c.name} className="diag-row">
-                        <span className={`diag-badge diag-${c.status}`}>
-                          {c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕"}
-                        </span>
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, fontSize: 12 }}>
-                            {c.name}
-                            {c.latencyMs !== undefined && (
-                              <span className="muted" style={{ fontWeight: 400 }}>
-                                {" "}
-                                ({c.latencyMs} ms)
+                          <div
+                            style={{
+                              fontWeight: 600,
+                              fontSize: 13,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {isText ? item.textContent || item.filename : item.filename}
+                            </span>
+                            {item.pinned && (
+                              <span style={{ color: "var(--amber)", fontSize: 11 }} title="Pinned favorite">
+                                ★
                               </span>
                             )}
                           </div>
-                          <div className="muted" style={{ fontSize: 11, wordBreak: "break-word" }}>
-                            {c.detail}
+                          <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                            {item.fromDeviceName} • {formatTime(item.createdAt)} • {formatBytes(item.byteLength)} • {transportLabel}
                           </div>
                         </div>
+
+                        <span className="pill pill-green" style={{ fontSize: 11 }}>
+                          Delivered ✓
+                        </span>
                       </div>
-                    ))}
+                    );
+                  })
+                )}
+              </div>
+            </section>
+
+            {/* RIGHT INSPECTOR PANEL */}
+            <aside className="cc-inspector">
+              {selectedItem ? (
+                <>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>Inspector</strong>
+                    <span className="pill pill-slate">
+                      {selectedItem.kind === "text"
+                        ? isHttpUrl(selectedItem.textContent)
+                          ? "Link"
+                          : "Text"
+                        : selectedItem.kind === "file"
+                          ? "File"
+                          : "Photo"}
+                    </span>
                   </div>
-                  <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+
+                  {/* Preview */}
+                  {selectedItem.kind === "text" ? (
+                    <div
+                      style={{
+                        background: "#090d16",
+                        border: "1px solid var(--border)",
+                        borderRadius: 11,
+                        padding: 12,
+                        maxHeight: 220,
+                        overflowY: "auto",
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                        color: isHttpUrl(selectedItem.textContent) ? "#7dd3fc" : "#e2e8f0",
+                        userSelect: "text",
+                      }}
+                    >
+                      {selectedItem.textContent}
+                    </div>
+                  ) : selectedItem.kind === "file" ? (
+                    <div className="cc-inspector-preview" style={{ flexDirection: "column", gap: 8, padding: 16 }}>
+                      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                      </svg>
+                      <span className="muted" style={{ fontSize: 12, textAlign: "center", wordBreak: "break-all" }}>
+                        {selectedItem.filename}
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="cc-inspector-preview"
+                      onClick={() => void openPhotoInEditor(selectedItem)}
+                      title="Click to open in Photo Editor"
+                    >
+                      <img
+                        src={
+                          inspectorImgFailed
+                            ? selectedItem.thumbnailDataUrl
+                            : `clipdrop-media://history/${encodeURIComponent(selectedItem.id)}?v=${selectedItem.createdAt}`
+                        }
+                        alt={selectedItem.filename}
+                        onError={() => setInspectorImgFailed(true)}
+                      />
+                    </div>
+                  )}
+
+                  {/* Metadata Table */}
+                  <div className="cc-meta-table">
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">File Name</span>
+                      <span className="cc-meta-val" title={selectedItem.filename}>
+                        {selectedItem.filename}
+                      </span>
+                    </div>
+                    {selectedItem.width > 0 && selectedItem.height > 0 && (
+                      <div className="cc-meta-row">
+                        <span className="cc-meta-key">Dimensions</span>
+                        <span className="cc-meta-val">
+                          {selectedItem.width} × {selectedItem.height}
+                        </span>
+                      </div>
+                    )}
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">Size</span>
+                      <span className="cc-meta-val">{formatBytes(selectedItem.byteLength)}</span>
+                    </div>
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">Sent From</span>
+                      <span className="cc-meta-val">{selectedItem.fromDeviceName}</span>
+                    </div>
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">Transport</span>
+                      <span className="cc-meta-val">
+                        {selectedItem.transport === "local"
+                          ? "Local Wi-Fi (Full Res)"
+                          : selectedItem.transport === "cloud"
+                            ? "Cloud Relay"
+                            : hasCloud
+                              ? "Cloud Relay"
+                              : "Local Wi-Fi"}
+                      </span>
+                    </div>
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">Delivered To</span>
+                      <span className="cc-meta-val">
+                        {selectedItem.source === "desktop" ? "Room Devices" : config.deviceName}
+                      </span>
+                    </div>
+                    <div className="cc-meta-row">
+                      <span className="cc-meta-key">Time</span>
+                      <span className="cc-meta-val">{new Date(selectedItem.createdAt).toLocaleString()}</span>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                    {selectedItem.kind !== "text" && selectedItem.kind !== "file" && (
+                      <button
+                        className="btn btn-primary"
+                        style={{ width: "100%" }}
+                        onClick={() => void openPhotoInEditor(selectedItem)}
+                      >
+                        Open in Photo Editor
+                      </button>
+                    )}
+                    {selectedItem.kind === "text" && isHttpUrl(selectedItem.textContent) && (
+                      <button
+                        className="btn btn-primary"
+                        style={{ width: "100%" }}
+                        onClick={() => {
+                          if (selectedItem.textContent) {
+                            void window.clipdrop.openExternal(selectedItem.textContent);
+                          }
+                        }}
+                      >
+                        Open Link in Browser ↗
+                      </button>
+                    )}
                     <button
                       className="btn btn-secondary"
-                      onClick={() =>
-                        void handleCopyText(systemCheckReport.redactedReport, "Redacted diagnostic report")
-                      }
+                      style={{ width: "100%" }}
+                      onClick={async () => {
+                        const res = await window.clipdrop.recopyHistory(selectedItem.id);
+                        showToast(res.ok ? "Copied to clipboard ✓" : res.error || "Copy failed");
+                      }}
                     >
-                      Copy Diagnostic Report
+                      Copy to Clipboard
+                    </button>
+                    {selectedItem.kind !== "text" && (
+                      <button
+                        className="btn btn-secondary"
+                        style={{ width: "100%" }}
+                        onClick={async () => {
+                          const res = await window.clipdrop.showInFolder(selectedItem.id);
+                          if (!res.ok) showToast(res.error || "File not found on disk");
+                        }}
+                      >
+                        Show in File Explorer
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-secondary"
+                      style={{ width: "100%" }}
+                      onClick={async () => {
+                        const updated = await window.clipdrop.togglePinHistory(selectedItem.id);
+                        setSnapshot(updated);
+                        showToast(selectedItem.pinned ? "Removed from Pinned Clips" : "Pinned to Favorites ★");
+                      }}
+                    >
+                      {selectedItem.pinned ? "Unpin Favorite" : "Pin to Favorites"}
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      style={{ width: "100%" }}
+                      onClick={async () => {
+                        const updated = await window.clipdrop.deleteHistoryItem(selectedItem.id);
+                        setSnapshot(updated);
+                        showToast("Deleted from history");
+                      }}
+                    >
+                      Delete From History
                     </button>
                   </div>
                 </>
-              )}
-            </div>
-
-            <div className="card">
-              <div className="toggle-title" style={{ marginBottom: 4 }}>WebRTC LAN Diagnostics</div>
-              <div className="muted" style={{ fontFamily: 'Consolas, "Cascadia Code", monospace', fontSize: 11, lineHeight: 1.5 }}>
-                ICE: {rtcDiag.iceState} • DC: {rtcDiag.dcState} • Peers: {snapshot.lanPeerCount}
-                <br />
-                Step: {rtcDiag.lastStep} (ICE tx:{rtcDiag.iceTxCount} / rx:{rtcDiag.iceRxCount})
-              </div>
-            </div>
-
-            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div className="toggle-title">Version</div>
-                <div className="muted">
-                  Desktop v{snapshot.appVersion}
-                  {hasCloud
-                    ? ` • Relay ${snapshot.relayVersion ? `v${snapshot.relayVersion}` : "connected"}`
-                    : " • Local Wi-Fi"}
+              ) : (
+                <div className="empty-state" style={{ marginTop: 48 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>No Item Selected</div>
+                  <p className="muted">Select any transfer in the feed to inspect details or open it in the Photo Editor.</p>
                 </div>
-              </div>
-              <span className="pill pill-slate">v{snapshot.appVersion}</span>
+              )}
+            </aside>
+          </div>
+
+          {/* Bottom Status Bar */}
+          <footer className="cc-statusbar">
+            <span>
+              Ready • Local Wi-Fi ({snapshot.localUrl}) •{" "}
+              {hasCloud ? `Cloud Relay (${snapshot.relayVersion ? `v${snapshot.relayVersion}` : snapshot.connectionState})` : "Local-Only"}
+            </span>
+            <span>ClipDrop v{snapshot.appVersion} • Ctrl+Shift+Alt+V to Toggle</span>
+          </footer>
+        </>
+      )}
+
+      {/* QR PAIRING & 6-CHAR PIN MODAL */}
+      {pairModalOpen && (
+        <div className="cc-modal-backdrop" onClick={() => setPairModalOpen(false)}>
+          <div className="cc-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>Pair New Device</h3>
+              <button className="icon-btn" onClick={() => setPairModalOpen(false)}>
+                ✕
+              </button>
             </div>
 
-            <div className="footer-actions">
+            {hasCloud && (
+              <div className="cc-seg-pills" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                <button
+                  type="button"
+                  className={`cc-seg-pill ${pairQrMode === "primary" ? "active" : ""}`}
+                  onClick={() => setPairQrMode("primary")}
+                >
+                  Cloud Relay (5G + LAN)
+                </button>
+                <button
+                  type="button"
+                  className={`cc-seg-pill ${pairQrMode === "local" ? "active" : ""}`}
+                  onClick={() => setPairQrMode("local")}
+                >
+                  Local Wi-Fi Direct
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "center", padding: "8px 0" }}>
+              <img
+                src={pairQrMode === "local" || !hasCloud ? snapshot.pairing.localQrDataUrl : snapshot.pairing.qrDataUrl}
+                alt="ClipDrop Pairing QR Code"
+                style={{ width: 210, height: 210, borderRadius: 12, background: "#ffffff", padding: 8 }}
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={pinLoading}
+                onClick={() => void handleGeneratePin()}
+              >
+                {pinLoading ? "Generating…" : "Generate 6-Char PIN"}
+              </button>
               <button
                 className="btn btn-secondary"
+                style={{ flex: 1 }}
                 onClick={async () => {
-                  const updated = await window.clipdrop.createNewRoom();
-                  setSnapshot(updated);
-                  showToast("Created new private room");
+                  await window.clipdrop.copyText(snapshot.pairing.pairingCode);
+                  showToast("Pairing code copied ✓");
                 }}
               >
-                Generate New Room
-              </button>
-              <button className="btn btn-danger" onClick={() => void window.clipdrop.quit()}>
-                Quit ClipDrop
+                Copy Pairing Code
               </button>
             </div>
-          </div>
-        )}
-      </main>
 
-      <footer
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          padding: "6px 14px",
-          background: "#101520",
-          borderTop: "1px solid #252f44",
-          fontSize: 11,
-          color: "#8b98b2",
-        }}
-      >
-        <span>ClipDrop v{snapshot.appVersion}</span>
-        <span>
-          {hasCloud
-            ? `Relay ${snapshot.relayVersion ? `v${snapshot.relayVersion}` : connectionState}`
-            : "Local Wi-Fi"}
-        </span>
-      </footer>
+            {pinState && (
+              <div style={{ textAlign: "center", padding: "8px 0" }}>
+                <div
+                  style={{
+                    fontFamily: 'Consolas, "Cascadia Code", monospace',
+                    fontSize: 28,
+                    fontWeight: 700,
+                    letterSpacing: "0.26em",
+                    color: "#38bdf8",
+                    background: "#0a0e16",
+                    border: "1px solid var(--border)",
+                    borderRadius: 10,
+                    padding: "8px 12px",
+                    userSelect: "text",
+                  }}
+                >
+                  {pinState.pin}
+                </div>
+                <div className="muted" style={{ marginTop: 4, fontSize: 11.5 }}>
+                  Expires in {Math.max(0, Math.ceil((pinState.expiresAt - nowTick) / 1000))}s
+                </div>
+              </div>
+            )}
+            {pinError && <div style={{ color: "var(--red)", fontSize: 12 }}>{pinError}</div>}
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

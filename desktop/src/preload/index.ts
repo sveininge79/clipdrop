@@ -22,6 +22,19 @@ export interface ClipDropBridge {
   setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string; snapshot?: unknown }>;
   showHistoryContextMenu: (dropId: string, filter?: "all" | "mobile" | "pc") => Promise<{ ok: boolean }>;
   windowControl: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  getWindowBoundsState: () => Promise<{
+    maximized: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+  } | null>;
+  setWindowMaximized: (
+    maximized: boolean,
+    restoreBounds?: { x: number; y: number; width: number; height: number },
+  ) => Promise<{ ok: boolean; maximized?: boolean }>;
+  togglePinHistory: (dropId: string) => Promise<unknown>;
+  pickAndSendFiles: (
+    kind?: "photos" | "files",
+  ) => Promise<{ ok: boolean; canceled?: boolean; sentCount: number; error?: string }>;
+  sendText: (text: string) => Promise<{ ok: boolean; error?: string }>;
   getPendingToast: () => Promise<unknown>;
   dismissToast: () => Promise<{ ok: boolean }>;
   onToastShow: (listener: (payload: unknown) => void) => () => void;
@@ -87,6 +100,12 @@ const api: ClipDropBridge = {
   showHistoryContextMenu: (dropId, filter) =>
     ipcRenderer.invoke("clipdrop:show-history-context-menu", dropId, filter),
   windowControl: (action) => ipcRenderer.invoke("clipdrop:window-control", action),
+  getWindowBoundsState: () => ipcRenderer.invoke("clipdrop:get-window-bounds-state"),
+  setWindowMaximized: (maximized, restoreBounds) =>
+    ipcRenderer.invoke("clipdrop:set-window-maximized", maximized, restoreBounds),
+  togglePinHistory: (dropId) => ipcRenderer.invoke("clipdrop:toggle-pin-history", dropId),
+  pickAndSendFiles: (kind) => ipcRenderer.invoke("clipdrop:pick-and-send-files", kind),
+  sendText: (text) => ipcRenderer.invoke("clipdrop:send-text", text),
   getPendingToast: () => ipcRenderer.invoke("clipdrop:get-pending-toast"),
   dismissToast: () => ipcRenderer.invoke("clipdrop:dismiss-toast"),
   onToastShow: (listener) => {

@@ -46,8 +46,10 @@ import { ClipDropStore, type AppConfig, type DropHistoryItem } from "./store";
 import { createTrayIcon, resolveAppIconPath } from "./tray-icon";
 import { ClipDropUpdater, type UpdateState } from "./updater";
 
-const POPOVER_WIDTH = 420;
-const POPOVER_HEIGHT = 650;
+const POPOVER_WIDTH = 1280;
+const POPOVER_HEIGHT = 820;
+const POPOVER_MIN_WIDTH = 480;
+const POPOVER_MIN_HEIGHT = 600;
 const TOAST_WIDTH = 372;
 const TOAST_HEIGHT = 140;
 
@@ -491,14 +493,26 @@ if (!gotLock) {
   });
 }
 
+function savePopoverWindowBounds(): void {
+  if (!popoverWindow || popoverWindow.isDestroyed()) return;
+  try {
+    const isMax = popoverWindow.isMaximized();
+    const bounds = isMax ? popoverWindow.getNormalBounds() : popoverWindow.getBounds();
+    store.updateConfig({
+      lastWindowX: bounds.x,
+      lastWindowY: bounds.y,
+      lastWindowWidth: bounds.width,
+      lastWindowHeight: bounds.height,
+      lastWindowMaximized: isMax,
+    });
+  } catch {
+    // ignore if window bounds unavailable
+  }
+}
+
 function destroyPopoverWindow(): void {
   if (popoverWindow && !popoverWindow.isDestroyed()) {
-    try {
-      const [x, y] = popoverWindow.getPosition();
-      store.updateConfig({ lastWindowX: x, lastWindowY: y });
-    } catch {
-      // ignore if window bounds unavailable
-    }
+    savePopoverWindowBounds();
     popoverWindow.destroy();
   }
   popoverWindow = null;
@@ -515,22 +529,27 @@ function createPopoverWindow(showWhenReady = false): void {
   const cfg = store.getConfig();
   isPinned = Boolean(cfg.alwaysOnTop);
   const iconPath = resolveAppIconPath() || undefined;
+  const initWidth = Math.max(POPOVER_MIN_WIDTH, cfg.lastWindowWidth || POPOVER_WIDTH);
+  const initHeight = Math.max(POPOVER_MIN_HEIGHT, cfg.lastWindowHeight || POPOVER_HEIGHT);
 
   const win = new BrowserWindow({
-    width: POPOVER_WIDTH,
-    height: POPOVER_HEIGHT,
+    width: initWidth,
+    height: initHeight,
+    minWidth: POPOVER_MIN_WIDTH,
+    minHeight: POPOVER_MIN_HEIGHT,
+    center: true,
     show: false,
     frame: false,
-    resizable: false,
+    resizable: true,
     movable: true,
     minimizable: true,
-    maximizable: false,
-    fullscreenable: false,
+    maximizable: true,
+    fullscreenable: true,
     skipTaskbar: false,
     alwaysOnTop: isPinned,
     title: "ClipDrop",
     icon: iconPath,
-    backgroundColor: "#0c1018",
+    backgroundColor: "#0b0f17",
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
       contextIsolation: true,
@@ -541,23 +560,27 @@ function createPopoverWindow(showWhenReady = false): void {
   });
   popoverWindow = win;
 
-  // Position at saved desktop coordinates (if visible on a connected display), else above tray
+  // Restore saved desktop bounds if visible on a connected display, otherwise center
   positionWindowInitial();
 
-  let moveSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  win.on("moved", () => {
-    if (!popoverWindow || popoverWindow.isDestroyed()) return;
-    if (moveSaveTimer) clearTimeout(moveSaveTimer);
-    moveSaveTimer = setTimeout(() => {
-      if (!popoverWindow || popoverWindow.isDestroyed()) return;
-      const [x, y] = popoverWindow.getPosition();
-      store.updateConfig({ lastWindowX: x, lastWindowY: y });
+  let boundsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleBoundsSave = () => {
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      savePopoverWindowBounds();
     }, 250);
-  });
+  };
+  win.on("moved", scheduleBoundsSave);
+  win.on("resized", scheduleBoundsSave);
+  win.on("maximize", scheduleBoundsSave);
+  win.on("unmaximize", scheduleBoundsSave);
 
   if (showWhenReady) {
     win.once("ready-to-show", () => {
       if (!popoverWindow || popoverWindow !== win || win.isDestroyed()) return;
+      if (store.getConfig().lastWindowMaximized) {
+        win.maximize();
+      }
       win.show();
       win.focus();
       win.moveTop();
@@ -572,16 +595,17 @@ function createPopoverWindow(showWhenReady = false): void {
     void win.loadFile(path.join(__dirname, "../renderer/index.html"));
   }
 
-  // Destroy renderer window on close/minimize-to-tray to reclaim Chromium memory
+  // Low-RAM Tray Mode: destroy renderer window on close to reclaim Chromium RAM
   win.on("close", (e) => {
     if (!isQuitting) {
       e.preventDefault();
-      destroyPopoverWindow();
+      if (store.getConfig().lowRamTrayMode !== false) {
+        destroyPopoverWindow();
+      } else {
+        savePopoverWindowBounds();
+        win.hide();
+      }
     }
-  });
-
-  win.on("minimize", () => {
-    destroyPopoverWindow();
   });
 
   win.on("closed", () => {
@@ -596,23 +620,25 @@ function createPopoverWindow(showWhenReady = false): void {
 function positionWindowInitial(): void {
   if (!popoverWindow) return;
   const cfg = store.getConfig();
+  const w = Math.max(POPOVER_MIN_WIDTH, cfg.lastWindowWidth || POPOVER_WIDTH);
+  const h = Math.max(POPOVER_MIN_HEIGHT, cfg.lastWindowHeight || POPOVER_HEIGHT);
   if (typeof cfg.lastWindowX === "number" && typeof cfg.lastWindowY === "number") {
     const displays = screen.getAllDisplays();
     const visible = displays.some((d) => {
       const wa = d.workArea;
       return (
-        cfg.lastWindowX! >= wa.x - POPOVER_WIDTH + 60 &&
-        cfg.lastWindowX! <= wa.x + wa.width - 60 &&
+        cfg.lastWindowX! >= wa.x - w + 80 &&
+        cfg.lastWindowX! <= wa.x + wa.width - 80 &&
         cfg.lastWindowY! >= wa.y - 20 &&
-        cfg.lastWindowY! <= wa.y + wa.height - 60
+        cfg.lastWindowY! <= wa.y + wa.height - 80
       );
     });
     if (visible) {
-      popoverWindow.setPosition(cfg.lastWindowX, cfg.lastWindowY, false);
+      popoverWindow.setBounds({ x: cfg.lastWindowX, y: cfg.lastWindowY, width: w, height: h }, false);
       return;
     }
   }
-  positionPopoverAboveTray();
+  popoverWindow.center();
 }
 
 function positionToastWindow(): void {
@@ -830,10 +856,6 @@ function showPopover(): void {
     createPopoverWindow(true);
     return;
   }
-  const cfg = store.getConfig();
-  if (typeof cfg.lastWindowX !== "number" || typeof cfg.lastWindowY !== "number") {
-    positionPopoverAboveTray();
-  }
   if (popoverWindow.isMinimized()) {
     popoverWindow.restore();
   }
@@ -976,8 +998,9 @@ async function processIncomingDropUnified(
   try {
     const mime = (meta.mimeType || "").toLowerCase();
     const isText = mime.startsWith("text/");
+    const transportTag: "local" | "cloud" = fromCloudRelay ? "cloud" : "local";
     if (isText) {
-      const historyItem = processIncomingTextDrop(bytes, meta, hashGuard);
+      const historyItem = { ...processIncomingTextDrop(bytes, meta, hashGuard), transport: transportTag };
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
@@ -992,7 +1015,10 @@ async function processIncomingDropUnified(
       mime !== "application/octet-stream";
 
     if (isNonImageFile) {
-      const historyItem = processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir());
+      const historyItem = {
+        ...processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir()),
+        transport: transportTag,
+      };
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
@@ -1015,13 +1041,14 @@ async function processIncomingDropUnified(
       clipboardWatcher.syncAfterProgrammaticWrite(1500);
     }
     lastTransferError = undefined;
-    store.addHistoryItem(result.historyItem);
+    const savedHistoryItem = { ...result.historyItem, transport: transportTag };
+    store.addHistoryItem(savedHistoryItem);
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
     showDropNotification(
       cfg,
-      result.historyItem.fromDeviceName,
+      savedHistoryItem.fromDeviceName,
       "image",
-      result.historyItem,
+      savedHistoryItem,
       result.copiedToClipboard,
     );
     void broadcastSnapshot();
@@ -1662,7 +1689,12 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:hide-to-tray", () => {
-    destroyPopoverWindow();
+    if (store.getConfig().lowRamTrayMode !== false) {
+      destroyPopoverWindow();
+    } else if (popoverWindow && !popoverWindow.isDestroyed()) {
+      savePopoverWindowBounds();
+      popoverWindow.hide();
+    }
     return { ok: true };
   });
 
@@ -1762,8 +1794,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipdrop:window-control", (event, action: "minimize" | "maximize" | "close") => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return { ok: false };
-    if (win === popoverWindow && (action === "minimize" || action === "close")) {
-      destroyPopoverWindow();
+    if (win === popoverWindow && action === "close") {
+      if (store.getConfig().lowRamTrayMode !== false) {
+        destroyPopoverWindow();
+      } else {
+        savePopoverWindowBounds();
+        win.hide();
+      }
       return { ok: true };
     }
     if (action === "minimize") win.minimize();
@@ -1774,6 +1811,86 @@ function registerIpcHandlers(): void {
       win.close();
     }
     return { ok: true };
+  });
+
+  ipcMain.handle("clipdrop:get-window-bounds-state", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return null;
+    const maximized = win.isMaximized();
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds();
+    return { maximized, bounds };
+  });
+
+  ipcMain.handle(
+    "clipdrop:set-window-maximized",
+    (
+      event,
+      maximized: boolean,
+      restoreBounds?: { x: number; y: number; width: number; height: number },
+    ) => {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win || win.isDestroyed()) return { ok: false };
+      if (maximized) {
+        if (!win.isMaximized()) win.maximize();
+      } else {
+        if (win.isMaximized()) win.unmaximize();
+        if (restoreBounds) {
+          win.setBounds(restoreBounds, false);
+        }
+      }
+      return { ok: true, maximized: win.isMaximized() };
+    },
+  );
+
+  ipcMain.handle("clipdrop:toggle-pin-history", async (_event, dropId: string) => {
+    store.togglePinHistoryItem(dropId);
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:pick-and-send-files", async (_event, kind: "photos" | "files" = "files") => {
+    const filters =
+      kind === "photos"
+        ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "heic", "bmp"] }]
+        : [{ name: "All Files", extensions: ["*"] }];
+    const result = await dialog.showOpenDialog({
+      title: kind === "photos" ? "Select Photos to Send" : "Select Files to Send",
+      properties: ["openFile", "multiSelections"],
+      filters,
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { ok: false, canceled: true, sentCount: 0 };
+    }
+    const res = await sendFilesFromPaths(result.filePaths, false);
+    return { ...res, canceled: false };
+  });
+
+  ipcMain.handle("clipdrop:send-text", async (_event, rawText: string) => {
+    const text = (rawText || "").trim();
+    if (!text) return { ok: false, error: "Enter text or a link first" };
+    const cfg = store.getConfig();
+    const created = createLocalTextDrop(text, cfg);
+    const meta = {
+      dropId: created.dropId,
+      mimeType: "text/plain; charset=utf-8",
+      sha256: created.sha256,
+      filename: "clip.txt",
+      targetDeviceId: "all",
+      source: "desktop" as const,
+    };
+    const localCount = localServer.broadcastDropToLocalPhones(created.utf8Buffer, meta);
+    const cloudSent = cfg.relayUrl ? relay.sendDrop(created.utf8Buffer, meta) : false;
+    const item = {
+      ...created.historyItem,
+      transport: (localCount > 0 ? "local" : "cloud") as "local" | "cloud",
+    };
+    store.addHistoryItem(item);
+    void broadcastSnapshot();
+    if (localCount > 0 || cloudSent) {
+      return { ok: true };
+    }
+    return { ok: false, error: "Saved to history, but no Cloud Relay or Local Wi-Fi phone is connected" };
   });
 
   ipcMain.handle("clipdrop:send-files", async (_event, filePaths: string[]) => {
