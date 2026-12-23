@@ -28,6 +28,9 @@ export interface ClipDropBridge {
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  getHistoryImageBytes: (
+    dropId: string,
+  ) => Promise<{ ok: boolean; bytes?: Uint8Array; mimeType?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
   saveImageDataUrl: (
@@ -98,6 +101,7 @@ const api: ClipDropBridge = {
   sendFiles: (filePaths) => ipcRenderer.invoke("clipdrop:send-files", filePaths),
   getFilePath: (file) => webUtils.getPathForFile(file),
   getHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image", dropId),
+  getHistoryImageBytes: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image-bytes", dropId),
   saveHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:save-history-image", dropId),
   copyImageDataUrl: (dataUrl) => ipcRenderer.invoke("clipdrop:copy-image-data-url", dataUrl),
   saveImageDataUrl: (dataUrl, defaultFilename, format) =>

@@ -1763,6 +1763,34 @@ function registerIpcHandlers(): void {
     return { ok: true, dataUrl: `data:image/png;base64,${base64}` };
   });
 
+  ipcMain.handle("clipdrop:get-history-image-bytes", async (_event, dropId: string) => {
+    const item = store.findHistoryItem(dropId);
+    if (!item) {
+      return { ok: false, error: "History item not found" };
+    }
+    const candidates = [item.localFilePath, item.savedPath].filter(
+      (p): p is string => Boolean(p && fs.existsSync(p)),
+    );
+    if (candidates.length === 0) {
+      return { ok: false, error: "Image file missing on disk" };
+    }
+    try {
+      const filePath = candidates[0];
+      const buf = fs.readFileSync(filePath);
+      const mimeType =
+        buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+          ? "image/jpeg"
+          : buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+            ? "image/png"
+            : buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP"
+              ? "image/webp"
+              : item.mimeType || "image/png";
+      return { ok: true, bytes: new Uint8Array(buf), mimeType };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Failed to read image file" };
+    }
+  });
+
   ipcMain.handle("clipdrop:save-history-image", async (_event, dropId: string) => {
     const item = store.findHistoryItem(dropId);
     if (!item || !item.localFilePath || !fs.existsSync(item.localFilePath)) {

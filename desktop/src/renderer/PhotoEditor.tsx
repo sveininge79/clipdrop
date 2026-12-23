@@ -2,6 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 export type EditorTool =
   | "select"
+  | "pen"
+  | "highlighter"
+  | "line"
+  | "rect"
+  | "ellipse"
+  | "text"
+  | "crop"
   | "calibrate"
   | "dimension"
   | "angle"
@@ -13,10 +20,18 @@ export type EditorTool =
 
 export type MeasureUnit = "px" | "mm" | "cm" | "in";
 export type ArrowStyle = "straight" | "curved" | "double";
+export type CropAspect = "free" | "1:1" | "16:9" | "4:3";
 
 export interface Pt {
   x: number;
   y: number;
+}
+
+export interface RectBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface Calibration {
@@ -28,6 +43,44 @@ interface BaseObj {
   id: string;
   color: string;
   strokeWidth: number;
+}
+
+export interface PenObj extends BaseObj {
+  type: "pen";
+  points: Pt[];
+}
+
+export interface HighlighterObj extends BaseObj {
+  type: "highlighter";
+  points: Pt[];
+}
+
+export interface LineObj extends BaseObj {
+  type: "line";
+  p1: Pt;
+  p2: Pt;
+}
+
+export interface RectObj extends BaseObj {
+  type: "rect";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface EllipseObj extends BaseObj {
+  type: "ellipse";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface TextObj extends BaseObj {
+  type: "text";
+  pos: Pt;
+  text: string;
 }
 
 export interface DimensionObj extends BaseObj {
@@ -49,7 +102,7 @@ export interface ArrowObj extends BaseObj {
   style: ArrowStyle;
   p1: Pt;
   p2: Pt;
-  ctrl?: Pt; // midpoint control for curved arrow
+  ctrl?: Pt;
 }
 
 export interface CalloutObj extends BaseObj {
@@ -72,7 +125,7 @@ export interface LoupeObj extends BaseObj {
   source: Pt;
   loupe: Pt;
   radius: number;
-  zoom: number; // 2 | 3 | 4
+  zoom: number;
 }
 
 export interface BlurObj extends BaseObj {
@@ -85,6 +138,12 @@ export interface BlurObj extends BaseObj {
 }
 
 export type EditorObj =
+  | PenObj
+  | HighlighterObj
+  | LineObj
+  | RectObj
+  | EllipseObj
+  | TextObj
   | DimensionObj
   | AngleObj
   | ArrowObj
@@ -96,10 +155,13 @@ export type EditorObj =
 interface EditorStateSnapshot {
   objects: EditorObj[];
   calibration: Calibration | null;
+  /** Active crop region in original natural image coordinates (null = full uncropped image) */
+  sourceCrop: RectBox | null;
 }
 
 export interface PhotoEditorProps {
-  imageDataUrl: string;
+  dropId: string;
+  fallbackDataUrl?: string;
   filename: string;
   onClose: () => void;
   onToast: (msg: string) => void;
@@ -117,6 +179,13 @@ const MM_PER_UNIT: Record<Exclude<MeasureUnit, "px">, number> = {
   mm: 1,
   cm: 10,
   in: 25.4,
+};
+
+const ASPECT_RATIO_VALUES: Record<CropAspect, number | null> = {
+  free: null,
+  "1:1": 1,
+  "16:9": 16 / 9,
+  "4:3": 4 / 3,
 };
 
 function uid(): string {
@@ -137,6 +206,16 @@ function snap45(origin: Pt, target: Pt): Pt {
   return {
     x: origin.x + Math.cos(snapped) * len,
     y: origin.y + Math.sin(snapped) * len,
+  };
+}
+
+function constrainSquare(origin: Pt, target: Pt): Pt {
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const side = Math.max(Math.abs(dx), Math.abs(dy));
+  return {
+    x: origin.x + Math.sign(dx || 1) * side,
+    y: origin.y + Math.sign(dy || 1) * side,
   };
 }
 
@@ -173,11 +252,34 @@ function distToSegment(p: Pt, a: Pt, b: Pt): number {
 
 function getHandles(obj: EditorObj): Array<{ key: string; pt: Pt }> {
   switch (obj.type) {
+    case "pen":
+    case "highlighter": {
+      if (obj.points.length === 0) return [];
+      const first = obj.points[0];
+      const last = obj.points[obj.points.length - 1];
+      return obj.points.length > 1
+        ? [
+            { key: "start", pt: first },
+            { key: "end", pt: last },
+          ]
+        : [{ key: "start", pt: first }];
+    }
+    case "line":
     case "dimension":
       return [
         { key: "p1", pt: obj.p1 },
         { key: "p2", pt: obj.p2 },
       ];
+    case "rect":
+    case "ellipse":
+    case "blur":
+      return [
+        { key: "tl", pt: { x: obj.x, y: obj.y } },
+        { key: "br", pt: { x: obj.x + obj.w, y: obj.y + obj.h } },
+      ];
+    case "text":
+    case "step":
+      return [{ key: "pos", pt: obj.pos }];
     case "angle":
       return [
         { key: "a", pt: obj.a },
@@ -201,26 +303,61 @@ function getHandles(obj: EditorObj): Array<{ key: string; pt: Pt }> {
         { key: "elbow", pt: obj.elbow },
         { key: "box", pt: obj.box },
       ];
-    case "step":
-      return [{ key: "pos", pt: obj.pos }];
     case "loupe":
       return [
         { key: "source", pt: obj.source },
         { key: "loupe", pt: obj.loupe },
         { key: "radius", pt: { x: obj.loupe.x + obj.radius, y: obj.loupe.y } },
       ];
-    case "blur":
-      return [
-        { key: "tl", pt: { x: obj.x, y: obj.y } },
-        { key: "br", pt: { x: obj.x + obj.w, y: obj.y + obj.h } },
-      ];
   }
 }
 
 function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
   switch (obj.type) {
+    case "pen":
+    case "highlighter": {
+      const extra = obj.type === "highlighter" ? obj.strokeWidth * 2.5 : 4;
+      for (let i = 1; i < obj.points.length; i++) {
+        if (distToSegment(p, obj.points[i - 1], obj.points[i]) <= tol + extra) return true;
+      }
+      return obj.points.length === 1 && dist(p, obj.points[0]) <= tol + extra;
+    }
+    case "line":
     case "dimension":
       return distToSegment(p, obj.p1, obj.p2) <= tol + 8;
+    case "rect": {
+      const rx = Math.min(obj.x, obj.x + obj.w);
+      const ry = Math.min(obj.y, obj.y + obj.h);
+      const rw = Math.abs(obj.w);
+      const rh = Math.abs(obj.h);
+      const nearHoriz =
+        p.x >= rx - tol &&
+        p.x <= rx + rw + tol &&
+        (Math.abs(p.y - ry) <= tol + 6 || Math.abs(p.y - (ry + rh)) <= tol + 6);
+      const nearVert =
+        p.y >= ry - tol &&
+        p.y <= ry + rh + tol &&
+        (Math.abs(p.x - rx) <= tol + 6 || Math.abs(p.x - (rx + rw)) <= tol + 6);
+      return nearHoriz || nearVert;
+    }
+    case "ellipse": {
+      const cx = obj.x + obj.w / 2;
+      const cy = obj.y + obj.h / 2;
+      const rx = Math.max(4, Math.abs(obj.w) / 2);
+      const ry = Math.max(4, Math.abs(obj.h) / 2);
+      const norm = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
+      return Math.abs(norm - 1) <= (tol + 8) / Math.min(rx, ry);
+    }
+    case "text": {
+      const tw = Math.max(48, obj.text.length * 11 + 16);
+      const th = Math.max(26, obj.strokeWidth * 4 + 18);
+      return (
+        p.x >= obj.pos.x - tol &&
+        p.x <= obj.pos.x + tw + tol &&
+        p.y >= obj.pos.y - th / 2 - tol &&
+        p.y <= obj.pos.y + th / 2 + tol
+      );
+    }
     case "angle":
       return (
         distToSegment(p, obj.vertex, obj.a) <= tol + 6 ||
@@ -228,7 +365,6 @@ function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
       );
     case "arrow":
       if (obj.style === "curved" && obj.ctrl) {
-        // Approximate quadratic curve with 12 segments
         let prev = obj.p1;
         for (let i = 1; i <= 12; i++) {
           const t = i / 12;
@@ -272,8 +408,23 @@ function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
 
 function translateObject(obj: EditorObj, dx: number, dy: number): EditorObj {
   switch (obj.type) {
+    case "pen":
+    case "highlighter":
+      return { ...obj, points: obj.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) };
+    case "line":
     case "dimension":
-      return { ...obj, p1: { x: obj.p1.x + dx, y: obj.p1.y + dy }, p2: { x: obj.p2.x + dx, y: obj.p2.y + dy } };
+      return {
+        ...obj,
+        p1: { x: obj.p1.x + dx, y: obj.p1.y + dy },
+        p2: { x: obj.p2.x + dx, y: obj.p2.y + dy },
+      };
+    case "rect":
+    case "ellipse":
+    case "blur":
+      return { ...obj, x: obj.x + dx, y: obj.y + dy };
+    case "text":
+    case "step":
+      return { ...obj, pos: { x: obj.pos.x + dx, y: obj.pos.y + dy } };
     case "angle":
       return {
         ...obj,
@@ -295,21 +446,24 @@ function translateObject(obj: EditorObj, dx: number, dy: number): EditorObj {
         elbow: { x: obj.elbow.x + dx, y: obj.elbow.y + dy },
         box: { x: obj.box.x + dx, y: obj.box.y + dy },
       };
-    case "step":
-      return { ...obj, pos: { x: obj.pos.x + dx, y: obj.pos.y + dy } };
     case "loupe":
       return {
         ...obj,
         source: { x: obj.source.x + dx, y: obj.source.y + dy },
         loupe: { x: obj.loupe.x + dx, y: obj.loupe.y + dy },
       };
-    case "blur":
-      return { ...obj, x: obj.x + dx, y: obj.y + dy };
   }
 }
 
 function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): EditorObj {
   switch (obj.type) {
+    case "pen":
+    case "highlighter": {
+      if (obj.points.length === 0) return obj;
+      const refPt = key === "start" ? obj.points[0] : obj.points[obj.points.length - 1];
+      return translateObject(obj, pt.x - refPt.x, pt.y - refPt.y);
+    }
+    case "line":
     case "dimension": {
       if (key === "p1") {
         const next = shiftKey ? snap45(obj.p2, pt) : pt;
@@ -318,6 +472,26 @@ function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): E
       const next = shiftKey ? snap45(obj.p1, pt) : pt;
       return { ...obj, p2: next };
     }
+    case "rect":
+    case "ellipse": {
+      if (key === "tl") {
+        const anchor = { x: obj.x + obj.w, y: obj.y + obj.h };
+        const next = shiftKey ? constrainSquare(anchor, pt) : pt;
+        return { ...obj, x: next.x, y: next.y, w: anchor.x - next.x, h: anchor.y - next.y };
+      }
+      const anchor = { x: obj.x, y: obj.y };
+      const next = shiftKey ? constrainSquare(anchor, pt) : pt;
+      return { ...obj, w: next.x - obj.x, h: next.y - obj.y };
+    }
+    case "blur": {
+      if (key === "tl") {
+        return { ...obj, w: obj.x + obj.w - pt.x, h: obj.y + obj.h - pt.y, x: pt.x, y: pt.y };
+      }
+      return { ...obj, w: pt.x - obj.x, h: pt.y - obj.y };
+    }
+    case "text":
+    case "step":
+      return { ...obj, pos: pt };
     case "angle":
       if (key === "a") return { ...obj, a: pt };
       if (key === "vertex") return { ...obj, vertex: pt };
@@ -336,20 +510,29 @@ function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): E
       if (key === "elbow") return { ...obj, elbow: pt, box: { x: obj.box.x, y: pt.y } };
       return { ...obj, box: { x: pt.x, y: obj.elbow.y } };
     }
-    case "step":
-      return { ...obj, pos: pt };
     case "loupe": {
       if (key === "source") return { ...obj, source: pt };
       if (key === "loupe") return { ...obj, loupe: pt };
       return { ...obj, radius: Math.max(36, Math.min(260, dist(obj.loupe, pt))) };
     }
-    case "blur": {
-      if (key === "tl") {
-        return { ...obj, w: obj.x + obj.w - pt.x, h: obj.y + obj.h - pt.y, x: pt.x, y: pt.y };
-      }
-      return { ...obj, w: pt.x - obj.x, h: pt.y - obj.y };
-    }
   }
+}
+
+function drawSmoothPath(ctx: CanvasRenderingContext2D, points: Pt[]): void {
+  if (points.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  if (points.length === 1) {
+    ctx.lineTo(points[0].x + 0.1, points[0].y + 0.1);
+    return;
+  }
+  for (let i = 1; i < points.length - 1; i++) {
+    const midX = (points[i].x + points[i + 1].x) / 2;
+    const midY = (points[i].y + points[i + 1].y) / 2;
+    ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+  }
+  const last = points[points.length - 1];
+  ctx.lineTo(last.x, last.y);
 }
 
 function drawArrowHead(
@@ -404,9 +587,34 @@ function drawPillLabel(
   ctx.restore();
 }
 
+function getCropHandles(r: RectBox): Array<{ key: string; pt: Pt }> {
+  return [
+    { key: "nw", pt: { x: r.x, y: r.y } },
+    { key: "n", pt: { x: r.x + r.w / 2, y: r.y } },
+    { key: "ne", pt: { x: r.x + r.w, y: r.y } },
+    { key: "e", pt: { x: r.x + r.w, y: r.y + r.h / 2 } },
+    { key: "se", pt: { x: r.x + r.w, y: r.y + r.h } },
+    { key: "s", pt: { x: r.x + r.w / 2, y: r.y + r.h } },
+    { key: "sw", pt: { x: r.x, y: r.y + r.h } },
+    { key: "w", pt: { x: r.x, y: r.y + r.h / 2 } },
+  ];
+}
+
+function clampCropRect(r: RectBox, maxW: number, maxH: number): RectBox {
+  const minSize = 24;
+  let w = Math.max(minSize, Math.min(maxW, r.w));
+  let h = Math.max(minSize, Math.min(maxH, r.h));
+  let x = Math.max(0, Math.min(maxW - w, r.x));
+  let y = Math.max(0, Math.min(maxH - h, r.y));
+  if (x + w > maxW) w = maxW - x;
+  if (y + h > maxH) h = maxH - y;
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
 function drawScene(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
+  sourceCrop: RectBox | null,
   objects: EditorObj[],
   unit: MeasureUnit,
   calibration: Calibration | null,
@@ -415,16 +623,19 @@ function drawScene(
   draftCalLine: { p1: Pt; p2: Pt } | null,
   draftAnglePts: Pt[],
   hoverPt: Pt | null,
+  activeCropOverlay: RectBox | null,
 ): void {
-  const w = img.naturalWidth;
-  const h = img.naturalHeight;
-  ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
+  const sx = sourceCrop ? sourceCrop.x : 0;
+  const sy = sourceCrop ? sourceCrop.y : 0;
+  const w = sourceCrop ? sourceCrop.w : img.naturalWidth;
+  const h = sourceCrop ? sourceCrop.h : img.naturalHeight;
 
-  // Scale typography proportionally to image resolution so 4K photos stay legible
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
+
   const baseScale = Math.max(1, Math.min(2.6, Math.max(w, h) / 1100));
 
-  // Pass 1: Blur / Pixelate rectangles first so annotations can sit cleanly above them
+  // Pass 1: Blur / Pixelate rectangles
   for (const obj of objects) {
     if (obj.type !== "blur") continue;
     const rx = Math.max(0, Math.round(Math.min(obj.x, obj.x + obj.w)));
@@ -442,7 +653,7 @@ function drawScene(
     const offCtx = off.getContext("2d");
     if (offCtx) {
       offCtx.imageSmoothingEnabled = true;
-      offCtx.drawImage(img, rx, ry, rw, rh, 0, 0, smallW, smallH);
+      offCtx.drawImage(img, sx + rx, sy + ry, rw, rh, 0, 0, smallW, smallH);
       ctx.save();
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(off, 0, 0, smallW, smallH, rx, ry, rw, rh);
@@ -458,18 +669,32 @@ function drawScene(
     }
   }
 
-  // Pass 2: Magnifier Loupes
+  // Pass 2: Highlighters (semi-transparent under opaque strokes)
+  for (const obj of objects) {
+    if (obj.type !== "highlighter") continue;
+    const sw = obj.strokeWidth * 4.5 * baseScale;
+    ctx.save();
+    ctx.globalAlpha = 0.36;
+    ctx.strokeStyle = obj.color;
+    ctx.lineWidth = sw;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    drawSmoothPath(ctx, obj.points);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pass 3: Magnifier Loupes
   for (const obj of objects) {
     if (obj.type !== "loupe") continue;
     const sw = obj.strokeWidth * baseScale;
     const reticleR = Math.max(14, obj.radius / obj.zoom);
 
-    // Connector line between reticle rim and loupe rim
     const ang = Math.atan2(obj.loupe.y - obj.source.y, obj.loupe.x - obj.source.x);
     const totalD = dist(obj.source, obj.loupe);
     if (totalD > reticleR + obj.radius + 4) {
-      const sx = obj.source.x + Math.cos(ang) * reticleR;
-      const sy = obj.source.y + Math.sin(ang) * reticleR;
+      const lx = obj.source.x + Math.cos(ang) * reticleR;
+      const ly = obj.source.y + Math.sin(ang) * reticleR;
       const ex = obj.loupe.x - Math.cos(ang) * obj.radius;
       const ey = obj.loupe.y - Math.sin(ang) * obj.radius;
       ctx.save();
@@ -477,13 +702,12 @@ function drawScene(
       ctx.lineWidth = Math.max(1.5, sw * 0.7);
       ctx.setLineDash([6 * baseScale, 4 * baseScale]);
       ctx.beginPath();
-      ctx.moveTo(sx, sy);
+      ctx.moveTo(lx, ly);
       ctx.lineTo(ex, ey);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Source reticle circle
     ctx.save();
     ctx.strokeStyle = obj.color;
     ctx.lineWidth = Math.max(1.5, sw * 0.75);
@@ -492,7 +716,6 @@ function drawScene(
     ctx.stroke();
     ctx.restore();
 
-    // Magnified circular loupe
     ctx.save();
     ctx.beginPath();
     ctx.arc(obj.loupe.x, obj.loupe.y, obj.radius, 0, Math.PI * 2);
@@ -504,8 +727,8 @@ function drawScene(
     const srcHalf = obj.radius / obj.zoom;
     ctx.drawImage(
       img,
-      obj.source.x - srcHalf,
-      obj.source.y - srcHalf,
+      sx + obj.source.x - srcHalf,
+      sy + obj.source.y - srcHalf,
       srcHalf * 2,
       srcHalf * 2,
       obj.loupe.x - obj.radius,
@@ -514,7 +737,6 @@ function drawScene(
       obj.radius * 2,
     );
 
-    // Subtle precision crosshair inside loupe
     ctx.strokeStyle = "rgba(255,255,255,0.45)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -525,7 +747,6 @@ function drawScene(
     ctx.stroke();
     ctx.restore();
 
-    // Outer rim + shadow
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.55)";
     ctx.shadowBlur = 12 * baseScale;
@@ -536,7 +757,6 @@ function drawScene(
     ctx.stroke();
     ctx.restore();
 
-    // Zoom pill badge at bottom rim
     drawPillLabel(
       ctx,
       { x: obj.loupe.x, y: obj.loupe.y + obj.radius },
@@ -546,14 +766,66 @@ function drawScene(
     );
   }
 
-  // Pass 3: Vector Technical Annotations
+  // Pass 4: Vector Drawing & CAD Technical Objects
   for (const obj of objects) {
-    if (obj.type === "blur" || obj.type === "loupe") continue;
+    if (obj.type === "blur" || obj.type === "loupe" || obj.type === "highlighter") continue;
     const sw = obj.strokeWidth * baseScale;
     const headSize = Math.max(10, sw * 3.8);
     const fontSize = Math.round(13 * baseScale);
 
-    if (obj.type === "dimension") {
+    if (obj.type === "pen") {
+      ctx.save();
+      ctx.strokeStyle = obj.color;
+      ctx.lineWidth = sw;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      drawSmoothPath(ctx, obj.points);
+      ctx.stroke();
+      ctx.restore();
+    } else if (obj.type === "line") {
+      ctx.save();
+      ctx.strokeStyle = obj.color;
+      ctx.lineWidth = sw;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(obj.p1.x, obj.p1.y);
+      ctx.lineTo(obj.p2.x, obj.p2.y);
+      ctx.stroke();
+      ctx.restore();
+    } else if (obj.type === "rect") {
+      ctx.save();
+      ctx.strokeStyle = obj.color;
+      ctx.lineWidth = sw;
+      ctx.lineJoin = "round";
+      ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
+      ctx.restore();
+    } else if (obj.type === "ellipse") {
+      const cx = obj.x + obj.w / 2;
+      const cy = obj.y + obj.h / 2;
+      const rx = Math.max(1, Math.abs(obj.w) / 2);
+      const ry = Math.max(1, Math.abs(obj.h) / 2);
+      ctx.save();
+      ctx.strokeStyle = obj.color;
+      ctx.lineWidth = sw;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (obj.type === "text") {
+      const tSize = Math.round((16 + obj.strokeWidth * 2.5) * baseScale);
+      ctx.save();
+      ctx.font = `700 ${tSize}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
+      ctx.shadowBlur = Math.max(4, tSize * 0.25);
+      ctx.lineWidth = Math.max(2, tSize * 0.12);
+      ctx.strokeStyle = obj.color === "#0f172a" ? "rgba(248, 250, 252, 0.85)" : "rgba(8, 12, 20, 0.82)";
+      ctx.strokeText(obj.text || "Text", obj.pos.x, obj.pos.y);
+      ctx.fillStyle = obj.color;
+      ctx.fillText(obj.text || "Text", obj.pos.x, obj.pos.y);
+      ctx.restore();
+    } else if (obj.type === "dimension") {
       const ang = Math.atan2(obj.p2.y - obj.p1.y, obj.p2.x - obj.p1.x);
       const perpX = -Math.sin(ang);
       const perpY = Math.cos(ang);
@@ -564,13 +836,11 @@ function drawScene(
       ctx.lineWidth = sw;
       ctx.lineCap = "round";
 
-      // Main line
       ctx.beginPath();
       ctx.moveTo(obj.p1.x, obj.p1.y);
       ctx.lineTo(obj.p2.x, obj.p2.y);
       ctx.stroke();
 
-      // Perpendicular end-ticks
       ctx.beginPath();
       ctx.moveTo(obj.p1.x - perpX * tickHalf, obj.p1.y - perpY * tickHalf);
       ctx.lineTo(obj.p1.x + perpX * tickHalf, obj.p1.y + perpY * tickHalf);
@@ -579,7 +849,6 @@ function drawScene(
       ctx.stroke();
       ctx.restore();
 
-      // Double-headed arrows
       drawArrowHead(ctx, obj.p2, obj.p1, headSize, obj.color);
       drawArrowHead(ctx, obj.p1, obj.p2, headSize, obj.color);
 
@@ -595,7 +864,6 @@ function drawScene(
       ctx.lineWidth = sw;
       ctx.lineCap = "round";
 
-      // Two rays from vertex
       ctx.beginPath();
       ctx.moveTo(obj.vertex.x, obj.vertex.y);
       ctx.lineTo(obj.a.x, obj.a.y);
@@ -603,14 +871,16 @@ function drawScene(
       ctx.lineTo(obj.b.x, obj.b.y);
       ctx.stroke();
 
-      // Angle arc
       const a1 = Math.atan2(obj.a.y - obj.vertex.y, obj.a.x - obj.vertex.x);
       const a2 = Math.atan2(obj.b.y - obj.vertex.y, obj.b.x - obj.vertex.x);
       let diff = a2 - a1;
       while (diff <= -Math.PI) diff += Math.PI * 2;
       while (diff > Math.PI) diff -= Math.PI * 2;
 
-      const arcR = Math.max(24 * baseScale, Math.min(54 * baseScale, Math.min(dist(obj.vertex, obj.a), dist(obj.vertex, obj.b)) * 0.45));
+      const arcR = Math.max(
+        24 * baseScale,
+        Math.min(54 * baseScale, Math.min(dist(obj.vertex, obj.a), dist(obj.vertex, obj.b)) * 0.45),
+      );
       ctx.beginPath();
       ctx.arc(obj.vertex.x, obj.vertex.y, arcR, a1, a1 + diff, diff < 0);
       ctx.stroke();
@@ -651,19 +921,16 @@ function drawScene(
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
 
-      // Target dot
       ctx.beginPath();
       ctx.arc(obj.target.x, obj.target.y, Math.max(4, sw * 1.4), 0, Math.PI * 2);
       ctx.fill();
 
-      // Bent leader line
       ctx.beginPath();
       ctx.moveTo(obj.target.x, obj.target.y);
       ctx.lineTo(obj.elbow.x, obj.elbow.y);
       ctx.lineTo(obj.box.x, obj.box.y);
       ctx.stroke();
 
-      // Text box anchored at box.x, box.y
       const label = obj.text || "Label";
       ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
       const tw = ctx.measureText(label).width;
@@ -713,7 +980,7 @@ function drawScene(
     }
   }
 
-  // Pass 4: Draft calibration line (while dragging)
+  // Pass 5: Draft calibration line
   if (draftCalLine) {
     ctx.save();
     ctx.strokeStyle = "#facc15";
@@ -731,7 +998,7 @@ function drawScene(
     drawPillLabel(ctx, mid, `${Math.round(dist(draftCalLine.p1, draftCalLine.p2))} px`, "#facc15", Math.round(13 * baseScale));
   }
 
-  // Pass 5: Draft 3-point angle preview
+  // Pass 6: Draft 3-point angle preview
   if (draftAnglePts.length > 0) {
     ctx.save();
     ctx.strokeStyle = "#38bdf8";
@@ -765,8 +1032,52 @@ function drawScene(
     ctx.restore();
   }
 
-  // Pass 6: Selection handles (interactive UI only)
-  if (selectedId) {
+  // Pass 7: Interactive Crop Overlay (darkened outside mask + rule-of-thirds + 8 handles)
+  if (activeCropOverlay) {
+    const cr = activeCropOverlay;
+    ctx.save();
+    ctx.fillStyle = "rgba(5, 8, 14, 0.68)";
+    // Top, Bottom, Left, Right outside bands
+    ctx.fillRect(0, 0, w, cr.y);
+    ctx.fillRect(0, cr.y + cr.h, w, Math.max(0, h - (cr.y + cr.h)));
+    ctx.fillRect(0, cr.y, cr.x, cr.h);
+    ctx.fillRect(cr.x + cr.w, cr.y, Math.max(0, w - (cr.x + cr.w)), cr.h);
+
+    // Rule-of-thirds grid
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = Math.max(1, 1 / Math.max(0.25, viewScale));
+    ctx.beginPath();
+    ctx.moveTo(cr.x + cr.w / 3, cr.y);
+    ctx.lineTo(cr.x + cr.w / 3, cr.y + cr.h);
+    ctx.moveTo(cr.x + (cr.w * 2) / 3, cr.y);
+    ctx.lineTo(cr.x + (cr.w * 2) / 3, cr.y + cr.h);
+    ctx.moveTo(cr.x, cr.y + cr.h / 3);
+    ctx.lineTo(cr.x + cr.w, cr.y + cr.h / 3);
+    ctx.moveTo(cr.x, cr.y + (cr.h * 2) / 3);
+    ctx.lineTo(cr.x + cr.w, cr.y + (cr.h * 2) / 3);
+    ctx.stroke();
+
+    // Outer crop border
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = Math.max(2, 2.2 / Math.max(0.25, viewScale));
+    ctx.strokeRect(cr.x, cr.y, cr.w, cr.h);
+
+    // 8 draggable handles
+    const hr = Math.max(6, 7 / Math.max(0.25, viewScale));
+    for (const hnd of getCropHandles(cr)) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.max(1.5, 2 / Math.max(0.25, viewScale));
+      ctx.beginPath();
+      ctx.rect(hnd.pt.x - hr, hnd.pt.y - hr, hr * 2, hr * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Pass 8: Selection handles (interactive UI only, hidden during crop)
+  if (selectedId && !activeCropOverlay) {
     const sel = objects.find((o) => o.id === selectedId);
     if (sel) {
       const hr = Math.max(5.5, 6.5 / Math.max(0.25, viewScale));
@@ -785,7 +1096,13 @@ function drawScene(
   }
 }
 
-export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoEditorProps) {
+export function PhotoEditor({
+  dropId,
+  fallbackDataUrl,
+  filename,
+  onClose,
+  onToast,
+}: PhotoEditorProps) {
   const [tool, setTool] = useState<EditorTool>("select");
   const [color, setColor] = useState<string>("#38bdf8");
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
@@ -794,17 +1111,29 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
   const [loupeZoom, setLoupeZoom] = useState<number>(3);
   const [exportFormat, setExportFormat] = useState<"png" | "jpeg">("png");
 
-  // Immutable undo/redo history
+  // Immutable undo/redo history (includes crop!)
   const [past, setPast] = useState<EditorStateSnapshot[]>([]);
-  const [present, setPresent] = useState<EditorStateSnapshot>({ objects: [], calibration: null });
+  const [present, setPresent] = useState<EditorStateSnapshot>({
+    objects: [],
+    calibration: null,
+    sourceCrop: null,
+  });
   const [future, setFuture] = useState<EditorStateSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // Image loading state
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState<number>(0);
 
   // Viewport state
   const [viewScale, setViewScale] = useState<number>(1);
   const [viewOffset, setViewOffset] = useState<Pt>({ x: 0, y: 0 });
-  const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   const [exporting, setExporting] = useState(false);
+
+  // Crop UI state
+  const [cropRect, setCropRect] = useState<RectBox | null>(null);
+  const [cropAspect, setCropAspect] = useState<CropAspect>("free");
 
   // Calibration prompt state
   const [pendingCalPx, setPendingCalPx] = useState<number | null>(null);
@@ -822,7 +1151,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const blobUrlRef = useRef<string | null>(null);
 
   const dragRef = useRef<
     | null
@@ -831,7 +1159,36 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     | { mode: "calibrate"; p1: Pt }
     | { mode: "move"; objId: string; lastPt: Pt; baseSnapshot: EditorStateSnapshot; moved: boolean }
     | { mode: "handle"; objId: string; handleKey: string; baseSnapshot: EditorStateSnapshot; moved: boolean }
+    | { mode: "crop-handle"; handleKey: string; startRect: RectBox; startPt: Pt }
+    | { mode: "crop-move"; startRect: RectBox; startPt: Pt }
   >(null);
+
+  // Active canvas dimensions (reflecting current applied crop)
+  const canvasSize = useMemo(() => {
+    if (!naturalSize) return null;
+    if (present.sourceCrop) {
+      return { w: present.sourceCrop.w, h: present.sourceCrop.h };
+    }
+    return naturalSize;
+  }, [naturalSize, present.sourceCrop]);
+
+  const fitCanvasToStage = useCallback((w: number, h: number) => {
+    const stage = stageRef.current;
+    if (!stage) {
+      setViewScale(1);
+      setViewOffset({ x: 0, y: 0 });
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 40 || rect.height <= 40) {
+      setViewScale(1);
+      setViewOffset({ x: 0, y: 0 });
+      return;
+    }
+    const fit = Math.min(1, (rect.width - 36) / Math.max(1, w), (rect.height - 36) / Math.max(1, h));
+    setViewScale(Math.max(0.15, +fit.toFixed(3)));
+    setViewOffset({ x: 0, y: 0 });
+  }, []);
 
   const commitState = useCallback((next: EditorStateSnapshot, pushUndo = true) => {
     setPresent((curr) => {
@@ -850,6 +1207,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       setFuture((f) => [present, ...f.slice(0, 49)]);
       setPresent(prev);
       setSelectedId(null);
+      setCropRect(null);
       return p.slice(0, -1);
     });
   }, [present]);
@@ -861,6 +1219,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       setPast((p) => [...p.slice(-49), present]);
       setPresent(next);
       setSelectedId(null);
+      setCropRect(null);
       return f.slice(1);
     });
   }, [present]);
@@ -874,80 +1233,106 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     setSelectedId(null);
   }, [selectedId, present, commitState]);
 
-  // Load image via managed Blob URL so memory is cleanly reclaimed on unmount / image change
+  // Load full-resolution image directly from main process via IPC bytes -> Blob URL.
+  // Never uses fetch(dataUrl), never sets img.crossOrigin, and only revokes Blob URL on cleanup.
   useEffect(() => {
     let active = true;
-    if (blobUrlRef.current) {
-      URL.revokeObjectURL(blobUrlRef.current);
-      blobUrlRef.current = null;
-    }
+    let createdBlobUrl: string | null = null;
+
     imgRef.current = null;
-    setImgSize(null);
+    setNaturalSize(null);
+    setLoadError(null);
     setPast([]);
     setFuture([]);
-    setPresent({ objects: [], calibration: null });
+    setPresent({ objects: [], calibration: null, sourceCrop: null });
     setSelectedId(null);
     setDraftAnglePts([]);
     setDraftCalLine(null);
     setPendingCalPx(null);
     setEditingLabel(null);
+    setCropRect(null);
 
-    if (!imageDataUrl) return;
-
-    void fetch(imageDataUrl)
-      .then((r) => r.blob())
-      .then((blob) => {
+    const loadImgElement = (src: string, allowFallback: boolean) => {
+      const img = new Image();
+      img.onload = () => {
         if (!active) return;
-        const objUrl = URL.createObjectURL(blob);
-        blobUrlRef.current = objUrl;
-        const img = new Image();
-        img.onload = () => {
-          if (!active) return;
-          imgRef.current = img;
-          setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
-          // Fit image cleanly inside the stage
-          const stage = stageRef.current;
-          if (stage) {
-            const rect = stage.getBoundingClientRect();
-            const fit = Math.min(
-              1,
-              (rect.width - 36) / Math.max(1, img.naturalWidth),
-              (rect.height - 36) / Math.max(1, img.naturalHeight),
-            );
-            setViewScale(Math.max(0.15, +fit.toFixed(3)));
-            setViewOffset({ x: 0, y: 0 });
-          }
-        };
-        img.src = objUrl;
-      })
-      .catch(() => {
-        // ignore decode error
-      });
+        imgRef.current = img;
+        setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+        setLoadError(null);
+        requestAnimationFrame(() => {
+          if (active) fitCanvasToStage(img.naturalWidth, img.naturalHeight);
+        });
+      };
+      img.onerror = () => {
+        if (!active) return;
+        if (allowFallback && fallbackDataUrl && src !== fallbackDataUrl) {
+          loadImgElement(fallbackDataUrl, false);
+          return;
+        }
+        setLoadError("Could not decode image for editing. The file may be missing or corrupted.");
+      };
+      img.src = src;
+    };
+
+    void (async () => {
+      try {
+        const res = await window.clipdrop.getHistoryImageBytes(dropId);
+        if (!active) return;
+        if (res.ok && res.bytes && res.bytes.byteLength > 0) {
+          const copy = new Uint8Array(res.bytes.byteLength);
+          copy.set(res.bytes);
+          const blob = new Blob([copy], { type: res.mimeType || "image/png" });
+          createdBlobUrl = URL.createObjectURL(blob);
+          loadImgElement(createdBlobUrl, true);
+          return;
+        }
+        if (fallbackDataUrl) {
+          loadImgElement(fallbackDataUrl, false);
+          return;
+        }
+        setLoadError(res.error || "Image file could not be loaded.");
+      } catch (err) {
+        if (!active) return;
+        if (fallbackDataUrl) {
+          loadImgElement(fallbackDataUrl, false);
+          return;
+        }
+        setLoadError(err instanceof Error ? err.message : "Failed to load image bytes.");
+      }
+    })();
 
     return () => {
       active = false;
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+        createdBlobUrl = null;
       }
       imgRef.current = null;
     };
-  }, [imageDataUrl]);
+  }, [dropId, fallbackDataUrl, loadAttempt, fitCanvasToStage]);
+
+  // Refit stage when crop changes canvas dimensions
+  useEffect(() => {
+    if (canvasSize) {
+      fitCanvasToStage(canvasSize.w, canvasSize.h);
+    }
+  }, [canvasSize?.w, canvasSize?.h, fitCanvasToStage]);
 
   // Redraw canvas whenever scene changes
   useEffect(() => {
     const canvas = canvasRef.current;
     const img = imgRef.current;
-    if (!canvas || !img || !imgSize) return;
-    if (canvas.width !== imgSize.w || canvas.height !== imgSize.h) {
-      canvas.width = imgSize.w;
-      canvas.height = imgSize.h;
+    if (!canvas || !img || !canvasSize) return;
+    if (canvas.width !== canvasSize.w || canvas.height !== canvasSize.h) {
+      canvas.width = canvasSize.w;
+      canvas.height = canvasSize.h;
     }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     drawScene(
       ctx,
       img,
+      present.sourceCrop,
       present.objects,
       unit,
       present.calibration,
@@ -956,10 +1341,88 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       draftCalLine,
       draftAnglePts,
       hoverPt,
+      tool === "crop" ? cropRect : null,
     );
-  }, [imgSize, present, unit, selectedId, viewScale, draftCalLine, draftAnglePts, hoverPt]);
+  }, [
+    canvasSize,
+    present,
+    unit,
+    selectedId,
+    viewScale,
+    draftCalLine,
+    draftAnglePts,
+    hoverPt,
+    tool,
+    cropRect,
+  ]);
 
-  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Delete/Backspace, Esc)
+  const enterCropTool = useCallback(() => {
+    if (!canvasSize) return;
+    setTool("crop");
+    setSelectedId(null);
+    setDraftAnglePts([]);
+    const padX = Math.round(canvasSize.w * 0.08);
+    const padY = Math.round(canvasSize.h * 0.08);
+    setCropAspect("free");
+    setCropRect(
+      clampCropRect(
+        { x: padX, y: padY, w: canvasSize.w - padX * 2, h: canvasSize.h - padY * 2 },
+        canvasSize.w,
+        canvasSize.h,
+      ),
+    );
+  }, [canvasSize]);
+
+  const applyAspectPreset = useCallback(
+    (aspect: CropAspect) => {
+      setCropAspect(aspect);
+      const ratio = ASPECT_RATIO_VALUES[aspect];
+      if (!ratio || !canvasSize || !cropRect) return;
+      const cx = cropRect.x + cropRect.w / 2;
+      const cy = cropRect.y + cropRect.h / 2;
+      let nextW = cropRect.w;
+      let nextH = nextW / ratio;
+      if (nextH > canvasSize.h) {
+        nextH = canvasSize.h;
+        nextW = nextH * ratio;
+      }
+      if (nextW > canvasSize.w) {
+        nextW = canvasSize.w;
+        nextH = nextW / ratio;
+      }
+      setCropRect(
+        clampCropRect(
+          { x: cx - nextW / 2, y: cy - nextH / 2, w: nextW, h: nextH },
+          canvasSize.w,
+          canvasSize.h,
+        ),
+      );
+    },
+    [canvasSize, cropRect],
+  );
+
+  const applyCrop = useCallback(() => {
+    if (!cropRect || !canvasSize || !naturalSize) return;
+    const baseX = present.sourceCrop ? present.sourceCrop.x : 0;
+    const baseY = present.sourceCrop ? present.sourceCrop.y : 0;
+    const nextSourceCrop: RectBox = {
+      x: Math.max(0, Math.round(baseX + cropRect.x)),
+      y: Math.max(0, Math.round(baseY + cropRect.y)),
+      w: Math.max(24, Math.min(naturalSize.w - Math.round(baseX + cropRect.x), Math.round(cropRect.w))),
+      h: Math.max(24, Math.min(naturalSize.h - Math.round(baseY + cropRect.y), Math.round(cropRect.h))),
+    };
+    const shiftedObjects = present.objects.map((o) => translateObject(o, -cropRect.x, -cropRect.y));
+    commitState({
+      ...present,
+      sourceCrop: nextSourceCrop,
+      objects: shiftedObjects,
+    });
+    setCropRect(null);
+    setTool("select");
+    onToast(`Cropped to ${nextSourceCrop.w}×${nextSourceCrop.h} (Ctrl+Z to undo)`);
+  }, [cropRect, canvasSize, naturalSize, present, commitState, onToast]);
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -974,16 +1437,22 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
         e.preventDefault();
         redo();
       } else if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedId) {
+        if (selectedId && tool !== "crop") {
           e.preventDefault();
           deleteSelected();
         }
+      } else if (e.key === "Enter" && tool === "crop" && cropRect) {
+        e.preventDefault();
+        applyCrop();
       } else if (e.key === "Escape") {
         if (editingLabel) {
           setEditingLabel(null);
         } else if (pendingCalPx !== null) {
           setPendingCalPx(null);
           setDraftCalLine(null);
+        } else if (tool === "crop") {
+          setCropRect(null);
+          setTool("select");
         } else if (draftAnglePts.length > 0) {
           setDraftAnglePts([]);
         } else if (selectedId) {
@@ -995,20 +1464,20 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, selectedId, deleteSelected, editingLabel, pendingCalPx, draftAnglePts.length, onClose]);
+  }, [undo, redo, selectedId, deleteSelected, editingLabel, pendingCalPx, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
 
   const screenToImage = useCallback(
     (clientX: number, clientY: number): Pt | null => {
       const canvas = canvasRef.current;
-      if (!canvas || !imgSize) return null;
+      if (!canvas || !canvasSize) return null;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
       return {
-        x: ((clientX - rect.left) / rect.width) * imgSize.w,
-        y: ((clientY - rect.top) / rect.height) * imgSize.h,
+        x: ((clientX - rect.left) / rect.width) * canvasSize.w,
+        y: ((clientY - rect.top) / rect.height) * canvasSize.h,
       };
     },
-    [imgSize],
+    [canvasSize],
   );
 
   const nextStepNumber = useMemo(() => {
@@ -1020,11 +1489,10 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
   }, [present.objects]);
 
   const handlePointerDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!imgSize) return;
+    if (!canvasSize) return;
     const pt = screenToImage(e.clientX, e.clientY);
     if (!pt) return;
 
-    // Middle-click or Space-drag pans canvas
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
       e.preventDefault();
       dragRef.current = { mode: "pan", startClient: { x: e.clientX, y: e.clientY }, startOffset: viewOffset };
@@ -1034,7 +1502,27 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
 
     const tol = Math.max(8, 10 / Math.max(0.25, viewScale));
 
-    // Select / Move / Drag Endpoints
+    // Crop interaction
+    if (tool === "crop" && cropRect) {
+      for (const hnd of getCropHandles(cropRect)) {
+        if (dist(pt, hnd.pt) <= tol + 6) {
+          dragRef.current = { mode: "crop-handle", handleKey: hnd.key, startRect: cropRect, startPt: pt };
+          return;
+        }
+      }
+      if (
+        pt.x >= cropRect.x &&
+        pt.x <= cropRect.x + cropRect.w &&
+        pt.y >= cropRect.y &&
+        pt.y <= cropRect.y + cropRect.h
+      ) {
+        dragRef.current = { mode: "crop-move", startRect: cropRect, startPt: pt };
+        return;
+      }
+      return;
+    }
+
+    // Select / Move / Drag Handles
     if (tool === "select") {
       if (selectedId) {
         const sel = present.objects.find((o) => o.id === selectedId);
@@ -1053,7 +1541,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
           }
         }
       }
-      // Hit-test topmost object
       for (let i = present.objects.length - 1; i >= 0; i--) {
         const obj = present.objects[i];
         if (hitTestObject(pt, obj, tol)) {
@@ -1079,7 +1566,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       return;
     }
 
-    // 3-Point Angle / Protractor tool (Point A -> Vertex -> Point B)
+    // 3-Point Angle / Protractor tool
     if (tool === "angle") {
       if (draftAnglePts.length === 0) {
         setDraftAnglePts([pt]);
@@ -1102,7 +1589,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       return;
     }
 
-    // Numbered Step badge (single-click auto-incrementing)
+    // Numbered Step badge
     if (tool === "step") {
       const newStep: StepObj = {
         id: uid(),
@@ -1117,10 +1604,36 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       return;
     }
 
-    // Drag-created objects: dimension, arrow, callout, loupe, blur
+    // Plain Text Tool (click anywhere to type)
+    if (tool === "text") {
+      const newText: TextObj = {
+        id: uid(),
+        type: "text",
+        pos: pt,
+        text: "Text",
+        color,
+        strokeWidth,
+      };
+      commitState({ ...present, objects: [...present.objects, newText] });
+      setSelectedId(newText.id);
+      setEditingLabel({ id: newText.id, value: "", hint: "Enter text" });
+      return;
+    }
+
+    // Drag-created objects
     const id = uid();
     let created: EditorObj;
-    if (tool === "dimension") {
+    if (tool === "pen") {
+      created = { id, type: "pen", points: [pt], color, strokeWidth };
+    } else if (tool === "highlighter") {
+      created = { id, type: "highlighter", points: [pt], color, strokeWidth };
+    } else if (tool === "line") {
+      created = { id, type: "line", p1: pt, p2: pt, color, strokeWidth };
+    } else if (tool === "rect") {
+      created = { id, type: "rect", x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth };
+    } else if (tool === "ellipse") {
+      created = { id, type: "ellipse", x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth };
+    } else if (tool === "dimension") {
       created = { id, type: "dimension", p1: pt, p2: pt, color, strokeWidth };
     } else if (tool === "arrow") {
       created = {
@@ -1150,7 +1663,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
         type: "loupe",
         source: pt,
         loupe: { x: pt.x + 110, y: pt.y - 90 },
-        radius: Math.max(55, Math.min(110, Math.round(Math.min(imgSize.w, imgSize.h) * 0.12))),
+        radius: Math.max(55, Math.min(110, Math.round(Math.min(canvasSize.w, canvasSize.h) * 0.12))),
         zoom: loupeZoom,
         color,
         strokeWidth,
@@ -1179,7 +1692,49 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       return;
     }
 
-    if (!pt) return;
+    if (!pt || !canvasSize) return;
+
+    if (drag.mode === "crop-move") {
+      const dx = pt.x - drag.startPt.x;
+      const dy = pt.y - drag.startPt.y;
+      setCropRect(
+        clampCropRect(
+          { x: drag.startRect.x + dx, y: drag.startRect.y + dy, w: drag.startRect.w, h: drag.startRect.h },
+          canvasSize.w,
+          canvasSize.h,
+        ),
+      );
+      return;
+    }
+
+    if (drag.mode === "crop-handle") {
+      const sr = drag.startRect;
+      let left = sr.x;
+      let top = sr.y;
+      let right = sr.x + sr.w;
+      let bottom = sr.y + sr.h;
+      const k = drag.handleKey;
+
+      if (k.includes("w")) left = Math.max(0, Math.min(right - 24, pt.x));
+      if (k.includes("e")) right = Math.min(canvasSize.w, Math.max(left + 24, pt.x));
+      if (k.includes("n")) top = Math.max(0, Math.min(bottom - 24, pt.y));
+      if (k.includes("s")) bottom = Math.min(canvasSize.h, Math.max(top + 24, pt.y));
+
+      let w = right - left;
+      let h = bottom - top;
+      const ratio = ASPECT_RATIO_VALUES[cropAspect];
+      if (ratio) {
+        if (k === "n" || k === "s") {
+          w = h * ratio;
+        } else {
+          h = w / ratio;
+        }
+        if (k.includes("w")) left = right - w;
+        if (k.includes("n")) top = bottom - h;
+      }
+      setCropRect(clampCropRect({ x: left, y: top, w, h }, canvasSize.w, canvasSize.h));
+      return;
+    }
 
     if (drag.mode === "calibrate") {
       const end = e.shiftKey ? snap45(drag.p1, pt) : pt;
@@ -1211,27 +1766,38 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     }
 
     if (drag.mode === "create") {
-      const snapped = e.shiftKey ? snap45(drag.origin, pt) : pt;
+      const snapped45 = e.shiftKey ? snap45(drag.origin, pt) : pt;
+      const snappedSq = e.shiftKey ? constrainSquare(drag.origin, pt) : pt;
       setPresent((curr) => ({
         ...curr,
         objects: curr.objects.map((o) => {
           if (o.id !== drag.objId) return o;
-          if (o.type === "dimension") {
-            return { ...o, p2: snapped };
+          if (o.type === "pen" || o.type === "highlighter") {
+            const last = o.points[o.points.length - 1];
+            if (!last || dist(last, pt) >= 2.5) {
+              return { ...o, points: [...o.points, pt] };
+            }
+            return o;
+          }
+          if (o.type === "line" || o.type === "dimension") {
+            return { ...o, p2: snapped45 };
+          }
+          if (o.type === "rect" || o.type === "ellipse") {
+            return { ...o, w: snappedSq.x - o.x, h: snappedSq.y - o.y };
           }
           if (o.type === "arrow") {
             if (o.style === "curved") {
-              const midX = (o.p1.x + snapped.x) / 2;
-              const midY = (o.p1.y + snapped.y) / 2;
-              const dx = snapped.x - o.p1.x;
-              const dy = snapped.y - o.p1.y;
+              const midX = (o.p1.x + snapped45.x) / 2;
+              const midY = (o.p1.y + snapped45.y) / 2;
+              const dx = snapped45.x - o.p1.x;
+              const dy = snapped45.y - o.p1.y;
               return {
                 ...o,
-                p2: snapped,
+                p2: snapped45,
                 ctrl: { x: midX - dy * 0.22, y: midY + dx * 0.22 },
               };
             }
-            return { ...o, p2: snapped };
+            return { ...o, p2: snapped45 };
           }
           if (o.type === "callout") {
             const shoulder = pt.x >= o.target.x ? 38 : -38;
@@ -1275,9 +1841,11 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       const created = present.objects.find((o) => o.id === drag.objId);
       const tooSmall =
         !created ||
-        (created.type === "dimension" && dist(created.p1, created.p2) < 6) ||
-        (created.type === "arrow" && dist(created.p1, created.p2) < 6) ||
-        (created.type === "blur" && (Math.abs(created.w) < 6 || Math.abs(created.h) < 6));
+        ((created.type === "dimension" || created.type === "arrow" || created.type === "line") &&
+          dist(created.p1, created.p2) < 5) ||
+        ((created.type === "rect" || created.type === "ellipse" || created.type === "blur") &&
+          Math.abs(created.w) < 5 &&
+          Math.abs(created.h) < 5);
       if (tooSmall) {
         setPresent(drag.baseSnapshot);
         setSelectedId(null);
@@ -1292,12 +1860,18 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tool === "crop") return;
     const pt = screenToImage(e.clientX, e.clientY);
     if (!pt) return;
     const tol = Math.max(10, 12 / Math.max(0.25, viewScale));
     for (let i = present.objects.length - 1; i >= 0; i--) {
       const obj = present.objects[i];
       if (!hitTestObject(pt, obj, tol)) continue;
+      if (obj.type === "text") {
+        setSelectedId(obj.id);
+        setEditingLabel({ id: obj.id, value: obj.text, hint: "Edit text" });
+        return;
+      }
       if (obj.type === "callout") {
         setSelectedId(obj.id);
         setEditingLabel({ id: obj.id, value: obj.text, hint: "Callout text" });
@@ -1343,6 +1917,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       ...present,
       objects: present.objects.map((o) => {
         if (o.id !== editingLabel.id) return o;
+        if (o.type === "text") return { ...o, text: val || "Text" };
         if (o.type === "callout") return { ...o, text: val || "Label" };
         if (o.type === "dimension") return { ...o, labelOverride: val || undefined };
         if (o.type === "step") return { ...o, label: val || String(o.num) };
@@ -1352,7 +1927,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     setEditingLabel(null);
   };
 
-  // Update selected object's color/stroke/loupeZoom when tweaked in toolbar
   const handleColorPick = (nextColor: string) => {
     setColor(nextColor);
     if (selectedId) {
@@ -1388,16 +1962,29 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
   const renderFlattenedDataUrl = useCallback(
     (fmt: "png" | "jpeg"): string | null => {
       const img = imgRef.current;
-      if (!img || !imgSize) return null;
+      if (!img || !canvasSize) return null;
       const off = document.createElement("canvas");
-      off.width = imgSize.w;
-      off.height = imgSize.h;
+      off.width = canvasSize.w;
+      off.height = canvasSize.h;
       const ctx = off.getContext("2d");
       if (!ctx) return null;
-      drawScene(ctx, img, present.objects, unit, present.calibration, null, 1, null, [], null);
+      drawScene(
+        ctx,
+        img,
+        present.sourceCrop,
+        present.objects,
+        unit,
+        present.calibration,
+        null,
+        1,
+        null,
+        [],
+        null,
+        null,
+      );
       return off.toDataURL(fmt === "jpeg" ? "image/jpeg" : "image/png", 0.92);
     },
-    [imgSize, present, unit],
+    [canvasSize, present, unit],
   );
 
   const handleExportCopy = async () => {
@@ -1443,26 +2030,96 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
     }
   };
 
-  const toolItems: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
+  const standardTools: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
     {
       id: "select",
       label: "Select / Move",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M4 4l7.07 17 2.51-7.39L21 11.07z" />
         </svg>
       ),
     },
     {
+      id: "pen",
+      label: "Freehand Pen / Brush",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 19l7-7 3 3-7 7-3-3z" />
+          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+        </svg>
+      ),
+    },
+    {
+      id: "highlighter",
+      label: "Highlighter (Semi-Transparent)",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m9 11-6 6v3h9l3-3" />
+          <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+        </svg>
+      ),
+    },
+    {
+      id: "line",
+      label: "Straight Line (Shift snaps 45°)",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+          <line x1="5" y1="19" x2="19" y2="5" />
+        </svg>
+      ),
+    },
+    {
+      id: "rect",
+      label: "Rectangle (Shift for Square)",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="5" width="16" height="14" rx="1.5" />
+        </svg>
+      ),
+    },
+    {
+      id: "ellipse",
+      label: "Ellipse / Circle (Shift for Circle)",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <ellipse cx="12" cy="12" rx="9" ry="7" />
+        </svg>
+      ),
+    },
+    {
+      id: "text",
+      label: "Plain Text Tool",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="4 7 4 4 20 4 20 7" />
+          <line x1="9" y1="20" x2="15" y2="20" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+        </svg>
+      ),
+    },
+    {
+      id: "crop",
+      label: "Crop Image",
+      icon: (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+          <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+        </svg>
+      ),
+    },
+  ];
+
+  const technicalTools: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
+    {
       id: "calibrate",
       label: "Calibrate Scale",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z" />
           <path d="m14.5 12.5 2-2" />
           <path d="m11.5 9.5 2-2" />
           <path d="m8.5 6.5 2-2" />
-          <path d="m17.5 15.5 2-2" />
         </svg>
       ),
     },
@@ -1470,7 +2127,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "dimension",
       label: "CAD Dimension (Shift snaps 45°)",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="3" y1="6" x2="3" y2="18" />
           <line x1="21" y1="6" x2="21" y2="18" />
           <line x1="6" y1="12" x2="18" y2="12" />
@@ -1483,7 +2140,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "angle",
       label: "Angle / Protractor (3-point)",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M4 19h16" />
           <path d="M4 19L16 5" />
           <path d="M11 19a7 7 0 0 0-2.5-5.4" />
@@ -1494,7 +2151,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "arrow",
       label: "Smart Arrow (Shift snaps 45°)",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="5" y1="19" x2="19" y2="5" />
           <polyline points="10 5 19 5 19 14" />
         </svg>
@@ -1504,7 +2161,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "callout",
       label: "Leader Callout",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="4" cy="18" r="2" />
           <polyline points="5.5 16.5 10 9 13 9" />
           <rect x="13" y="5" width="8" height="8" rx="1.5" />
@@ -1515,7 +2172,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "step",
       label: "Numbered Step (1, 2, 3…)",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="9" />
           <path d="M10.5 9.5 12 8v8" />
           <line x1="10" y1="16" x2="14" y2="16" />
@@ -1526,7 +2183,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "loupe",
       label: "Magnifier Loupe",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="11" cy="11" r="7" />
           <line x1="21" y1="21" x2="16.65" y2="16.65" />
           <line x1="11" y1="8" x2="11" y2="14" />
@@ -1538,7 +2195,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
       id: "blur",
       label: "Quick Blur / Pixelate",
       icon: (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2" />
           <line x1="9" y1="3" x2="9" y2="21" />
           <line x1="15" y1="3" x2="15" y2="21" />
@@ -1564,21 +2221,46 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
           borderBottom: "1px solid #252f44",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 3, flexWrap: "wrap" }}>
           <button className="btn btn-secondary" onClick={onClose} title="Exit Editor (Esc)">
             ← Viewer
           </button>
-          <span style={{ width: 1, height: 20, background: "#252f44", margin: "0 4px" }} />
-          {toolItems.map((t) => {
+          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
+          {standardTools.map((t) => {
             const active = tool === t.id;
             return (
               <button
                 key={t.id}
                 type="button"
                 className={`btn ${active ? "btn-primary" : "btn-secondary"}`}
-                style={{ padding: "5px 8px", display: "inline-flex", alignItems: "center", gap: 5 }}
+                style={{ padding: "5px 7px", display: "inline-flex", alignItems: "center" }}
+                onClick={() => {
+                  if (t.id === "crop") {
+                    enterCropTool();
+                  } else {
+                    setTool(t.id);
+                    setCropRect(null);
+                    setDraftAnglePts([]);
+                  }
+                }}
+                title={t.label}
+              >
+                {t.icon}
+              </button>
+            );
+          })}
+          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
+          {technicalTools.map((t) => {
+            const active = tool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={`btn ${active ? "btn-primary" : "btn-secondary"}`}
+                style={{ padding: "5px 7px", display: "inline-flex", alignItems: "center" }}
                 onClick={() => {
                   setTool(t.id);
+                  setCropRect(null);
                   setDraftAnglePts([]);
                 }}
                 title={t.label}
@@ -1587,13 +2269,13 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
               </button>
             );
           })}
-          <span style={{ width: 1, height: 20, background: "#252f44", margin: "0 4px" }} />
+          <span style={{ width: 1, height: 18, background: "#252f44", margin: "0 3px" }} />
           <button
             className="btn btn-secondary"
             onClick={undo}
             disabled={past.length === 0}
             title="Undo (Ctrl+Z)"
-            style={{ padding: "5px 8px" }}
+            style={{ padding: "5px 7px" }}
           >
             ↶
           </button>
@@ -1602,16 +2284,16 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             onClick={redo}
             disabled={future.length === 0}
             title="Redo (Ctrl+Y)"
-            style={{ padding: "5px 8px" }}
+            style={{ padding: "5px 7px" }}
           >
             ↷
           </button>
-          {selectedId && (
+          {selectedId && tool !== "crop" && (
             <button
               className="btn btn-danger"
               onClick={deleteSelected}
               title="Delete Selected (Del)"
-              style={{ padding: "5px 8px" }}
+              style={{ padding: "5px 7px" }}
             >
               Delete
             </button>
@@ -1630,13 +2312,13 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             <option value="png">PNG</option>
             <option value="jpeg">JPEG</option>
           </select>
-          <button className="btn btn-primary" disabled={exporting} onClick={() => void handleExportCopy()}>
+          <button className="btn btn-primary" disabled={exporting || !canvasSize} onClick={() => void handleExportCopy()}>
             Copy
           </button>
-          <button className="btn btn-secondary" disabled={exporting} onClick={() => void handleExportSave()}>
+          <button className="btn btn-secondary" disabled={exporting || !canvasSize} onClick={() => void handleExportSave()}>
             Save As…
           </button>
-          <button className="btn btn-secondary" disabled={exporting} onClick={() => void handleExportSend()}>
+          <button className="btn btn-secondary" disabled={exporting || !canvasSize} onClick={() => void handleExportSend()}>
             Send
           </button>
         </div>
@@ -1657,7 +2339,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {/* Color Swatches */}
           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
             {COLOR_SWATCHES.map((sw) => (
               <button
@@ -1679,7 +2360,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             ))}
           </div>
 
-          {/* Stroke Width Slider */}
           <label style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#94a3b8" }}>
             <span>Stroke {strokeWidth}px</span>
             <input
@@ -1692,7 +2372,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             />
           </label>
 
-          {/* Unit Selector */}
           <label style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#94a3b8" }}>
             <span>Unit</span>
             <select
@@ -1708,7 +2387,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             </select>
           </label>
 
-          {/* Contextual Tool Sub-Options */}
           {tool === "arrow" && (
             <div style={{ display: "inline-flex", gap: 4 }}>
               {(["straight", "curved", "double"] as ArrowStyle[]).map((st) => (
@@ -1744,7 +2422,6 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
           )}
         </div>
 
-        {/* Calibration Status & Zoom */}
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {present.calibration ? (
             <span className="pill pill-green">
@@ -1772,6 +2449,51 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
           </button>
         </div>
       </div>
+
+      {/* Contextual Crop Controls Bar */}
+      {tool === "crop" && cropRect && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "8px 12px",
+            background: "rgba(56, 189, 248, 0.10)",
+            borderBottom: "1px solid rgba(56, 189, 248, 0.35)",
+            fontSize: 12.5,
+          }}
+        >
+          <span style={{ color: "#7dd3fc", fontWeight: 600 }}>Aspect:</span>
+          {(["free", "1:1", "16:9", "4:3"] as CropAspect[]).map((asp) => (
+            <button
+              key={asp}
+              type="button"
+              className={`btn ${cropAspect === asp ? "btn-primary" : "btn-secondary"}`}
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+              onClick={() => applyAspectPreset(asp)}
+            >
+              {asp === "free" ? "Free" : asp}
+            </button>
+          ))}
+          <span className="pill pill-slate">
+            {cropRect.w} × {cropRect.h} px
+          </span>
+          <button className="btn btn-primary" onClick={applyCrop}>
+            Apply Crop
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => {
+              setCropRect(null);
+              setTool("select");
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
 
       {/* Inline Calibration Bar */}
       {pendingCalPx !== null && (
@@ -1826,7 +2548,7 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
         </div>
       )}
 
-      {/* Inline Double-Click Label Editor Bar */}
+      {/* Inline Double-Click / New Text Label Editor Bar */}
       {editingLabel && (
         <div
           style={{
@@ -1879,7 +2601,35 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
           setViewScale((s) => Math.max(0.15, Math.min(4, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
         }}
       >
-        {imgSize ? (
+        {loadError ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 10,
+              padding: 24,
+              background: "#131926",
+              border: "1px solid rgba(248, 113, 113, 0.45)",
+              borderRadius: 12,
+              maxWidth: 380,
+              textAlign: "center",
+            }}
+          >
+            <div style={{ color: "#f87171", fontWeight: 700, fontSize: 14 }}>Unable to Load Image</div>
+            <div className="muted" style={{ fontSize: 12.5 }}>
+              {loadError}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+              <button className="btn btn-primary" onClick={() => setLoadAttempt((n) => n + 1)}>
+                Retry
+              </button>
+              <button className="btn btn-secondary" onClick={onClose}>
+                Back to Viewer
+              </button>
+            </div>
+          </div>
+        ) : canvasSize ? (
           <canvas
             ref={canvasRef}
             onMouseDown={handlePointerDown}
@@ -1888,10 +2638,10 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
             onMouseLeave={handlePointerUp}
             onDoubleClick={handleDoubleClick}
             style={{
-              width: imgSize.w * viewScale,
-              height: imgSize.h * viewScale,
+              width: canvasSize.w * viewScale,
+              height: canvasSize.h * viewScale,
               transform: `translate(${viewOffset.x}px, ${viewOffset.y}px)`,
-              cursor: tool === "select" ? "default" : "crosshair",
+              cursor: tool === "select" ? "default" : tool === "crop" ? "move" : "crosshair",
               boxShadow: "0 12px 36px rgba(0, 0, 0, 0.65)",
               borderRadius: 4,
             }}
@@ -1914,19 +2664,26 @@ export function PhotoEditor({ imageDataUrl, filename, onClose, onToast }: PhotoE
         }}
       >
         <span>
-          {tool === "angle"
-            ? draftAnglePts.length === 0
-              ? "Angle tool: Click Point A"
-              : draftAnglePts.length === 1
-                ? "Angle tool: Click Vertex"
-                : "Angle tool: Click Point B"
-            : tool === "calibrate"
-              ? "Calibrate: Drag across a known reference length (hold Shift for 45° snap)"
-              : tool === "select"
-                ? "Click to select • Drag body or handles • Double-click label to edit • Del to remove"
-                : "Drag to draw • Hold Shift to snap 0°/45°/90° • Alt+Drag or Middle-click to pan"}
+          {tool === "crop"
+            ? "Drag crop handles or box • Choose aspect preset • Enter / Apply Crop (Ctrl+Z to undo)"
+            : tool === "angle"
+              ? draftAnglePts.length === 0
+                ? "Angle tool: Click Point A"
+                : draftAnglePts.length === 1
+                  ? "Angle tool: Click Vertex"
+                  : "Angle tool: Click Point B"
+              : tool === "calibrate"
+                ? "Calibrate: Drag across a known reference length (hold Shift for 45° snap)"
+                : tool === "text"
+                  ? "Text tool: Click anywhere to place text • Double-click anytime to edit"
+                  : tool === "select"
+                    ? "Click to select • Drag body or handles • Double-click text/label to edit • Del to remove"
+                    : "Drag to draw • Hold Shift to snap 0°/45°/90° or square/circle • Alt+Drag to pan"}
         </span>
-        <span>Ctrl+Z Undo • Ctrl+Y Redo • {present.objects.length} object(s)</span>
+        <span>
+          {canvasSize ? `${canvasSize.w}×${canvasSize.h} • ` : ""}
+          Ctrl+Z Undo • Ctrl+Y Redo • {present.objects.length} object(s)
+        </span>
       </div>
     </div>
   );

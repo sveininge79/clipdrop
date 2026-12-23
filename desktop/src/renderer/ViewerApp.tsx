@@ -75,40 +75,51 @@ export function ViewerApp() {
   const currentItem = currentIndex >= 0 ? imageItems[currentIndex] : null;
 
   useEffect(() => {
-    if (viewerBlobUrlRef.current) {
-      URL.revokeObjectURL(viewerBlobUrlRef.current);
-      viewerBlobUrlRef.current = null;
-    }
+    let active = true;
+    let createdBlobUrl: string | null = null;
+
     if (!currentItem) {
       setFullDataUrl("");
       setViewerBlobUrl("");
       setEditing(false);
       return;
     }
-    let active = true;
     setEditing(false);
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
-    void window.clipdrop.getHistoryImage(currentItem.id).then(async (res) => {
+    setFullDataUrl(currentItem.thumbnailDataUrl || "");
+
+    void (async () => {
+      try {
+        const bytesRes = await window.clipdrop.getHistoryImageBytes(currentItem.id);
+        if (!active) return;
+        if (bytesRes.ok && bytesRes.bytes && bytesRes.bytes.byteLength > 0) {
+          const copy = new Uint8Array(bytesRes.bytes.byteLength);
+          copy.set(bytesRes.bytes);
+          const blob = new Blob([copy], { type: bytesRes.mimeType || "image/png" });
+          createdBlobUrl = URL.createObjectURL(blob);
+          viewerBlobUrlRef.current = createdBlobUrl;
+          setViewerBlobUrl(createdBlobUrl);
+          return;
+        }
+      } catch {
+        // fall through to dataUrl
+      }
+      const res = await window.clipdrop.getHistoryImage(currentItem.id);
       if (!active) return;
       const src = res.ok && res.dataUrl ? res.dataUrl : currentItem.thumbnailDataUrl;
       setFullDataUrl(src);
-      try {
-        const blob = await (await fetch(src)).blob();
-        if (!active) return;
-        const objUrl = URL.createObjectURL(blob);
-        viewerBlobUrlRef.current = objUrl;
-        setViewerBlobUrl(objUrl);
-      } catch {
-        if (active) setViewerBlobUrl(src);
-      }
-    });
+      setViewerBlobUrl(src);
+    })();
+
     return () => {
       active = false;
-      if (viewerBlobUrlRef.current) {
-        URL.revokeObjectURL(viewerBlobUrlRef.current);
-        viewerBlobUrlRef.current = null;
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+        if (viewerBlobUrlRef.current === createdBlobUrl) {
+          viewerBlobUrlRef.current = null;
+        }
       }
     };
   }, [currentItem?.id]);
@@ -303,9 +314,10 @@ export function ViewerApp() {
         </div>
       </div>
 
-      {editing && currentItem && fullDataUrl ? (
+      {editing && currentItem ? (
         <PhotoEditor
-          imageDataUrl={fullDataUrl}
+          dropId={currentItem.id}
+          fallbackDataUrl={fullDataUrl || currentItem.thumbnailDataUrl}
           filename={currentItem.filename}
           onClose={() => setEditing(false)}
           onToast={showToast}
@@ -357,9 +369,9 @@ export function ViewerApp() {
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <button
                 className="btn btn-primary"
-                disabled={!currentItem || !fullDataUrl}
+                disabled={!currentItem}
                 onClick={() => setEditing(true)}
-                title="Open Technical Photo Editor (CAD Dimensions, Angles, Arrows, Loupe, Blur)"
+                title="Open Technical Photo Editor (Pen, Shapes, Crop, CAD Dimensions, Angles, Loupe, Blur)"
                 style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

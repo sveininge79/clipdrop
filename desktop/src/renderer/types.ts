@@ -180,6 +180,9 @@ export interface ClipDropApi {
   sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  getHistoryImageBytes: (
+    dropId: string,
+  ) => Promise<{ ok: boolean; bytes?: Uint8Array; mimeType?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
   copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
   saveImageDataUrl: (
