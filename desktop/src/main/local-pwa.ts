@@ -907,6 +907,8 @@ export const LOCAL_PWA_HTML = `<!doctype html>
           xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name || "photo.png"));
           xhr.setRequestHeader("X-Transfer-Id", transferId);
           xhr.setRequestHeader("X-Drop-Id", dropId);
+          xhr.setRequestHeader("X-Original-Size", String(file.size || 0));
+          xhr.setRequestHeader("X-Image-Resized", "0");
           xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
           xhr.upload.onprogress = (ev) => {
             resetStall();
@@ -926,42 +928,52 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         });
       }
 
+      let isDispatchingLocalFiles = false;
       async function sendFiles(files) {
         const valid = files.filter((f) => f && f.size > 0);
         if (valid.length === 0 || !creds) return;
-        for (const file of valid) {
-          const localId = randomId("up");
-          const transferId = createTransferId();
-          uploads.set(localId, { filename: file.name || "photo.png", size: file.size, previewUrl: URL.createObjectURL(file), tone: "slate", statusText: "Uploading…", errorDetail: "" });
-          renderUploads();
-          let res;
-          try {
-            res = await uploadFileViaXhr(file, transferId, localId, (pct) => {
-              const u = uploads.get(localId);
-              if (u) {
-                u.statusText = "Uploading " + pct + "%…";
-                renderUploads();
-              }
-            });
-          } catch (err) {
-            const u = uploads.get(localId);
-            if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
-            continue;
-          }
-          // Post-upload UI & IndexedDB updates strictly isolated from network catch
-          try {
-            const u = uploads.get(localId); if (!u) continue;
-            const data = res.data;
-            if (res.ok && data && data.status === "delivered") {
-              u.tone = "green";
-              u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
-              showToast("Sent via Local Wi-Fi (Full Res) ✓");
-            } else {
-              u.tone = "red"; u.statusText = "Failed"; u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
-            }
+        if (isDispatchingLocalFiles) {
+          showToast("Upload already in progress…");
+          return;
+        }
+        isDispatchingLocalFiles = true;
+        try {
+          for (const file of valid) {
+            const localId = randomId("up");
+            const transferId = createTransferId();
+            uploads.set(localId, { filename: file.name || "photo.png", size: file.size, previewUrl: URL.createObjectURL(file), tone: "slate", statusText: "Uploading…", errorDetail: "" });
             renderUploads();
-            void saveHistoryRecord({ id: localId, bucket: "upload", kind: "image", filename: u.filename, size: u.size, tone: u.tone, statusText: u.statusText, errorDetail: u.errorDetail, createdAt: Date.now(), blob: file });
-          } catch {}
+            let res;
+            try {
+              res = await uploadFileViaXhr(file, transferId, localId, (pct) => {
+                const u = uploads.get(localId);
+                if (u) {
+                  u.statusText = "Uploading " + pct + "%…";
+                  renderUploads();
+                }
+              });
+            } catch (err) {
+              const u = uploads.get(localId);
+              if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
+              continue;
+            }
+            // Post-upload UI & IndexedDB updates strictly isolated from network catch
+            try {
+              const u = uploads.get(localId); if (!u) continue;
+              const data = res.data;
+              if (res.ok && data && data.status === "delivered") {
+                u.tone = "green";
+                u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
+                showToast("Sent via Local Wi-Fi (Full Res) ✓");
+              } else {
+                u.tone = "red"; u.statusText = "Failed"; u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+              }
+              renderUploads();
+              void saveHistoryRecord({ id: localId, bucket: "upload", kind: "image", filename: u.filename, size: u.size, tone: u.tone, statusText: u.statusText, errorDetail: u.errorDetail, createdAt: Date.now(), blob: file });
+            } catch {}
+          }
+        } finally {
+          isDispatchingLocalFiles = false;
         }
       }
 

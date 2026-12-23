@@ -98,6 +98,8 @@ export interface DropHistoryItem {
   source: "mobile" | "desktop" | "shortcut";
   transport?: "local" | "cloud";
   transportNote?: string;
+  wasResized?: boolean;
+  originalByteLength?: number;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
@@ -178,6 +180,7 @@ export interface ClipDropApi {
   createNewRoom: () => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
+  deleteHistoryItems: (dropIds: string[]) => Promise<AppSnapshot>;
   openViewer: (dropId: string, filter?: HistorySourceFilter) => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   hideToTray: () => Promise<{ ok: boolean }>;

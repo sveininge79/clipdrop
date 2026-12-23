@@ -1007,6 +1007,9 @@ function wireRelayEvents(): void {
   });
 }
 
+const DUPLICATE_SIGNATURE_WINDOW_MS = 3_000;
+const recentDropSignatures = new Map<string, number>();
+
 async function processIncomingDropUnified(
   meta: RelayedDropStartMessage,
   bytes: Buffer,
@@ -1018,14 +1021,25 @@ async function processIncomingDropUnified(
     return { ok: false, error: "Receiver is paused" };
   }
 
-  // Hybrid deduplication by dropId AND transferId:
-  // If the same transferId arrives twice (e.g. Local Wi-Fi + Cloud Relay fallback),
-  // always keep the larger/full-res Local Wi-Fi copy and discard or replace any smaller copy.
+  // Hybrid deduplication by dropId, transferId, AND (sourceDevice, filename, byteLength) within 3s:
+  // Blocks duplicate submissions and keeps the larger/full-res Local Wi-Fi copy when both arrive.
   const transferId = (meta.transferId || meta.dropId || "").trim();
   if (dropDeduper.checkAndMark(meta.dropId)) {
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
     return { ok: true };
   }
+  const nowMs = Date.now();
+  const sigKey = `${(meta.fromDeviceName || "").toLowerCase()}|${(meta.filename || "").toLowerCase()}|${bytes.byteLength}`;
+  for (const [k, ts] of recentDropSignatures) {
+    if (nowMs - ts > DUPLICATE_SIGNATURE_WINDOW_MS) recentDropSignatures.delete(k);
+  }
+  const prevSigTs = recentDropSignatures.get(sigKey);
+  if (prevSigTs !== undefined && nowMs - prevSigTs <= DUPLICATE_SIGNATURE_WINDOW_MS) {
+    if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
+    return { ok: true };
+  }
+  recentDropSignatures.set(sigKey, nowMs);
+
   const existingByTransfer = transferId ? store.findHistoryByTransferId(transferId) : undefined;
   let replacingExistingTransfer = false;
   if (existingByTransfer) {
@@ -1729,6 +1743,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("clipdrop:delete-history-item", async (_event, dropId: string) => {
     store.deleteHistoryItem(dropId);
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:delete-history-items", async (_event, dropIds: string[]) => {
+    store.deleteHistoryItems(Array.isArray(dropIds) ? dropIds : []);
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();
     return snapshot;

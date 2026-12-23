@@ -795,7 +795,23 @@ export const PWA_HTML = `<!doctype html>
     </section>
 
     <!-- Paired Main View -->
-    <div id="pairedView" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+    <div id="pairedView" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <!-- Clean Full-Width Single-Line Route Mode Bar -->
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <div class="seg-toggle" role="radiogroup" aria-label="Transport mode" style="display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; padding:3px; width:100%;">
+          <button id="modeBtnAuto" class="seg-btn active" type="button" data-mode="auto" style="white-space:nowrap; padding:7px 6px; font-size:12.5px;" title="Auto — Local Wi-Fi first, Cloud Relay fallback">Auto</button>
+          <button id="modeBtnLocal" class="seg-btn" type="button" data-mode="local" style="white-space:nowrap; padding:7px 6px; font-size:12.5px;" title="Local Wi-Fi only — full resolution, no Cloud fallback">Local Wi-Fi</button>
+          <button id="modeBtnCloud" class="seg-btn" type="button" data-mode="cloud" style="white-space:nowrap; padding:7px 6px; font-size:12.5px;" title="Cloud Relay / 5G — skips Local Wi-Fi">Cloud (5G)</button>
+        </div>
+        <div id="routeStatusRow" style="display:flex; align-items:center; justify-content:space-between; padding:0 4px; font-size:11.5px; color:var(--muted);">
+          <span style="display:inline-flex; align-items:center; gap:6px;">
+            <span id="lanReachDot" class="status-dot status-dot-asleep"></span>
+            <span id="routeStatusText">Checking route…</span>
+          </span>
+          <span id="routeQualityChip" style="font-size:11px; color:var(--accent); font-weight:600;">Full Res</span>
+        </div>
+      </div>
+
       <nav class="tabs">
         <button class="tab active" data-tab="send">
           <span class="tab-phone-label">Send</span>
@@ -809,17 +825,7 @@ export const PWA_HTML = `<!doctype html>
         <!-- SEND PANEL (Left Column on iPad / Tablet) -->
         <section id="tab-send" style="display:flex; flex-direction:column; gap:12px;">
           <div class="card">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-              <h2 style="margin:0;">Target Device</h2>
-              <div style="display:inline-flex; align-items:center; gap:6px;">
-                <span id="lanReachDot" class="status-dot status-dot-asleep" title="Local Wi-Fi reachability"></span>
-                <div class="seg-toggle" role="radiogroup" aria-label="Transport mode" style="padding:2px; gap:2px;">
-                  <button id="modeBtnAuto" class="seg-btn active" type="button" data-mode="auto" style="padding:4px 9px; font-size:11.5px;" title="Auto — Local Wi-Fi first, Cloud Relay fallback">Auto</button>
-                  <button id="modeBtnLocal" class="seg-btn" type="button" data-mode="local" style="padding:4px 9px; font-size:11.5px;" title="Local Wi-Fi only — full resolution, no Cloud fallback">Local</button>
-                  <button id="modeBtnCloud" class="seg-btn" type="button" data-mode="cloud" style="padding:4px 9px; font-size:11.5px;" title="Cloud Relay / 5G — skips Local Wi-Fi">Cloud</button>
-                </div>
-              </div>
-            </div>
+            <h2>Target Device</h2>
             <div id="targetPills" class="targets"></div>
           </div>
 
@@ -838,14 +844,14 @@ export const PWA_HTML = `<!doctype html>
             <div class="drop-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
             </div>
-            <div id="dropZoneTitle" class="drop-title">Tap to Send Photos (Auto)</div>
+            <div id="dropZoneTitle" class="drop-title">Tap to Send Photos or Screenshots</div>
             <div class="drop-sub">Photos, screenshots, or batch uploads</div>
           </label>
 
           <div style="display:flex; gap:8px;">
             <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:11px 12px; font-size:13.5px;">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
-              <span id="smartPasteLabel">Paste &amp; Send (Auto)</span>
+              <span id="smartPasteLabel">Paste &amp; Send</span>
             </button>
             <label class="btn" style="flex:1; padding:11px 10px; font-size:13.5px; cursor:pointer;">
               <input id="anyFileInput" type="file" multiple class="hidden" />
@@ -865,7 +871,7 @@ export const PWA_HTML = `<!doctype html>
                 </button>
                 <button id="sendTextBtn" class="btn btn-primary" type="button" style="flex:1; padding:9px 14px;">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                  <span id="sendTextLabel">Send Text (Auto)</span>
+                  <span id="sendTextLabel">Send Text</span>
                 </button>
               </div>
             </div>
@@ -893,12 +899,32 @@ export const PWA_HTML = `<!doctype html>
         <!-- UNIFIED PERSISTENT HISTORY PANEL (Right Column on iPad / Tablet) -->
         <section id="tab-history" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
           <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <div>
                 <h2 style="margin:0;">History <span id="historyHeaderCount" class="muted" style="font-weight:500;"></span></h2>
                 <div class="muted" style="font-size:12px;">Saved locally in IndexedDB &amp; synced with your room</div>
               </div>
-              <button id="clearFeedHistoryBtn" class="btn btn-sm" type="button">Clear History</button>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button id="toggleHistorySelectBtn" class="btn btn-sm btn-outline" type="button">Select</button>
+                <button id="clearFeedHistoryBtn" class="btn btn-sm" type="button">Clear</button>
+              </div>
+            </div>
+            <div id="historyClearConfirmBar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border-radius:8px; background:rgba(248,113,113,0.10); border:1px solid rgba(248,113,113,0.35); flex-wrap:wrap;">
+              <span id="historyClearConfirmText" style="font-size:12px; color:#fecaca;">Remove all history items?</span>
+              <div style="display:flex; gap:6px;">
+                <button id="confirmClearHistoryBtn" class="btn btn-sm btn-danger" type="button">Clear All</button>
+                <button id="cancelClearHistoryBtn" class="btn btn-sm btn-outline" type="button">Cancel</button>
+              </div>
+            </div>
+            <div id="historySelectBar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:6px; padding:8px 10px; border-radius:8px; background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.35); flex-wrap:wrap;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="histSelectAllBtn" class="btn btn-sm btn-outline" type="button">Select All</button>
+                <button id="histClearSelBtn" class="btn btn-sm btn-outline" type="button">Clear Selection</button>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button id="histDeleteSelectedBtn" class="btn btn-sm btn-danger" type="button" disabled>Delete Selected (0)</button>
+                <button id="histCancelSelectBtn" class="btn btn-sm btn-outline" type="button">Cancel</button>
+              </div>
             </div>
             <div class="history-filter-bar" role="tablist" aria-label="Filter history">
               <button id="histFilterAll" class="history-filter-pill active" type="button" data-filter="all">
@@ -1043,7 +1069,14 @@ export const PWA_HTML = `<!doctype html>
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
       const ORIGINAL_QUALITY_KEY = "clipdrop_original_quality_v1";
+      const FULLRES_MIGRATED_KEY = "clipdrop_fullres_migrated_v29";
       const TRANSPORT_MODE_KEY = "clipdrop_transport_mode_v1";
+      try {
+        if (localStorage.getItem(FULLRES_MIGRATED_KEY) !== "1") {
+          localStorage.setItem(ORIGINAL_QUALITY_KEY, "1");
+          localStorage.setItem(FULLRES_MIGRATED_KEY, "1");
+        }
+      } catch {}
       const SHARE_CACHE = "clipdrop-share-v1";
       const HISTORY_DB_NAME = "clipdrop-history-db";
       const HISTORY_STORE_NAME = "items";
@@ -1100,7 +1133,12 @@ export const PWA_HTML = `<!doctype html>
       let lanLastProbedAt = 0;
       let lanProbeInFlight = null;
       let activeLanUploads = 0;
+      let isDispatchingFiles = false;
       let pendingLocalRetryFiles = null;
+      let historySelectMode = false;
+      const selectedHistoryIds = new Set();
+
+      const TRASH_ICON_SVG = '<svg class="icon-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
       function createTransferId() {
         if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -1109,49 +1147,78 @@ export const PWA_HTML = `<!doctype html>
         return randomId("tx") + "_" + Date.now().toString(36);
       }
 
-      function modeDisplayLabel(m) {
-        return m === "local" ? "Local" : m === "cloud" ? "Cloud" : "Auto";
+      /** Single source of truth for BOTH the top header pill and the route status line. */
+      function getUnifiedRouteStatus() {
+        const hasRtcLan = getActiveLanPeersForTarget().length > 0;
+        const lanDirectOk = lanReachState === "reachable";
+        const lanBlocked = lanReachState === "mixed_content";
+
+        if (transportMode === "cloud") {
+          return {
+            headerTone: "blue",
+            headerLabel: "Cloud Only",
+            dotClass: "status-dot",
+            dotColor: "var(--accent)",
+            routeText: "Cloud Only — skipping Local Wi-Fi",
+          };
+        }
+        if (hasRtcLan || lanDirectOk) {
+          return {
+            headerTone: "green",
+            headerLabel: "Local Wi-Fi",
+            dotClass: "status-dot status-dot-online",
+            dotColor: "",
+            routeText: hasRtcLan
+              ? "LAN Ready (WebRTC P2P)"
+              : "LAN Ready (" + (cachedLanUrl || "Local Wi-Fi") + ")",
+          };
+        }
+        if (lanBlocked) {
+          return {
+            headerTone: transportMode === "local" ? "amber" : "green",
+            headerLabel: transportMode === "local" ? "LAN Blocked" : "Cloud (5G)",
+            dotClass: "status-dot",
+            dotColor: "var(--amber)",
+            routeText:
+              transportMode === "local"
+                ? "LAN Blocked (HTTPS mixed-content — use Direct LAN Page)"
+                : "LAN Blocked (HTTPS) — using Full-Res Cloud Relay",
+          };
+        }
+        return {
+          headerTone: transportMode === "local" ? "amber" : "green",
+          headerLabel: transportMode === "local" ? "LAN Offline" : "Cloud (5G)",
+          dotClass: "status-dot status-dot-asleep",
+          dotColor: "",
+          routeText: cachedLanUrl
+            ? "LAN Unreachable — " + (transportMode === "local" ? "Local Wi-Fi required" : "using Cloud Relay")
+            : "Cloud Relay active (no LAN PC advertised)",
+        };
       }
 
       function updateLanReachDot() {
         const dot = $("lanReachDot");
-        if (!dot) return;
-        const hasRtcLan = getActiveLanPeersForTarget().length > 0;
-        if (transportMode === "cloud") {
-          dot.className = "status-dot status-dot-asleep";
-          dot.title = "Cloud mode active (Local Wi-Fi skipped)";
-          return;
+        const txt = $("routeStatusText");
+        const qChip = $("routeQualityChip");
+        const st = getUnifiedRouteStatus();
+        if (dot) {
+          dot.className = st.dotClass;
+          dot.style.background = st.dotColor || "";
+          dot.title = st.routeText;
         }
-        if (hasRtcLan || lanReachState === "reachable") {
-          dot.className = "status-dot status-dot-online";
-          dot.title = hasRtcLan
-            ? "Local Wi-Fi P2P active (Full Res)"
-            : "Local Wi-Fi reachable (" + cachedLanUrl + ")";
-        } else if (lanReachState === "mixed_content") {
-          dot.className = "status-dot";
-          dot.style.background = "var(--amber)";
-          dot.title = "HTTPS mixed-content blocks direct HTTP LAN fetch (WebRTC / Cloud Relay active)";
-        } else {
-          dot.className = "status-dot status-dot-asleep";
-          dot.style.background = "";
-          dot.title = cachedLanUrl
-            ? "Local Wi-Fi unreachable (" + cachedLanUrl + ")"
-            : "No online PC advertising Local Wi-Fi URL";
+        if (txt) txt.textContent = st.routeText;
+        if (qChip) {
+          const fullRes = isOriginalQualityEnabled();
+          qChip.textContent = fullRes ? "Full Res" : "Compressed >4MB";
+          qChip.style.color = fullRes ? "var(--accent)" : "var(--muted)";
         }
       }
 
       function syncTransportModeUi() {
-        const lbl = modeDisplayLabel(transportMode);
         ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
           const el = $(id);
           if (el) el.classList.toggle("active", el.dataset.mode === transportMode);
         });
-        const dzTitle = $("dropZoneTitle");
-        if (dzTitle) dzTitle.textContent = "Tap to Send Photos (" + lbl + ")";
-        const spLbl = $("smartPasteLabel");
-        if (spLbl) spLbl.textContent = "Paste & Send (" + lbl + ")";
-        const stLbl = $("sendTextLabel");
-        if (stLbl) stLbl.textContent = "Send Text (" + lbl + ")";
         updateLanReachDot();
         renderStatusPill();
       }
@@ -1333,6 +1400,8 @@ export const PWA_HTML = `<!doctype html>
           xhr.setRequestHeader("X-Filename", encodeHeaderValue(meta.filename || "photo.jpg"));
           xhr.setRequestHeader("X-Transfer-Id", transferId);
           xhr.setRequestHeader("X-Drop-Id", dropId);
+          xhr.setRequestHeader("X-Original-Size", String(meta.originalByteLength || blob.size || 0));
+          xhr.setRequestHeader("X-Image-Resized", meta.wasResized ? "1" : "0");
           xhr.setRequestHeader("Content-Type", meta.mimeType || "application/octet-stream");
 
           xhr.upload.onprogress = (ev) => {
@@ -1754,10 +1823,10 @@ export const PWA_HTML = `<!doctype html>
           return;
         }
         if (connState === "connected" && ws && ws.readyState === WebSocket.OPEN) {
-          const activeLanCount = getActiveLanPeersForTarget().length;
-          pill.className = "pill pill-green";
+          const st = getUnifiedRouteStatus();
+          pill.className = "pill pill-" + st.headerTone;
           pill.style.cursor = "pointer";
-          txt.textContent = activeLanCount > 0 ? "Local Wi-Fi" : "Cloud (5G)";
+          txt.textContent = st.headerLabel;
           return;
         }
         if (connState === "reconnecting") {
@@ -2700,6 +2769,44 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
+      async function deleteHistoryItemsByIds(ids) {
+        if (!Array.isArray(ids) || ids.length === 0) return;
+        const idSet = new Set(ids);
+        for (let i = historyItems.length - 1; i >= 0; i--) {
+          const it = historyItems[i];
+          if (idSet.has(it.id)) {
+            if (it.url) {
+              try { URL.revokeObjectURL(it.url); } catch {}
+            }
+            historyItems.splice(i, 1);
+            selectedHistoryIds.delete(it.id);
+          }
+        }
+        for (const [k, u] of uploads.entries()) {
+          if (idSet.has(k) || (u.serverDropId && idSet.has(u.serverDropId))) {
+            if (u.previewUrl) {
+              try { URL.revokeObjectURL(u.previewUrl); } catch {}
+            }
+            uploads.delete(k);
+          }
+        }
+        const db = await openHistoryDb();
+        if (db) {
+          try {
+            await new Promise((resolve) => {
+              const tx = db.transaction(HISTORY_STORE_NAME, "readwrite");
+              const st = tx.objectStore(HISTORY_STORE_NAME);
+              for (const id of idSet) st.delete(id);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            });
+          } catch {}
+        }
+        renderUploads();
+        renderHistory();
+        showToast(idSet.size === 1 ? "Item deleted" : "Deleted " + idSet.size + " items");
+      }
+
       async function clearPersistedHistory() {
         for (const item of historyItems) {
           if (item.url) {
@@ -2803,6 +2910,19 @@ export const PWA_HTML = `<!doctype html>
           return true;
         });
 
+        const selectBtn = $("toggleHistorySelectBtn");
+        if (selectBtn) {
+          selectBtn.textContent = historySelectMode ? "Done" : "Select";
+          selectBtn.className = historySelectMode ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+        }
+        const selectBar = $("historySelectBar");
+        if (selectBar) selectBar.classList.toggle("hidden", !historySelectMode);
+        const delSelBtn = $("histDeleteSelectedBtn");
+        if (delSelBtn) {
+          delSelBtn.textContent = "Delete Selected (" + selectedHistoryIds.size + ")";
+          delSelBtn.disabled = selectedHistoryIds.size === 0;
+        }
+
         $("historyEmpty").classList.toggle("hidden", visible.length > 0);
         if (visible.length === 0) {
           $("historyEmptyTitle").textContent =
@@ -2822,6 +2942,43 @@ export const PWA_HTML = `<!doctype html>
         for (const item of visible) {
           const card = document.createElement("div");
           card.className = "feed-card";
+          card.style.position = "relative";
+          const isChecked = selectedHistoryIds.has(item.id);
+          if (historySelectMode && isChecked) {
+            card.style.borderColor = "var(--accent)";
+          }
+
+          if (historySelectMode) {
+            const cbWrap = document.createElement("label");
+            cbWrap.style.cssText = "position:absolute; top:8px; left:8px; z-index:4; background:rgba(10,14,22,0.86); border:1px solid var(--border); border-radius:6px; padding:4px 6px; display:inline-flex; align-items:center; cursor:pointer;";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = isChecked;
+            cb.style.cssText = "width:16px; height:16px; accent-color:var(--accent); cursor:pointer;";
+            cb.onchange = (ev) => {
+              ev.stopPropagation();
+              if (cb.checked) selectedHistoryIds.add(item.id);
+              else selectedHistoryIds.delete(item.id);
+              renderHistory();
+            };
+            cbWrap.appendChild(cb);
+            card.appendChild(cbWrap);
+          }
+
+          const buildTrashBtn = () => {
+            const trashBtn = document.createElement("button");
+            trashBtn.type = "button";
+            trashBtn.className = "btn btn-sm btn-outline";
+            trashBtn.style.cssText = "padding:5px 7px; color:#f87171; border-color:rgba(248,113,113,0.35);";
+            trashBtn.title = "Delete item";
+            trashBtn.setAttribute("aria-label", "Delete item");
+            trashBtn.innerHTML = TRASH_ICON_SVG;
+            trashBtn.onclick = (ev) => {
+              ev.stopPropagation();
+              void deleteHistoryItemsByIds([item.id]);
+            };
+            return trashBtn;
+          };
 
           const senderIcon =
             item.fromRole === "desktop" ? DESKTOP_ICON_SVG : getDeviceIconHtml(item.fromDeviceName);
@@ -2864,6 +3021,7 @@ export const PWA_HTML = `<!doctype html>
             copyBtn.textContent = "Copy";
             copyBtn.onclick = () => copyText(item.textContent || item.filename, "Text");
             actions.appendChild(copyBtn);
+            actions.appendChild(buildTrashBtn());
 
             footer.append(info, actions);
             card.appendChild(footer);
@@ -2875,8 +3033,16 @@ export const PWA_HTML = `<!doctype html>
             const img = document.createElement("img");
             img.src = item.url;
             img.alt = item.filename || "Drop image";
-            img.style.cursor = "zoom-in";
-            img.onclick = () => openLightbox(item.url, item.filename || item.fromDeviceName);
+            img.style.cursor = historySelectMode ? "pointer" : "zoom-in";
+            img.onclick = () => {
+              if (historySelectMode) {
+                if (selectedHistoryIds.has(item.id)) selectedHistoryIds.delete(item.id);
+                else selectedHistoryIds.add(item.id);
+                renderHistory();
+              } else {
+                openLightbox(item.url, item.filename || item.fromDeviceName);
+              }
+            };
             card.appendChild(img);
           } else {
             const fileTile = document.createElement("div");
@@ -2915,6 +3081,7 @@ export const PWA_HTML = `<!doctype html>
             saveBtn.onclick = () => void saveOrShareHistoryBlob(item);
             actions.appendChild(saveBtn);
           }
+          actions.appendChild(buildTrashBtn());
 
           footer.append(info, actions);
           card.appendChild(footer);
@@ -2964,6 +3131,8 @@ export const PWA_HTML = `<!doctype html>
           type: "drop:start",
           dropId,
           transferId: meta.transferId,
+          originalByteLength: meta.originalByteLength,
+          wasResized: Boolean(meta.wasResized),
           mimeType: meta.mimeType,
           byteLength: rawBytes.byteLength,
           totalChunks,
@@ -3216,6 +3385,11 @@ export const PWA_HTML = `<!doctype html>
           showToast("Pair your iPhone first");
           return;
         }
+        if (isDispatchingFiles) {
+          showToast("Upload already in progress…");
+          return;
+        }
+        isDispatchingFiles = true;
 
         const effectiveMode = modeOverride || transportMode;
         hideLocalModeAlert();
@@ -3337,6 +3511,8 @@ export const PWA_HTML = `<!doctype html>
                       mimeType: inferredMime,
                       filename: file.name || "file",
                       targetDeviceId: selectedTarget,
+                      originalByteLength: rawBytes.byteLength,
+                      wasResized: false,
                     },
                     (frac) => {
                       setTransferProgress(
@@ -3442,6 +3618,8 @@ export const PWA_HTML = `<!doctype html>
                       streamDropId,
                       {
                         transferId,
+                        originalByteLength: rawBytes.byteLength,
+                        wasResized: false,
                         mimeType: cloudMime,
                         filename: cloudFilename,
                         targetDeviceId: selectedTarget,
@@ -3487,6 +3665,8 @@ export const PWA_HTML = `<!doctype html>
                   "X-Filename": encodeHeaderValue(cloudFilename),
                   "X-Transport-Note": encodeHeaderValue(fallbackReason),
                   "X-Transfer-Id": transferId,
+                  "X-Original-Size": String(rawBytes.byteLength),
+                  "X-Image-Resized": wasCompressed ? "1" : "0",
                   "Content-Type": cloudMime,
                 };
                 if (batchId) {
@@ -3568,6 +3748,7 @@ export const PWA_HTML = `<!doctype html>
             }
           }
         } finally {
+          isDispatchingFiles = false;
           setTransferProgress(false, "", 0);
           if (wakeLock) {
             try { await wakeLock.release(); } catch {}
@@ -3870,7 +4051,51 @@ export const PWA_HTML = `<!doctype html>
       });
 
       $("clearUploadsHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
-      $("clearFeedHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
+      $("clearFeedHistoryBtn").addEventListener("click", () => {
+        if (historyItems.length === 0) return;
+        $("historyClearConfirmText").textContent = "Remove all " + historyItems.length + " history item(s)?";
+        $("confirmClearHistoryBtn").textContent = "Clear All (" + historyItems.length + ")";
+        $("historyClearConfirmBar").classList.remove("hidden");
+      });
+      $("cancelClearHistoryBtn").addEventListener("click", () => {
+        $("historyClearConfirmBar").classList.add("hidden");
+      });
+      $("confirmClearHistoryBtn").addEventListener("click", () => {
+        $("historyClearConfirmBar").classList.add("hidden");
+        historySelectMode = false;
+        selectedHistoryIds.clear();
+        void clearPersistedHistory();
+      });
+      $("toggleHistorySelectBtn").addEventListener("click", () => {
+        historySelectMode = !historySelectMode;
+        if (!historySelectMode) selectedHistoryIds.clear();
+        $("historyClearConfirmBar").classList.add("hidden");
+        renderHistory();
+      });
+      $("histSelectAllBtn").addEventListener("click", () => {
+        const visible = historyItems.filter((h) => {
+          if (historyFilter === "received") return h.direction !== "sent";
+          if (historyFilter === "sent") return h.direction === "sent";
+          return true;
+        });
+        for (const h of visible) selectedHistoryIds.add(h.id);
+        renderHistory();
+      });
+      $("histClearSelBtn").addEventListener("click", () => {
+        selectedHistoryIds.clear();
+        renderHistory();
+      });
+      $("histCancelSelectBtn").addEventListener("click", () => {
+        historySelectMode = false;
+        selectedHistoryIds.clear();
+        renderHistory();
+      });
+      $("histDeleteSelectedBtn").addEventListener("click", () => {
+        const toDel = Array.from(selectedHistoryIds);
+        historySelectMode = false;
+        selectedHistoryIds.clear();
+        void deleteHistoryItemsByIds(toDel);
+      });
       $("clearAllHistoryBtn").addEventListener("click", () => void clearPersistedHistory());
 
       $("unpairBtn").addEventListener("click", () => {

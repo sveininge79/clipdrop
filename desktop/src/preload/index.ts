@@ -16,6 +16,7 @@ export interface ClipDropBridge {
   createNewRoom: () => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<unknown>;
+  deleteHistoryItems: (dropIds: string[]) => Promise<unknown>;
   openViewer: (dropId: string, filter?: "all" | "mobile" | "pc") => Promise<{ ok: boolean }>;
   setPinned: (pinned: boolean) => Promise<{ ok: boolean; pinned: boolean }>;
   hideToTray: () => Promise<{ ok: boolean }>;
@@ -93,6 +94,7 @@ const api: ClipDropBridge = {
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
   deleteHistoryItem: (dropId) => ipcRenderer.invoke("clipdrop:delete-history-item", dropId),
+  deleteHistoryItems: (dropIds) => ipcRenderer.invoke("clipdrop:delete-history-items", dropIds),
   openViewer: (dropId, filter) => ipcRenderer.invoke("clipdrop:open-viewer", dropId, filter),
   setPinned: (pinned) => ipcRenderer.invoke("clipdrop:set-pinned", pinned),
   hideToTray: () => ipcRenderer.invoke("clipdrop:hide-to-tray"),

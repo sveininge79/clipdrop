@@ -166,12 +166,15 @@ export async function processIncomingDrop(
   const category = detectImageCategory(meta);
 
   // Full-resolution over Local Wi-Fi (fromCloudRelay === false) and for Screenshots;
-  // only apply 1080p optimization on Cloud Relay (5G/WAN) photo transfers.
+  // only apply 1080p optimization on Cloud Relay (5G/WAN) photo transfers if explicitly enabled.
   const initialSize = img.getSize();
+  let desktopResized = false;
   if (fromCloudRelay && category !== "Screenshots" && config.autoResize1080p && initialSize.width > 1080) {
     img = img.resize({ width: 1080, quality: "better" });
+    desktopResized = true;
   }
 
+  const wasResized = Boolean(meta.wasResized || desktopResized);
   const finalSize = img.getSize();
   const finalPng = img.toPNG();
   const sha256 = sha256Buffer(finalPng);
@@ -226,7 +229,9 @@ export async function processIncomingDrop(
     mimeType: "image/png",
     width: finalSize.width,
     height: finalSize.height,
-    byteLength: finalPng.byteLength,
+    byteLength: rawBytes.byteLength,
+    originalByteLength: meta.originalByteLength ?? rawBytes.byteLength,
+    wasResized,
     sha256,
     fromDeviceName: meta.fromDeviceName || "iPhone",
     source: meta.source,

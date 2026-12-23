@@ -82,6 +82,8 @@ export interface DropStartMessage {
   batchTotal?: number;
   transportNote?: string;
   transferId?: string;
+  originalByteLength?: number;
+  wasResized?: boolean;
 }
 
 export interface DropEndMessage {

@@ -21,6 +21,8 @@ export interface AppConfig {
   startMinimized: boolean;
   autoCopyReceived: boolean;
   autoResize1080p: boolean;
+  /** One-time migration flag so pre-v0.1.27 installs reset stale autoResize1080p:true -> false */
+  fullResDefaultMigrated?: boolean;
   notifications: boolean;
   saveToFolder: boolean;
   saveFolderPath: string;
@@ -54,6 +56,8 @@ export interface DropHistoryItem {
   source: "mobile" | "desktop" | "shortcut";
   transport?: "local" | "cloud";
   transportNote?: string;
+  wasResized?: boolean;
+  originalByteLength?: number;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
@@ -203,17 +207,25 @@ export class ClipDropStore {
   }
 
   deleteHistoryItem(id: string): DropHistoryItem[] {
-    const existing = this.history.find((h) => h.id === id);
-    if (existing?.localFilePath && existing.localFilePath !== existing.savedPath) {
-      try {
-        if (fs.existsSync(existing.localFilePath)) {
-          fs.unlinkSync(existing.localFilePath);
+    return this.deleteHistoryItems([id]);
+  }
+
+  deleteHistoryItems(ids: string[]): DropHistoryItem[] {
+    if (!Array.isArray(ids) || ids.length === 0) return this.getHistory();
+    const idSet = new Set(ids);
+    for (const item of this.history) {
+      if (!idSet.has(item.id)) continue;
+      if (item.localFilePath && item.localFilePath !== item.savedPath) {
+        try {
+          if (fs.existsSync(item.localFilePath)) {
+            fs.unlinkSync(item.localFilePath);
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
-    this.history = this.history.filter((h) => h.id !== id);
+    this.history = this.history.filter((h) => !idSet.has(h.id));
     this.saveHistory();
     return this.getHistory();
   }
@@ -233,6 +245,7 @@ export class ClipDropStore {
       startMinimized: true,
       autoCopyReceived: true,
       autoResize1080p: false,
+      fullResDefaultMigrated: true,
       notifications: true,
       saveToFolder: true,
       saveFolderPath: defaultSaveDir,
@@ -262,6 +275,9 @@ export class ClipDropStore {
         ...raw,
         relayUrl:
           raw.relayUrl === "http://127.0.0.1:8787" ? "" : (raw.relayUrl ?? defaults.relayUrl),
+        // One-time migration for existing installs so stale pre-v0.1.27 autoResize1080p:true resets to full-res default
+        autoResize1080p: raw.fullResDefaultMigrated ? Boolean(raw.autoResize1080p) : false,
+        fullResDefaultMigrated: true,
         setupCompleted:
           typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : hasExistingRelay,
       };

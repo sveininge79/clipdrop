@@ -80,7 +80,14 @@ export function App() {
   const [dirFilter, setDirFilter] = useState<DirectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedItemId, setSelectedItemId] = useState<string>("");
+  const [inspectorImgSrc, setInspectorImgSrc] = useState<string | null>(null);
   const [inspectorImgFailed, setInspectorImgFailed] = useState(false);
+  const [inspectorRetryTick, setInspectorRetryTick] = useState(0);
+
+  // Multi-select & safer Clear confirmation state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
   // Compose state
   const [composeText, setComposeText] = useState("");
@@ -313,9 +320,51 @@ export function App() {
     return match || filteredHistory[0] || null;
   }, [filteredHistory, selectedItemId]);
 
+  // Load Inspector image via IPC file bytes -> Blob URL (same reliable path as PhotoEditor),
+  // falling back cleanly to thumbnailDataUrl and revoking Blob URLs on unmount/switch.
   useEffect(() => {
+    let active = true;
+    let createdBlobUrl: string | null = null;
     setInspectorImgFailed(false);
-  }, [selectedItem?.id]);
+
+    if (!selectedItem || selectedItem.kind === "text" || selectedItem.kind === "file") {
+      setInspectorImgSrc(null);
+      return;
+    }
+
+    // Show crisp thumbnail immediately while full-res IPC bytes load
+    setInspectorImgSrc(selectedItem.thumbnailDataUrl || null);
+
+    void (async () => {
+      try {
+        const res = await window.clipdrop.getHistoryImageBytes(selectedItem.id);
+        if (!active) return;
+        if (res.ok && res.bytes && res.bytes.byteLength > 0) {
+          const copy = new Uint8Array(res.bytes.byteLength);
+          copy.set(res.bytes);
+          const blob = new Blob([copy], { type: res.mimeType || "image/png" });
+          createdBlobUrl = URL.createObjectURL(blob);
+          setInspectorImgSrc(createdBlobUrl);
+          setInspectorImgFailed(false);
+          return;
+        }
+      } catch {
+        // fall through to thumbnailDataUrl
+      }
+      if (!active) return;
+      if (!selectedItem.thumbnailDataUrl) {
+        setInspectorImgFailed(true);
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+        createdBlobUrl = null;
+      }
+    };
+  }, [selectedItem?.id, selectedItem?.kind, selectedItem?.thumbnailDataUrl, inspectorRetryTick]);
 
   const editorItem = useMemo(() => {
     return imageHistory.find((h) => h.id === editorItemId) || imageHistory[0] || null;
@@ -797,20 +846,153 @@ export function App() {
                     ))}
                   </div>
                   {history.length > 0 && (
-                    <button
-                      className="link-btn"
-                      onClick={async () => {
-                        const updated = await window.clipdrop.clearHistory();
-                        setSnapshot(updated);
-                        showToast(counts.pinned > 0 ? "Cleared unpinned history" : "History cleared");
-                      }}
-                      title="Clear History (keeps Pinned Clips)"
-                    >
-                      Clear
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`btn ${selectMode ? "btn-primary" : "btn-secondary"}`}
+                        style={{ padding: "3px 9px", fontSize: 11.5 }}
+                        onClick={() => {
+                          setSelectMode((m) => {
+                            if (m) setSelectedIds(new Set());
+                            return !m;
+                          });
+                          setClearConfirmOpen(false);
+                        }}
+                      >
+                        {selectMode ? "Done" : "Select"}
+                      </button>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          setSelectMode(false);
+                          setSelectedIds(new Set());
+                          setClearConfirmOpen((v) => !v);
+                        }}
+                        title="Clear unpinned history (asks for confirmation)"
+                      >
+                        Clear
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
+
+              {/* Safer Clear Confirmation Bar */}
+              {clearConfirmOpen && (() => {
+                const unpinnedCount = history.filter((h) => !h.pinned).length;
+                return (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "8px 12px",
+                      borderRadius: 10,
+                      background: "rgba(248, 113, 113, 0.10)",
+                      border: "1px solid rgba(248, 113, 113, 0.35)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <span style={{ color: "#fecaca" }}>
+                      {unpinnedCount > 0
+                        ? `Remove ${unpinnedCount} unpinned item(s)?${counts.pinned > 0 ? ` (${counts.pinned} pinned kept)` : ""}`
+                        : "All items are pinned — nothing to clear."}
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {unpinnedCount > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          style={{ padding: "4px 10px", fontSize: 11.5 }}
+                          onClick={async () => {
+                            const updated = await window.clipdrop.clearHistory();
+                            setSnapshot(updated);
+                            setClearConfirmOpen(false);
+                            showToast(`Cleared ${unpinnedCount} unpinned item(s)`);
+                          }}
+                        >
+                          Clear Unpinned ({unpinnedCount})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: "4px 10px", fontSize: 11.5 }}
+                        onClick={() => setClearConfirmOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Multi-Select Action Bar */}
+              {selectMode && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 12px",
+                    borderRadius: 10,
+                    background: "rgba(56, 189, 248, 0.10)",
+                    border: "1px solid rgba(56, 189, 248, 0.35)",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 9px", fontSize: 11.5 }}
+                      onClick={() => setSelectedIds(new Set(filteredHistory.map((h) => h.id)))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 9px", fontSize: 11.5 }}
+                      onClick={() => setSelectedIds(new Set())}
+                    >
+                      Clear Selection
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ padding: "4px 10px", fontSize: 11.5 }}
+                      disabled={selectedIds.size === 0}
+                      onClick={async () => {
+                        const ids = Array.from(selectedIds);
+                        const updated = await window.clipdrop.deleteHistoryItems(ids);
+                        setSnapshot(updated);
+                        setSelectedIds(new Set());
+                        setSelectMode(false);
+                        showToast(`Deleted ${ids.length} item(s)`);
+                      }}
+                    >
+                      Delete Selected ({selectedIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 9px", fontSize: 11.5 }}
+                      onClick={() => {
+                        setSelectMode(false);
+                        setSelectedIds(new Set());
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Compact Compose Area */}
               <div className={`cc-compose ${isDragOver ? "dragover" : ""}`}>
@@ -921,16 +1103,43 @@ export function App() {
                     return (
                       <div
                         key={item.id}
-                        className={`cc-transfer-card ${isSelected ? "selected" : ""}`}
-                        onClick={() => setSelectedItemId(item.id)}
+                        className={`cc-transfer-card ${isSelected || (selectMode && selectedIds.has(item.id)) ? "selected" : ""}`}
+                        onClick={() => {
+                          if (selectMode) {
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          } else {
+                            setSelectedItemId(item.id);
+                          }
+                        }}
                         onDoubleClick={() => {
-                          if (!isText && !isFile) void openPhotoInEditor(item);
+                          if (!selectMode && !isText && !isFile) void openPhotoInEditor(item);
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           void window.clipdrop.showHistoryContextMenu(item.id, "all");
                         }}
                       >
+                        {selectMode && (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(item.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(item.id);
+                                else next.delete(item.id);
+                                return next;
+                              });
+                            }}
+                            style={{ width: 16, height: 16, accentColor: "var(--accent)", cursor: "pointer", flexShrink: 0 }}
+                          />
+                        )}
                         {isText ? (
                           <div className="cc-transfer-iconbox">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -987,9 +1196,32 @@ export function App() {
                           </div>
                         </div>
 
-                        <span className="pill pill-green" style={{ fontSize: 11 }}>
-                          Delivered ✓
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          <span className="pill pill-green" style={{ fontSize: 11 }}>
+                            Delivered ✓
+                          </span>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 26, height: 26, color: "#94a3b8" }}
+                            title="Delete from history"
+                            aria-label="Delete from history"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const updated = await window.clipdrop.deleteHistoryItem(item.id);
+                              setSnapshot(updated);
+                              showToast("Item deleted");
+                            }}
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="3 6 5 6 21 6" />
+                              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                              <path d="M10 11v6" />
+                              <path d="M14 11v6" />
+                              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                            </svg>
+                          </button>
+                        </div>
                       </div>
                     );
                   })
@@ -1047,18 +1279,41 @@ export function App() {
                   ) : (
                     <div
                       className="cc-inspector-preview"
-                      onClick={() => void openPhotoInEditor(selectedItem)}
-                      title="Click to open in Photo Editor"
+                      onClick={() => {
+                        if (!inspectorImgFailed) void openPhotoInEditor(selectedItem);
+                      }}
+                      title={inspectorImgFailed ? "Preview unavailable" : "Click to open in Photo Editor"}
                     >
-                      <img
-                        src={
-                          inspectorImgFailed
-                            ? selectedItem.thumbnailDataUrl
-                            : `clipdrop-media://history/${encodeURIComponent(selectedItem.id)}?v=${selectedItem.createdAt}`
-                        }
-                        alt={selectedItem.filename}
-                        onError={() => setInspectorImgFailed(true)}
-                      />
+                      {inspectorImgSrc && !inspectorImgFailed ? (
+                        <img
+                          src={inspectorImgSrc}
+                          alt={selectedItem.filename}
+                          onError={() => {
+                            if (selectedItem.thumbnailDataUrl && inspectorImgSrc !== selectedItem.thumbnailDataUrl) {
+                              setInspectorImgSrc(selectedItem.thumbnailDataUrl);
+                            } else {
+                              setInspectorImgFailed(true);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: 16, textAlign: "center" }}>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            Preview unavailable ({selectedItem.savedPath || selectedItem.localFilePath || "file missing"})
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: "4px 10px", fontSize: 11.5 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setInspectorRetryTick((t) => t + 1);
+                            }}
+                          >
+                            Retry Preview
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1080,7 +1335,12 @@ export function App() {
                     )}
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Size</span>
-                      <span className="cc-meta-val">{formatBytes(selectedItem.byteLength)}</span>
+                      <span className="cc-meta-val">
+                        {selectedItem.originalByteLength &&
+                        selectedItem.originalByteLength !== selectedItem.byteLength
+                          ? `${formatBytes(selectedItem.originalByteLength)} → ${formatBytes(selectedItem.byteLength)}`
+                          : formatBytes(selectedItem.byteLength)}
+                      </span>
                     </div>
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Sent From</span>
@@ -1089,17 +1349,24 @@ export function App() {
                     <div className="cc-meta-row">
                       <span className="cc-meta-key">Transport</span>
                       <span className="cc-meta-val">
-                        {selectedItem.transport === "local"
-                          ? "Local Wi-Fi (Full Res)"
-                          : selectedItem.transport === "cloud"
-                            ? selectedItem.transportNote
-                              ? `Cloud Relay (${selectedItem.transportNote})`
-                              : "Cloud Relay"
-                            : hasCloud
-                              ? selectedItem.transportNote
-                                ? `Cloud Relay (${selectedItem.transportNote})`
-                                : "Cloud Relay"
-                              : "Local Wi-Fi"}
+                        {(() => {
+                          const qualityTag =
+                            selectedItem.kind === "text" || selectedItem.kind === "file"
+                              ? ""
+                              : selectedItem.wasResized === true
+                                ? " (Resized)"
+                                : selectedItem.wasResized === false
+                                  ? " (Full Res)"
+                                  : "";
+                          if (selectedItem.transport === "local") {
+                            return `Local Wi-Fi${qualityTag}`;
+                          }
+                          if (selectedItem.transport === "cloud" || hasCloud) {
+                            const note = selectedItem.transportNote ? ` • ${selectedItem.transportNote}` : "";
+                            return `Cloud Relay${qualityTag}${note}`;
+                          }
+                          return `Local Wi-Fi${qualityTag}`;
+                        })()}
                       </span>
                     </div>
                     <div className="cc-meta-row">

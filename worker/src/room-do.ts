@@ -1127,11 +1127,20 @@ export class RoomDO extends DurableObject<Env> {
     const transportNote =
       safeDecodeHeader(request.headers.get("X-Transport-Note"))?.slice(0, 120) || undefined;
     const transferId = request.headers.get("X-Transfer-Id")?.trim().slice(0, 80) || undefined;
+    const origSizeHeader = request.headers.get("X-Original-Size");
+    const originalByteLength =
+      origSizeHeader && Number.isFinite(Number(origSizeHeader)) && Number(origSizeHeader) > 0
+        ? Math.round(Number(origSizeHeader))
+        : undefined;
+    const resizedHeader = request.headers.get("X-Image-Resized")?.trim();
+    const wasResized = resizedHeader === "1" ? true : resizedHeader === "0" ? false : undefined;
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
       dropId,
       transferId,
+      originalByteLength,
+      wasResized,
       mimeType,
       byteLength: bytes.byteLength,
       totalChunks: chunks.length,
