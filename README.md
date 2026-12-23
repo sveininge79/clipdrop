@@ -23,7 +23,7 @@
 
 Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
 
-## Key Features (`v0.2.0`)
+## Key Features (`v0.2.1`)
 
 - **100% Local Wi-Fi Server (Full Original Quality):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, configurable) streams raw photos and files up to `250 MB` (configurable) straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
 - **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.
@@ -39,7 +39,7 @@ Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your W
   - Automatically sorts drops into `Photos/`, `Screenshots/`, and `Files/` with optional date subfolders (`YYYY-MM`, `YYYY-MM-DD`, or `Flat`).
   - Right-click any file in Windows Explorer → **Send to ClipDrop** (toggleable in Settings) + Drag-and-Drop onto the app window.
 - **Built-In System Health & Windows Firewall Check:** One-click diagnostics verifying the local server, mDNS (`.local`) responder, LAN interfaces, Windows Firewall (Private profile) with a copyable PowerShell rule, storage write access, and Explorer integration.
-- **iOS Shortcut Support:** One-tap `POST http://<your-pc-name>.local:47821/api/shortcut?room=...&token=...` endpoint for sending directly from the iPhone Share Sheet or Action Button on home Wi-Fi.
+- **2-Step Apple Share Sheet Shortcut:** Inside the mobile PWA's **Shortcut** tab, tap **1. Copy Shortcut Endpoint** (prefers your `.local` mDNS URL, with a Direct IPv4 fallback) → **2. Install Apple Shortcut** to add the clean Apple-signed iCloud Shortcut template and paste your endpoint during setup *(installing from iCloud requires internet once; all subsequent transfers stay 100% on local Wi-Fi)*.
 
 ---
 

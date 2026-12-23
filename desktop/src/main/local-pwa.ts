@@ -1,9 +1,17 @@
 /**
- * Same-origin Local Wi-Fi Mobile/Tablet PWA served directly by Desktop's LocalLanServer (v0.2.0).
+ * Same-origin Local Wi-Fi Mobile/Tablet PWA served directly by Desktop's LocalLanServer (v0.2.1).
  * - Zero cloud relay dependencies, zero Service Worker / Web Push console errors on http:// LAN.
  * - Always streams untouched full-resolution raw bytes via same-origin POST /api/upload.
  * - Live WebSocket (/ws) + HTTP catch-up (GET /api/items?since=...) on wake/resume.
  */
+
+export const APPLE_SHORTCUT_INSTALL_URL =
+  "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
+
+export interface LocalPwaEndpointHints {
+  preferredBaseUrl?: string;
+  directIpBaseUrl?: string;
+}
 
 export const LOCAL_PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
@@ -40,7 +48,12 @@ export const LOCAL_PWA_MANIFEST_JSON = JSON.stringify(
   2,
 );
 
-export function renderLocalPwaHtml(appVersion: string): string {
+export function renderLocalPwaHtml(
+  appVersion: string,
+  hints?: LocalPwaEndpointHints,
+): string {
+  const preferredBaseJson = JSON.stringify((hints?.preferredBaseUrl || "").replace(/\/+$/, ""));
+  const directIpBaseJson = JSON.stringify((hints?.directIpBaseUrl || "").replace(/\/+$/, ""));
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -421,22 +434,50 @@ export function renderLocalPwaHtml(appVersion: string): string {
 
       <!-- SHORTCUT VIEW -->
       <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div class="card">
-          <h2>iPhone Share Sheet Shortcut (Local Wi-Fi)</h2>
-          <p class="muted" style="margin:0 0 10px;">
-            Send photos, screenshots, or links straight from the iPhone Share Sheet directly to your PC over Local Wi-Fi:
-          </p>
-          <button id="copyShortcutUrlBtn" class="btn btn-primary" type="button" style="width:100%; margin-bottom:10px;">
-            Copy Shortcut POST URL
-          </button>
-          <div class="copy-box">
-            <code id="scShortcutUrl"></code>
+        <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+          <div>
+            <h2 style="margin:0 0 4px;">iPhone Share Sheet Shortcut</h2>
+            <p class="muted" style="margin:0;">
+              Share full-resolution photos, files, or links directly from iOS over Local Wi-Fi in two steps:
+            </p>
           </div>
-          <ol class="steps">
-            <li>Open Apple <strong>Shortcuts</strong> → create a new Shortcut enabled for <em>Show in Share Sheet</em>.</li>
-            <li>Add <strong>Get Contents of URL</strong> → paste the copied URL above.</li>
-            <li>Set <strong>Method</strong> to <code>POST</code> and <strong>Request Body</strong> to <code>File</code> → <code>Shortcut Input</code>.</li>
-          </ol>
+
+          <div style="display:flex; flex-direction:column; gap:8px; padding:10px; border-radius:10px; background:var(--surface-2); border:1px solid var(--border);">
+            <div style="font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent);">
+              Step 1 — Copy Shortcut Endpoint
+            </div>
+            <button id="copyShortcutUrlBtn" class="btn btn-primary" type="button" style="width:100%;">
+              Copy Shortcut Endpoint
+            </button>
+            <div class="copy-box" style="margin:0;">
+              <code id="scShortcutUrl" style="word-break:break-all; white-space:pre-wrap; font-size:11px; line-height:1.4;"></code>
+            </div>
+            <button id="copyShortcutIpBtn" class="btn btn-sm btn-outline hidden" type="button" style="width:100%;">
+              Copy Direct IPv4 Fallback
+            </button>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:8px; padding:10px; border-radius:10px; background:var(--surface-2); border:1px solid var(--border);">
+            <div style="font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent);">
+              Step 2 — Install Apple Shortcut
+            </div>
+            <a
+              id="installAppleShortcutLink"
+              class="btn"
+              href="${APPLE_SHORTCUT_INSTALL_URL}"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="width:100%; text-decoration:none; box-sizing:border-box;"
+            >
+              Install Apple Shortcut ↗
+            </a>
+          </div>
+
+          <ul class="steps" style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px; font-size:12.5px; color:var(--muted); line-height:1.45;">
+            <li>Paste the copied URL when Shortcuts asks during setup.</li>
+            <li>Tap <strong style="color:var(--text);">Always Allow</strong> on the first share (and keep <strong style="color:var(--text);">Local Network</strong> enabled for Shortcuts in iOS Settings).</li>
+            <li>For full-resolution camera shots, enable <strong style="color:var(--text);">Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data</strong>.</li>
+          </ul>
         </div>
 
         <div class="card">
@@ -468,6 +509,8 @@ export function renderLocalPwaHtml(appVersion: string): string {
       const STORAGE_KEY = "clipdrop_local_creds_v2";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
+      const PREFERRED_BASE_URL = ${preferredBaseJson};
+      const DIRECT_IP_BASE_URL = ${directIpBaseJson};
       const $ = (id) => document.getElementById(id);
 
       let creds = null; // { roomId, token, deviceId }
@@ -571,9 +614,15 @@ export function renderLocalPwaHtml(appVersion: string): string {
         return "clipdrop:" + encodeBase64Url(JSON.stringify({ r: location.origin, i: creds.roomId, t: creds.token }));
       }
 
-      function buildShortcutUrl() {
+      function getPreferredShortcutBase() {
+        if (PREFERRED_BASE_URL) return PREFERRED_BASE_URL;
+        return location.origin;
+      }
+
+      function buildShortcutUrl(baseOverride) {
         if (!creds) return "";
-        return location.origin + "/api/shortcut?room=" + encodeURIComponent(creds.roomId) + "&token=" + encodeURIComponent(creds.token);
+        const base = (baseOverride || getPreferredShortcutBase()).replace(/\\/+$/, "");
+        return base + "/api/shortcut?room=" + encodeURIComponent(creds.roomId) + "&token=" + encodeURIComponent(creds.token);
       }
 
       function parsePairingString(raw) {
@@ -704,7 +753,10 @@ export function renderLocalPwaHtml(appVersion: string): string {
         }
         $("unpairedView").classList.add("hidden");
         $("pairedView").classList.toggle("hidden", settingsOpen);
-        $("scShortcutUrl").textContent = location.origin + "/api/shortcut?room=" + creds.roomId + "&token=••••••••";
+        const prefBase = getPreferredShortcutBase();
+        $("scShortcutUrl").textContent = buildShortcutUrl(prefBase);
+        const showIpFallback = Boolean(DIRECT_IP_BASE_URL && DIRECT_IP_BASE_URL !== prefBase);
+        $("copyShortcutIpBtn").classList.toggle("hidden", !showIpFallback);
         renderTargets();
       }
 
@@ -1196,7 +1248,20 @@ export function renderLocalPwaHtml(appVersion: string): string {
       });
       $("copyPairingCodeBtn").addEventListener("click", () => void copyText(buildPairingCode(), "Pairing code"));
       $("copyPairingShortcutBtn").addEventListener("click", () => void copyText(buildPairingCode(), "Pairing code"));
-      $("copyShortcutUrlBtn").addEventListener("click", () => void copyText(buildShortcutUrl(), "Shortcut URL"));
+      $("copyShortcutUrlBtn").addEventListener("click", async () => {
+        const btn = $("copyShortcutUrlBtn");
+        await copyText(buildShortcutUrl(), "Shortcut endpoint");
+        const prev = btn.textContent;
+        btn.textContent = "Copied! ✓";
+        setTimeout(() => { btn.textContent = prev; }, 1800);
+      });
+      $("copyShortcutIpBtn").addEventListener("click", async () => {
+        const btn = $("copyShortcutIpBtn");
+        await copyText(buildShortcutUrl(DIRECT_IP_BASE_URL), "Direct IPv4 endpoint");
+        const prev = btn.textContent;
+        btn.textContent = "Copied IPv4! ✓";
+        setTimeout(() => { btn.textContent = prev; }, 1800);
+      });
       $("unpairBtn").addEventListener("click", () => {
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
         creds = null;

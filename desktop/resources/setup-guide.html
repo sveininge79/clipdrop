@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ClipDrop v0.2.0 — Local Wi-Fi Setup &amp; Installation Guide</title>
+    <title>ClipDrop v0.2.1 — Local Wi-Fi Setup &amp; Installation Guide</title>
     <style>
       :root {
         --bg: #0b0f17;
@@ -149,7 +149,7 @@
   <body>
     <div class="layout">
       <nav class="toc">
-        <div class="toc-title">ClipDrop v0.2.0 Guide</div>
+        <div class="toc-title">ClipDrop v0.2.1 Guide</div>
         <a href="#overview">1. Local Wi-Fi &amp; .local mDNS</a>
         <a href="#windows">2. Windows Install &amp; Firewall</a>
         <a href="#mobile">3. iPhone, iPad &amp; Android Pairing</a>
@@ -230,17 +230,20 @@
         </section>
 
         <section id="shortcut">
-          <h2>4. iOS Share Sheet Shortcut (Optional)</h2>
+          <h2>4. iOS Share Sheet Shortcut (2-Step Install)</h2>
           <p>
-            Open the <strong>Shortcut</strong> tab inside the ClipDrop mobile web app and tap <strong>Copy Local Shortcut URL</strong>.
-            Then in the Apple <strong>Shortcuts</strong> app:
+            Open the <strong>Shortcut</strong> tab inside the ClipDrop mobile web app on your iPhone or iPad for a quick 2-step setup:
           </p>
           <ol>
-            <li>Create a new Shortcut named <strong>Send to ClipDrop</strong> and enable <strong>Show in Share Sheet</strong> (accepting Images, Files, and Text).</li>
-            <li>Add action: <strong>Get Contents of URL</strong>.</li>
-            <li>Paste your copied <code>http://&lt;your-pc-name&gt;.local:47821/api/shortcut?room=...&amp;token=...</code> URL.</li>
-            <li>Set <strong>Method</strong> to <code>POST</code> and <strong>Request Body</strong> to <code>File → Shortcut Input</code>.</li>
+            <li><strong>Step 1 — Copy Shortcut Endpoint:</strong> Tap <strong>Copy Shortcut Endpoint</strong> to copy your private local URL (<code>http://&lt;your-pc-name&gt;.local:47821/api/shortcut?room=...&amp;token=...</code>, with a <em>Copy Direct IPv4 Fallback</em> option if needed).</li>
+            <li><strong>Step 2 — Install Apple Shortcut:</strong> Tap <strong>Install Apple Shortcut</strong> to add the clean Apple-signed <em>Send to clipdrop</em> Shortcut from iCloud.</li>
+            <li>Paste your copied URL when Shortcuts asks during setup.</li>
+            <li>Tap <strong>Always Allow</strong> on your first share (and keep <strong>Local Network</strong> enabled for Shortcuts in iOS Settings).</li>
+            <li>For full-resolution camera shots, enable <strong>Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data</strong>.</li>
           </ol>
+          <div class="tip">
+            <strong>One-Time Internet Note:</strong> Installing the Apple-signed Shortcut template from iCloud requires internet once; after that, every photo, file, and link you share stays 100% on your local Wi-Fi network.
+          </div>
         </section>
 
         <section id="editor">

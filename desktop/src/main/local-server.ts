@@ -87,7 +87,7 @@ export class LocalLanServer extends EventEmitter {
   constructor(
     initialConfig: AppConfig,
     callbacks: LocalServerCallbacks,
-    appVersion = "0.2.0",
+    appVersion = "0.2.1",
     tempDir?: string,
   ) {
     super();
@@ -113,6 +113,10 @@ export class LocalLanServer extends EventEmitter {
     if (custom && /^https?:\/\//i.test(custom)) {
       return custom;
     }
+    if (this.config.useMdnsHostname !== false) {
+      const mdnsHint = this.getLocalHostnameHint();
+      if (mdnsHint) return mdnsHint;
+    }
     return this.getLocalUrl();
   }
 
@@ -122,8 +126,9 @@ export class LocalLanServer extends EventEmitter {
 
   getLocalHostnameHint(): string | null {
     if (!this.port) return null;
-    const host = os.hostname().replace(/\.local$/i, "").trim();
-    return host ? `http://${host}.local:${this.port}` : null;
+    const raw = os.hostname().toLowerCase().replace(/\.local$/i, "");
+    const cleaned = raw.replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    return cleaned ? `http://${cleaned}.local:${this.port}` : null;
   }
 
   getPort(): number | null {
@@ -366,7 +371,12 @@ export class LocalLanServer extends EventEmitter {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
       });
-      res.end(renderLocalPwaHtml(this.appVersion));
+      res.end(
+        renderLocalPwaHtml(this.appVersion, {
+          preferredBaseUrl: this.getEffectiveShareUrl() || undefined,
+          directIpBaseUrl: this.getLocalUrl() || undefined,
+        }),
+      );
       return;
     }
 
@@ -751,12 +761,15 @@ export class LocalLanServer extends EventEmitter {
       safeDecodeHeader(String(req.headers["x-filename"] || "")) ||
       streamed.filename ||
       undefined;
-    const finalMime =
+    const rawHeaderMime = lowerCt.includes("multipart/form-data")
+      ? ""
+      : rawContentType.split(";")[0].trim();
+    let finalMime =
       streamed.mimeType ||
-      (lowerCt.includes("multipart/form-data")
-        ? guessMimeFromFilename(finalFilename)
-        : rawContentType.split(";")[0].trim()) ||
+      (rawHeaderMime && rawHeaderMime !== "application/octet-stream" ? rawHeaderMime : "") ||
+      sniffMimeFromFileHead(tempFilePath) ||
       guessMimeFromFilename(finalFilename);
+    if (!finalMime) finalMime = "application/octet-stream";
     const finalTransferId = (streamed.transferId || transferId).slice(0, 80);
 
     const meta: RelayedDropStartMessage = {
@@ -1336,4 +1349,48 @@ export function detectAllLanIpv4s(): string[] {
 
 export function detectLanIpv4(): string {
   return detectAllLanIpv4s()[0];
+}
+
+function sniffMimeFromFileHead(filePath: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const head = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, head, 0, 16, 0);
+    if (bytesRead < 4) return null;
+    // JPEG: FF D8 FF
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
+    // PNG: 89 50 4E 47
+    if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return "image/png";
+    // GIF: GIF8
+    if (head.subarray(0, 4).toString("ascii") === "GIF8") return "image/gif";
+    // WebP: RIFF....WEBP
+    if (
+      bytesRead >= 12 &&
+      head.subarray(0, 4).toString("ascii") === "RIFF" &&
+      head.subarray(8, 12).toString("ascii") === "WEBP"
+    ) {
+      return "image/webp";
+    }
+    // PDF: %PDF-
+    if (bytesRead >= 5 && head.subarray(0, 5).toString("ascii") === "%PDF-") return "application/pdf";
+    // HEIC/HEIF ISO BMFF: ....ftypheic / ftypheix / ftypmif1
+    if (bytesRead >= 12 && head.subarray(4, 8).toString("ascii") === "ftyp") {
+      const brand = head.subarray(8, 12).toString("ascii").toLowerCase();
+      if (brand === "heic" || brand === "heix" || brand === "mif1" || brand === "hevc") {
+        return "image/heic";
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }

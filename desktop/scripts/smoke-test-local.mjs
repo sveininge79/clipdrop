@@ -24,7 +24,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { WebSocket } = require("ws");
 const { LocalLanServer } = require("../dist/main/local-server.js");
-const { renderLocalPwaHtml } = require("../dist/main/local-pwa.js");
+const { renderLocalPwaHtml, APPLE_SHORTCUT_INSTALL_URL } = require("../dist/main/local-pwa.js");
 const {
   buildMdnsAResponse,
   encodeDnsName,
@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.2.1";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");
@@ -113,8 +113,19 @@ function recordText(textBytes, meta) {
 }
 
 async function run() {
-  // 0. Validate rendered PWA JS syntax + mDNS packet codec
-  const html = renderLocalPwaHtml(APP_VERSION);
+  // 0. Validate rendered PWA JS syntax, Shortcut tab 2-step card + mDNS packet codec
+  const html = renderLocalPwaHtml(APP_VERSION, {
+    preferredBaseUrl: "http://test-pc.local:47821",
+    directIpBaseUrl: "http://192.168.1.55:47821",
+  });
+  assert.ok(
+    html.includes(APPLE_SHORTCUT_INSTALL_URL),
+    "Rendered PWA Shortcut tab must contain APPLE_SHORTCUT_INSTALL_URL",
+  );
+  assert.ok(
+    html.includes('id="copyShortcutUrlBtn"') && html.includes("Copy Shortcut Endpoint"),
+    "Rendered PWA Shortcut tab must contain Copy Shortcut Endpoint button",
+  );
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptMatches.length >= 1, "Expected inline <script> in rendered local PWA");
   for (const m of scriptMatches) {
@@ -429,8 +440,32 @@ async function run() {
     assert.equal(history.length, 1);
     console.log("PASS [7] Single delete & multi-item delete verified");
 
+    // 8. Raw binary POST /api/shortcut upload (simulating Apple Shortcuts Request Body: File)
+    const fakeJpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      crypto.randomBytes(64 * 1024),
+    ]);
+    const expectedJpegSha = crypto.createHash("sha256").update(fakeJpeg).digest("hex");
+    const scBinRes = await fetch(
+      `${baseUrl}/api/shortcut?room=${encodeURIComponent(ROOM_ID)}&token=${encodeURIComponent(TOKEN)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: fakeJpeg,
+      },
+    );
+    assert.equal(scBinRes.status, 200);
+    const scBinJson = await scBinRes.json();
+    assert.equal(scBinJson.ok, true);
+    assert.equal(scBinJson.status, "delivered");
+    assert.equal(scBinJson.item.mimeType, "image/jpeg", "Shortcut raw binary JPEG must be sniffed as image/jpeg");
+    assert.equal(scBinJson.item.byteLength, fakeJpeg.byteLength);
+    const scSaved = history.find((h) => h.id === scBinJson.dropId);
+    assert.ok(scSaved && scSaved.sha256 === expectedJpegSha, "Shortcut raw binary SHA-256 must match exactly");
+    console.log("PASS [8] POST /api/shortcut raw binary upload & JPEG MIME sniff verified");
+
     ws.close();
-    console.log("\nALL CLIPDROP v0.2.0 LOCAL SMOKE TESTS PASSED!");
+    console.log("\nALL CLIPDROP v0.2.1 LOCAL SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
