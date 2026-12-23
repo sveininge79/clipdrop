@@ -13,9 +13,15 @@ export interface AppConfig {
   deviceName: string;
   /** Optional Cloudflare Worker URL (empty string = Local Wi-Fi Only mode) */
   relayUrl: string;
+  /** Optional TLS LAN URL (e.g. Tailscale Serve / mkcert / local reverse proxy) advertised ahead of plain http://<ip>:47821 */
+  localHttpsUrl: string;
   /** False on brand-new installs to show the First-Run Setup Wizard */
   setupCompleted: boolean;
   paused: boolean;
+  /** Opt-in background Windows clipboard capture (OFF by default) */
+  autoSyncClipboard: boolean;
+  /** One-time migration flag resetting pre-v0.1.30 installs to autoSyncClipboard:false */
+  autoSyncClipboardDefaultOffMigrated?: boolean;
   shareSnips: boolean;
   autoStart: boolean;
   startMinimized: boolean;
@@ -238,9 +244,12 @@ export class ClipDropStore {
       deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
       deviceName: sanitizeHostname(os.hostname()),
       relayUrl: DEFAULT_RELAY_URL,
+      localHttpsUrl: "",
       setupCompleted: false,
       paused: false,
-      shareSnips: true,
+      autoSyncClipboard: false,
+      autoSyncClipboardDefaultOffMigrated: true,
+      shareSnips: false,
       autoStart: false,
       startMinimized: true,
       autoCopyReceived: true,
@@ -270,14 +279,22 @@ export class ClipDropStore {
         typeof raw.relayUrl === "string" &&
         raw.relayUrl.trim().length > 0 &&
         raw.relayUrl.trim() !== "http://127.0.0.1:8787";
+      const migratedAutoSync = raw.autoSyncClipboardDefaultOffMigrated
+        ? Boolean(raw.autoSyncClipboard)
+        : false;
       const merged: AppConfig = {
         ...defaults,
         ...raw,
         relayUrl:
           raw.relayUrl === "http://127.0.0.1:8787" ? "" : (raw.relayUrl ?? defaults.relayUrl),
+        localHttpsUrl: typeof raw.localHttpsUrl === "string" ? raw.localHttpsUrl.trim() : "",
         // One-time migration for existing installs so stale pre-v0.1.27 autoResize1080p:true resets to full-res default
         autoResize1080p: raw.fullResDefaultMigrated ? Boolean(raw.autoResize1080p) : false,
         fullResDefaultMigrated: true,
+        // One-time migration for existing installs so background Windows clipboard capture defaults OFF
+        autoSyncClipboard: migratedAutoSync,
+        autoSyncClipboardDefaultOffMigrated: true,
+        shareSnips: migratedAutoSync,
         setupCompleted:
           typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : hasExistingRelay,
       };

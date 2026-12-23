@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.29");
+  assert.equal(health.version, "0.1.30");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
@@ -158,6 +158,8 @@ async function run() {
   assert.ok(pwaHtml.includes("copyScAuth"), "PWA HTML should include iOS Shortcut copy buttons");
   assert.ok(pwaHtml.includes("modeBtnAuto") && pwaHtml.includes("modeBtnLocal") && pwaHtml.includes("modeBtnCloud"), "PWA HTML should include Auto/Local/Cloud transport mode switcher");
   assert.ok(pwaHtml.includes("toggleHistorySelectBtn") && pwaHtml.includes("historyClearConfirmBar"), "PWA HTML should include History multi-select and Clear confirmation UI");
+  assert.ok(pwaHtml.includes("retryLanBtn") && pwaHtml.includes("copyLanDropLinkBtn"), "PWA HTML should include Retry LAN button and Local Wi-Fi Shortcut copy button");
+  assert.ok(!pwaHtml.includes("Blocked by HTTPS mixed-content policy (Safari/Chrome"), "PWA HTML must not hardcode mixed-content error text on generic failures");
 
   const manifestRes = await fetch(`${RELAY_URL}/manifest.webmanifest`);
   assert.equal(manifestRes.status, 200);

@@ -803,12 +803,15 @@ export const PWA_HTML = `<!doctype html>
           <button id="modeBtnLocal" class="seg-btn" type="button" data-mode="local" style="white-space:nowrap; padding:7px 6px; font-size:12.5px;" title="Local Wi-Fi only — full resolution, no Cloud fallback">Local Wi-Fi</button>
           <button id="modeBtnCloud" class="seg-btn" type="button" data-mode="cloud" style="white-space:nowrap; padding:7px 6px; font-size:12.5px;" title="Cloud Relay / 5G — skips Local Wi-Fi">Cloud (5G)</button>
         </div>
-        <div id="routeStatusRow" style="display:flex; align-items:center; justify-content:space-between; padding:0 4px; font-size:11.5px; color:var(--muted);">
-          <span style="display:inline-flex; align-items:center; gap:6px;">
+        <div id="routeStatusRow" style="display:flex; align-items:center; justify-content:space-between; padding:0 4px; font-size:11.5px; color:var(--muted); gap:8px;">
+          <span style="display:inline-flex; align-items:center; gap:6px; min-width:0; overflow:hidden;">
             <span id="lanReachDot" class="status-dot status-dot-asleep"></span>
-            <span id="routeStatusText">Checking route…</span>
+            <span id="routeStatusText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Checking route…</span>
           </span>
-          <span id="routeQualityChip" style="font-size:11px; color:var(--accent); font-weight:600;">Full Res</span>
+          <span style="display:inline-flex; align-items:center; gap:6px; flex-shrink:0;">
+            <button id="retryLanBtn" type="button" class="btn btn-sm btn-outline" style="padding:2px 7px; font-size:10.5px; line-height:1.3;" title="Clear cached LAN state and re-probe Desktop">↻ Retry LAN</button>
+            <span id="routeQualityChip" style="font-size:11px; color:var(--accent); font-weight:600;">Full Res</span>
+          </span>
         </div>
       </div>
 
@@ -961,22 +964,37 @@ export const PWA_HTML = `<!doctype html>
           <div class="card">
             <h2>iPhone Share Sheet Shortcut (1-URL Setup)</h2>
             <p class="muted">
-              Share any photo, screenshot, or link straight from the iPhone Share Sheet with a single URL — no manual headers required:
+              Share any photo, screenshot, or link straight from the iPhone Share Sheet with a single URL — no manual headers required.
             </p>
+            <div style="margin-top:8px; font-size:12px; color:#cbd5e1; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28); border-radius:8px; padding:8px 10px; line-height:1.45;">
+              <strong>Routing note:</strong> Posting to your Cloudflare Worker URL always routes through <strong>Cloud Relay</strong> (works everywhere on 5G &amp; Wi-Fi). For full-speed <strong>Local Wi-Fi</strong> on home Wi-Fi, try the Desktop LAN endpoint below first and fall back to the Cloud link when away.
+            </div>
             <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
               <button id="copySingleDropLinkBtn" class="btn btn-primary" style="width:100%;">
-                1. Copy My Drop Link
+                1. Copy Cloud Relay Drop Link (Works Everywhere)
               </button>
-              <button id="addIphoneShortcutBtn" class="btn" style="width:100%;">
+              <button id="copyLanDropLinkBtn" class="btn" style="width:100%;">
+                Copy Local Wi-Fi Drop Link (Home LAN Only)
+              </button>
+              <button id="addIphoneShortcutBtn" class="btn btn-outline" style="width:100%;">
                 2. Add iPhone Shortcut ↗
               </button>
               <div id="iosShortcutPlaceholderNote" class="muted hidden" style="font-size:12px; color:var(--amber); background:rgba(251,191,36,0.10); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:8px 10px;">
-                Placeholder link active: create your 1-URL Shortcut in Apple Shortcuts using button #1 above, then paste your iCloud Shortcut link into <code>ICLOUD_SHORTCUT_URL</code> in <code>worker/src/pwa.ts</code>.
+                Placeholder link active: create your 1-URL Shortcut in Apple Shortcuts using the copy buttons above, then paste your iCloud Shortcut link into <code>ICLOUD_SHORTCUT_URL</code> in <code>worker/src/pwa.ts</code>.
               </div>
             </div>
-            <div class="copy-box" style="margin-top:10px;">
+            <div style="margin-top:10px; font-size:11.5px; font-weight:600; color:var(--muted);">Cloud Relay URL</div>
+            <div class="copy-box" style="margin-top:4px;">
               <code id="scSingleUrl"></code>
             </div>
+            <div style="margin-top:10px; font-size:11.5px; font-weight:600; color:var(--muted);">Local Wi-Fi URL (Optional Local-First in Shortcuts)</div>
+            <div class="copy-box" style="margin-top:4px;">
+              <code id="scLanSingleUrl"></code>
+            </div>
+            <ol class="steps" style="margin-top:8px; font-size:12px;">
+              <li>In Apple Shortcuts, use <strong>Get Contents of URL</strong> (<code>GET &lt;Local-IP&gt;:47821/health</code>) or post directly to the <strong>Local Wi-Fi URL</strong> first.</li>
+              <li>If the local check fails (away from home), post to the <strong>Cloud Relay URL</strong> instead.</li>
+            </ol>
           </div>
 
           <div class="card">
@@ -1128,10 +1146,11 @@ export const PWA_HTML = `<!doctype html>
         }
       } catch {}
       let cachedLanUrl = "";
-      let lanReachState = "unknown"; // "unknown" | "reachable" | "mixed_content" | "unreachable"
+      let lanReachState = "unknown"; // "unknown" | "reachable" | "unreachable"
       let lanConsecutiveFailures = 0;
       let lanLastProbedAt = 0;
       let lanProbeInFlight = null;
+      let lastLanErrorDetail = "";
       let activeLanUploads = 0;
       let isDispatchingFiles = false;
       let pendingLocalRetryFiles = null;
@@ -1151,7 +1170,6 @@ export const PWA_HTML = `<!doctype html>
       function getUnifiedRouteStatus() {
         const hasRtcLan = getActiveLanPeersForTarget().length > 0;
         const lanDirectOk = lanReachState === "reachable";
-        const lanBlocked = lanReachState === "mixed_content";
 
         if (transportMode === "cloud") {
           return {
@@ -1173,25 +1191,24 @@ export const PWA_HTML = `<!doctype html>
               : "LAN Ready (" + (cachedLanUrl || "Local Wi-Fi") + ")",
           };
         }
-        if (lanBlocked) {
+        if (lanReachState === "unreachable") {
           return {
             headerTone: transportMode === "local" ? "amber" : "green",
-            headerLabel: transportMode === "local" ? "LAN Blocked" : "Cloud (5G)",
-            dotClass: "status-dot",
-            dotColor: "var(--amber)",
+            headerLabel: transportMode === "local" ? "LAN Offline" : "Cloud (5G)",
+            dotClass: "status-dot status-dot-asleep",
+            dotColor: transportMode === "local" ? "var(--amber)" : "",
             routeText:
-              transportMode === "local"
-                ? "LAN Blocked (HTTPS mixed-content — use Direct LAN Page)"
-                : "LAN Blocked (HTTPS) — using Full-Res Cloud Relay",
+              (lastLanErrorDetail ? "LAN failed: " + lastLanErrorDetail : "LAN Unreachable") +
+              (transportMode === "local" ? "" : " — using Cloud Relay"),
           };
         }
         return {
-          headerTone: transportMode === "local" ? "amber" : "green",
-          headerLabel: transportMode === "local" ? "LAN Offline" : "Cloud (5G)",
+          headerTone: "green",
+          headerLabel: "Cloud (5G)",
           dotClass: "status-dot status-dot-asleep",
           dotColor: "",
           routeText: cachedLanUrl
-            ? "LAN Unreachable — " + (transportMode === "local" ? "Local Wi-Fi required" : "using Cloud Relay")
+            ? "Probing LAN (" + cachedLanUrl + ")…"
             : "Cloud Relay active (no LAN PC advertised)",
         };
       }
@@ -1215,7 +1232,19 @@ export const PWA_HTML = `<!doctype html>
       }
 
       function syncTransportModeUi() {
-        ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
+        $("retryLanBtn").addEventListener("click", async () => {
+        lanConsecutiveFailures = 0;
+        lanReachState = "unknown";
+        lastLanErrorDetail = "";
+        updateLanReachDot();
+        renderStatusPill();
+        showToast("Re-probing Local Wi-Fi…");
+        const st = await probeLanHealth(true);
+        if (transportMode !== "cloud") attemptLanPeeringForOnlinePcs();
+        showToast(st === "reachable" ? "Local Wi-Fi reachable ✓" : (lastLanErrorDetail || "LAN unreachable"));
+      });
+
+      ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
           const el = $(id);
           if (el) el.classList.toggle("active", el.dataset.mode === transportMode);
         });
@@ -1311,30 +1340,32 @@ export const PWA_HTML = `<!doctype html>
           const timer = setTimeout(() => controller.abort(), LAN_HEALTH_TIMEOUT_MS);
           try {
             const res = await fetch(probeUrl, { cache: "no-store", signal: controller.signal });
+            const elapsed = Math.max(1, Math.round(performance.now() - t0));
             lanLastProbedAt = Date.now();
             if (res.ok) {
               lanConsecutiveFailures = 0;
               lanReachState = "reachable";
+              lastLanErrorDetail = "";
             } else {
               lanConsecutiveFailures += 1;
+              lastLanErrorDetail = "HTTP " + res.status + " (" + elapsed + "ms, " + probeUrl + ")";
               if (lanConsecutiveFailures >= 2) lanReachState = "unreachable";
             }
           } catch (err) {
             lanLastProbedAt = Date.now();
-            const elapsed = performance.now() - t0;
-            const isAbort = err && err.name === "AbortError";
-            if (!isAbort && location.protocol === "https:" && cachedLanUrl.startsWith("http://") && elapsed < 1500) {
-              lanReachState = "mixed_content";
-            } else {
-              lanConsecutiveFailures += 1;
-              if (lanConsecutiveFailures >= 2) {
-                lanReachState = "unreachable";
-              }
+            const elapsed = Math.max(1, Math.round(performance.now() - t0));
+            const errName = (err && err.name) || "Error";
+            const errMsg = (err && err.message) || "Fetch failed";
+            lastLanErrorDetail = errName + ": " + errMsg + " (" + elapsed + "ms, " + probeUrl + ")";
+            lanConsecutiveFailures += 1;
+            if (lanConsecutiveFailures >= 2) {
+              lanReachState = "unreachable";
             }
           } finally {
             clearTimeout(timer);
             lanProbeInFlight = null;
             updateLanReachDot();
+            renderStatusPill();
           }
           return lanReachState;
         })();
@@ -1365,6 +1396,8 @@ export const PWA_HTML = `<!doctype html>
       function uploadViaLocalHttpXhr(lanBaseUrl, transferId, dropId, blob, meta, onProgress) {
         return new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
+          const targetUrl = lanBaseUrl.replace(/\\/+$/, "") + "/api/drop";
+          const t0 = performance.now();
           let stallTimer = null;
           let settled = false;
           let anyBytesUploaded = false;
@@ -1378,18 +1411,31 @@ export const PWA_HTML = `<!doctype html>
             fn(val);
           };
 
+          const makeErr = (code, msg) => {
+            const elapsed = Math.max(1, Math.round(performance.now() - t0));
+            const err = new Error(msg);
+            err.code = code;
+            err.httpStatus = xhr.status || 0;
+            err.elapsedMs = elapsed;
+            err.targetUrl = targetUrl;
+            err.anyBytesUploaded = anyBytesUploaded;
+            err.rawDetail =
+              code + ": " + msg +
+              (xhr.status ? " (HTTP " + xhr.status + ")" : "") +
+              " [" + elapsed + "ms, " + targetUrl + "]";
+            lastLanErrorDetail = err.rawDetail;
+            return err;
+          };
+
           const resetStallTimer = () => {
             if (stallTimer) clearTimeout(stallTimer);
             stallTimer = setTimeout(() => {
               try { xhr.abort(); } catch {}
-              const err = new Error("Local Wi-Fi upload timed out (stalled > 45s)");
-              err.code = "LAN_TIMEOUT";
-              err.anyBytesUploaded = anyBytesUploaded;
-              finish(reject, err);
+              finish(reject, makeErr("LAN_TIMEOUT", "Upload stalled > 45s"));
             }, LAN_UPLOAD_STALL_TIMEOUT_MS);
           };
 
-          xhr.open("POST", lanBaseUrl.replace(/\\/+$/, "") + "/api/drop", true);
+          xhr.open("POST", targetUrl, true);
           xhr.withCredentials = false;
           xhr.setRequestHeader("Authorization", "Bearer " + creds.token);
           xhr.setRequestHeader("X-Room-Id", creds.roomId);
@@ -1418,28 +1464,32 @@ export const PWA_HTML = `<!doctype html>
             if (xhr.status >= 200 && xhr.status < 300 && parsed && parsed.ok !== false) {
               lanConsecutiveFailures = 0;
               lanReachState = "reachable";
+              lastLanErrorDetail = "";
               updateLanReachDot();
               finish(resolve, parsed);
             } else {
-              const err = new Error((parsed && (parsed.error || parsed.message)) || ("Local HTTP " + xhr.status));
-              err.code = "LAN_HTTP_ERROR";
-              err.anyBytesUploaded = anyBytesUploaded;
-              finish(reject, err);
+              finish(
+                reject,
+                makeErr(
+                  "LAN_HTTP_ERROR",
+                  (parsed && (parsed.error || parsed.message)) || ("HTTP " + xhr.status),
+                ),
+              );
             }
           };
 
           xhr.onerror = () => {
-            const err = new Error("Local Wi-Fi network error");
-            err.code = anyBytesUploaded ? "LAN_NETWORK_ERROR" : "LAN_UNREACHABLE";
-            err.anyBytesUploaded = anyBytesUploaded;
-            finish(reject, err);
+            finish(
+              reject,
+              makeErr(
+                anyBytesUploaded ? "LAN_NETWORK_ERROR" : "LAN_UNREACHABLE",
+                anyBytesUploaded ? "Network dropped mid-upload" : "XHR network error (check LAN/TLS/CORS)",
+              ),
+            );
           };
 
           xhr.onabort = () => {
-            const err = new Error("Local Wi-Fi upload aborted");
-            err.code = "LAN_ABORT";
-            err.anyBytesUploaded = anyBytesUploaded;
-            finish(reject, err);
+            finish(reject, makeErr("LAN_ABORT", "Upload aborted"));
           };
 
           resetStallTimer();
@@ -1477,19 +1527,13 @@ export const PWA_HTML = `<!doctype html>
         );
         if (onlineDesktops.length === 0) return "No online LAN PC";
         if (lanError) {
+          if (lanError.rawDetail) return lanError.rawDetail;
           if (lanError.code === "LAN_TIMEOUT") return "LAN timeout";
           if (lanError.code === "LAN_ABORT") return "LAN upload aborted";
           if (lanError.anyBytesUploaded) return "LAN upload interrupted";
+          if (lanError.message) return lanError.message;
         }
-        // Only report HTTPS mixed-content when on https: targeting http: AND the lightweight preflight probe failed before any bytes were sent
-        if (
-          location.protocol === "https:" &&
-          cachedLanUrl.startsWith("http://") &&
-          lanReachState === "mixed_content" &&
-          (!lanError || !lanError.anyBytesUploaded)
-        ) {
-          return "HTTPS mixed-content";
-        }
+        if (lastLanErrorDetail) return lastLanErrorDetail;
         if (lastRtcStep && lastRtcStep.indexOf("timeout") !== -1) return "LAN timeout";
         return "LAN unreachable";
       }
@@ -1766,6 +1810,18 @@ export const PWA_HTML = `<!doctype html>
         });
       }
 
+      function buildLanDropUrl() {
+        if (!creds) return "";
+        const base = cachedLanUrl || "http://<PC-LAN-IP>:47821";
+        return (
+          base.replace(/\\/+$/, "") +
+          "/api/drop?room=" +
+          encodeURIComponent(creds.roomId) +
+          "&token=" +
+          encodeURIComponent(creds.token)
+        );
+      }
+
       function buildSingleDropUrl() {
         if (!creds) return "";
         return (
@@ -1902,6 +1958,11 @@ export const PWA_HTML = `<!doctype html>
         $("scUrl").textContent = location.origin + "/api/drop";
         $("scRoom").textContent = creds.roomId;
         $("scSingleUrl").textContent = location.origin + "/api/drop?room=" + creds.roomId + "&token=••••••••";
+        const lanEl = $("scLanSingleUrl");
+        if (lanEl) {
+          const base = cachedLanUrl || "http://<PC-LAN-IP>:47821";
+          lanEl.textContent = base.replace(/\\/+$/, "") + "/api/drop?room=" + creds.roomId + "&token=••••••••";
+        }
         renderTargets();
         renderStatusPill();
       }
@@ -3500,7 +3561,7 @@ export const PWA_HTML = `<!doctype html>
               }
 
               // 1b. If WebRTC didn't deliver, try direct Local Wi-Fi HTTP XHR (progress-aware 45s timeout)
-              if (!lanSucceeded && cachedLanUrl && lanReachState !== "mixed_content") {
+              if (!lanSucceeded && cachedLanUrl) {
                 try {
                   const lanRes = await uploadViaLocalHttpXhr(
                     cachedLanUrl,
@@ -3558,13 +3619,10 @@ export const PWA_HTML = `<!doctype html>
               continue;
             }
 
-            // Strict Local-Only Mode: NEVER auto-fall back to Cloud Relay; show inline Retry / Send via Cloud banner
+            // Strict Local-Only Mode: NEVER auto-fall back to Cloud Relay; show raw error + Retry / Send via Cloud banner
             if (effectiveMode === "local" && !lanSucceeded) {
               const reason = classifyLanFallbackReason(lanError);
-              const detailMsg =
-                reason === "HTTPS mixed-content"
-                  ? "Local Wi-Fi blocked by Safari HTTPS mixed-content policy. Tap 'Open Direct LAN Page' for full-speed Wi-Fi, or send via Cloud."
-                  : "Local Wi-Fi failed (" + reason + "). Tap Retry Local or Send via Cloud.";
+              const detailMsg = "Local Wi-Fi failed: " + reason + ". Tap Retry Local or Send via Cloud.";
               const u = uploads.get(localId);
               if (u) {
                 u.tone = "amber";
@@ -3997,7 +4055,13 @@ export const PWA_HTML = `<!doctype html>
       $("copyPairingLinkSettingsBtn").addEventListener("click", () => copyText(buildPairingLink(), "Pairing link"));
       $("copyPairingCardBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
       $("copyCodeFromInstallBtn").addEventListener("click", () => copyText(buildPairingCode(), "Pairing code"));
-      $("copySingleDropLinkBtn").addEventListener("click", () => copyText(buildSingleDropUrl(), "Drop link"));
+      $("copySingleDropLinkBtn").addEventListener("click", () => copyText(buildSingleDropUrl(), "Cloud Drop link"));
+      $("copyLanDropLinkBtn").addEventListener("click", () => {
+        if (!cachedLanUrl) {
+          showToast("No PC LAN URL detected yet — copied template");
+        }
+        void copyText(buildLanDropUrl(), "Local Wi-Fi Drop link");
+      });
       $("addIphoneShortcutBtn").addEventListener("click", () => {
         if (!ICLOUD_SHORTCUT_URL || ICLOUD_SHORTCUT_URL.includes("REPLACE_WITH_YOUR_SHORTCUT_ID")) {
           showToast("Copy your Drop Link above, then paste your iCloud Shortcut URL in worker/src/pwa.ts");
@@ -4768,28 +4832,18 @@ export const PWA_HTML = `<!doctype html>
             }
           } catch (err) {
             const rttMs = Math.max(1, Math.round(performance.now() - t0));
-            if (err && err.name === "AbortError") {
-              row = {
-                name: "Local Wi-Fi Direct Ping",
-                status: "warn",
-                latencyMs: rttMs,
-                detail: "Timed out after 2.5s — Windows Firewall or Wi-Fi AP isolation may block " + lanPc.localUrl,
-              };
-            } else if (location.protocol === "https:" && lanPc.localUrl.startsWith("http://")) {
-              row = {
-                name: "Local Wi-Fi Direct Ping",
-                status: "warn",
-                latencyMs: rttMs,
-                detail: "Blocked by HTTPS mixed-content policy (Safari/Chrome block http:// LAN fetch from https:// PWA) — using Full-Res Chunked Cloud Relay",
-              };
-            } else {
-              row = {
-                name: "Local Wi-Fi Direct Ping",
-                status: "fail",
-                latencyMs: rttMs,
-                detail: (err && err.message ? err.message : "LAN unreachable") + " (" + lanPc.localUrl + ")",
-              };
-            }
+            const errName = (err && err.name) || "Error";
+            const errMsg = (err && err.message) || "Fetch failed";
+            const tlsNote =
+              location.protocol === "https:" && lanPc.localUrl.startsWith("http://")
+                ? " (note: https:// page targeting http:// LAN — set Local HTTPS URL in Desktop Settings or use Direct LAN Page)"
+                : "";
+            row = {
+              name: "Local Wi-Fi Direct Ping",
+              status: errName === "AbortError" ? "warn" : "fail",
+              latencyMs: rttMs,
+              detail: errName + ": " + errMsg + " (" + rttMs + "ms, " + targetUrl + ")" + tlsNote,
+            };
           } finally {
             clearTimeout(timer);
           }
@@ -4800,6 +4854,18 @@ export const PWA_HTML = `<!doctype html>
         showToast(row.status === "pass" ? "Local Wi-Fi reachable ✓" : row.detail);
         if (btn) { btn.disabled = false; btn.textContent = "Test Local Wi-Fi"; }
       }
+
+      $("retryLanBtn").addEventListener("click", async () => {
+        lanConsecutiveFailures = 0;
+        lanReachState = "unknown";
+        lastLanErrorDetail = "";
+        updateLanReachDot();
+        renderStatusPill();
+        showToast("Re-probing Local Wi-Fi…");
+        const st = await probeLanHealth(true);
+        if (transportMode !== "cloud") attemptLanPeeringForOnlinePcs();
+        showToast(st === "reachable" ? "Local Wi-Fi reachable ✓" : (lastLanErrorDetail || "LAN unreachable"));
+      });
 
       ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
         const el = $(id);

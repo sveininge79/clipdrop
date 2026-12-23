@@ -36,8 +36,10 @@ export interface AppConfig {
   deviceId: string;
   deviceName: string;
   relayUrl: string;
+  localHttpsUrl: string;
   setupCompleted: boolean;
   paused: boolean;
+  autoSyncClipboard: boolean;
   shareSnips: boolean;
   autoStart: boolean;
   startMinimized: boolean;

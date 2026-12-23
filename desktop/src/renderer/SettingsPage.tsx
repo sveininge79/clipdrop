@@ -30,6 +30,7 @@ export function SettingsPage({
   const [section, setSection] = useState<SettingsSection>("general");
   const [deviceNameDraft, setDeviceNameDraft] = useState(config.deviceName);
   const [relayUrlDraft, setRelayUrlDraft] = useState(config.relayUrl);
+  const [localHttpsUrlDraft, setLocalHttpsUrlDraft] = useState(config.localHttpsUrl || "");
   const [joinInput, setJoinInput] = useState("");
   const [joining, setJoining] = useState(false);
   const [savedNotice, setSavedNotice] = useState("Saved");
@@ -283,14 +284,14 @@ export function SettingsPage({
 
                 <label className="toggle-row">
                   <div>
-                    <div className="toggle-title">Auto-Sync Clipboard (Win+Shift+S &amp; Auto-Copy)</div>
-                    <div className="muted">Auto-copy incoming photos &amp; share Windows snips to devices</div>
+                    <div className="toggle-title">Auto-Sync Clipboard (off by default)</div>
+                    <div className="muted">Opt-in: automatically captures &amp; sends images you copy in Windows</div>
                   </div>
                   <input
                     type="checkbox"
-                    checked={config.shareSnips && config.autoCopyReceived !== false}
+                    checked={Boolean(config.autoSyncClipboard)}
                     onChange={(e) =>
-                      void savePatch({ shareSnips: e.target.checked, autoCopyReceived: e.target.checked })
+                      void savePatch({ autoSyncClipboard: e.target.checked, shareSnips: e.target.checked })
                     }
                   />
                 </label>
@@ -520,6 +521,33 @@ export function SettingsPage({
                   <button className="btn btn-secondary" onClick={() => void window.clipdrop.reconnect()}>
                     Reconnect
                   </button>
+                </div>
+
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                  <label className="field-label">Local HTTPS URL (Optional — Tailscale Serve / mkcert / Proxy)</label>
+                  <p className="muted" style={{ margin: "2px 0 8px", fontSize: 11.5 }}>
+                    Advertised ahead of <code>{snapshot.localUrl}</code> so the <code>https://</code> Home Screen PWA can upload directly over LAN without browser mixed-content blocks.
+                  </p>
+                  <div className="join-row">
+                    <input
+                      type="url"
+                      className="input"
+                      value={localHttpsUrlDraft}
+                      onChange={(e) => setLocalHttpsUrlDraft(e.target.value)}
+                      placeholder="https://my-pc.tailnet.ts.net"
+                    />
+                    <button
+                      className="btn btn-primary"
+                      onClick={() =>
+                        void savePatch(
+                          { localHttpsUrl: localHttpsUrlDraft },
+                          localHttpsUrlDraft.trim() ? "Local HTTPS URL saved ✓" : "Cleared Local HTTPS URL",
+                        )
+                      }
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
               </div>
 

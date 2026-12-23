@@ -342,6 +342,23 @@ async function handleSendInvocation(commandLine: string[], workingDirectory?: st
   return false;
 }
 
+function resolveAdvertisedLocalUrl(cfg: AppConfig): string | null {
+  const customHttps = (cfg.localHttpsUrl || "").trim().replace(/\/+$/, "");
+  if (customHttps && /^https:\/\//i.test(customHttps)) {
+    return customHttps;
+  }
+  return localServer ? localServer.getLocalUrl() : null;
+}
+
+function syncClipboardWatcherState(cfg: AppConfig): void {
+  if (!clipboardWatcher) return;
+  if (cfg.autoSyncClipboard === true) {
+    clipboardWatcher.start();
+  } else {
+    clipboardWatcher.stop();
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -415,7 +432,7 @@ if (!gotLock) {
       void broadcastSnapshot();
     });
     await localServer.start();
-    relay.setLocalUrl(localServer.getLocalUrl());
+    relay.setLocalUrl(resolveAdvertisedLocalUrl(store.getConfig()));
 
     clipboardWatcher = new ClipboardWatcher(hashGuard, (snip) => {
       handleLocalClipboardSnip(snip);
@@ -433,7 +450,7 @@ if (!gotLock) {
     if (store.getConfig().relayUrl) {
       relay.start();
     }
-    clipboardWatcher.start();
+    syncClipboardWatcherState(store.getConfig());
     updater.start();
     updateTrayVisuals();
     isAppReady = true;
@@ -820,11 +837,15 @@ function buildTrayMenu(): Menu {
       },
     },
     {
-      label: "Share PC Snips (Win+Shift+S)",
+      label: "Auto-Sync Clipboard (Off by Default)",
       type: "checkbox",
-      checked: cfg.shareSnips,
+      checked: Boolean(cfg.autoSyncClipboard),
       click: (item) => {
-        const updated = store.updateConfig({ shareSnips: item.checked });
+        const updated = store.updateConfig({
+          autoSyncClipboard: item.checked,
+          shareSnips: item.checked,
+        });
+        syncClipboardWatcherState(updated);
         relay.updateConfig(updated);
         void broadcastSnapshot();
       },
@@ -1375,12 +1396,14 @@ async function sendFilesFromPaths(
 
 function handleLocalClipboardSnip(snip: CapturedClipboardSnip): void {
   const cfg = store.getConfig();
+  // Strict opt-in guard: never capture, record, notify, or send when autoSyncClipboard is OFF
+  if (!cfg.autoSyncClipboard) return;
   try {
     const processed = processLocalClipboardSnip(snip.image, cfg, store.getHistoryImagesDir());
     lastTransferError = undefined;
     store.addHistoryItem(processed.historyItem);
 
-    if (!cfg.paused && cfg.shareSnips) {
+    if (!cfg.paused && cfg.autoSyncClipboard) {
       const dropMeta = {
         dropId: processed.dropId,
         mimeType: "image/png",
@@ -1491,6 +1514,20 @@ function registerIpcHandlers(): void {
       sanitizedPatch.relayUrl =
         sanitizedPatch.relayUrl.trim() === "" ? "" : normalizeRelayUrl(sanitizedPatch.relayUrl);
     }
+    if (typeof sanitizedPatch.localHttpsUrl === "string") {
+      const trimmedHttps = sanitizedPatch.localHttpsUrl.trim().replace(/\/+$/, "");
+      sanitizedPatch.localHttpsUrl =
+        trimmedHttps === ""
+          ? ""
+          : /^https:\/\//i.test(trimmedHttps)
+            ? trimmedHttps
+            : `https://${trimmedHttps.replace(/^http:\/\//i, "")}`;
+    }
+    if (typeof sanitizedPatch.autoSyncClipboard === "boolean") {
+      sanitizedPatch.shareSnips = sanitizedPatch.autoSyncClipboard;
+    } else if (typeof sanitizedPatch.shareSnips === "boolean") {
+      sanitizedPatch.autoSyncClipboard = sanitizedPatch.shareSnips;
+    }
     if (typeof sanitizedPatch.deviceName === "string") {
       sanitizedPatch.deviceName = sanitizedPatch.deviceName.trim().slice(0, 48) || "Windows PC";
     }
@@ -1499,8 +1536,10 @@ function registerIpcHandlers(): void {
     if (typeof sanitizedPatch.autoStart === "boolean") {
       applyAutoStart(updated.autoStart);
     }
+    syncClipboardWatcherState(updated);
 
     localServer.updateConfig(updated);
+    relay.setLocalUrl(resolveAdvertisedLocalUrl(updated));
     if (updated.relayUrl) {
       relay.updateConfig(updated);
     } else {

@@ -1060,15 +1060,21 @@
           <li class="step-item">
             <span class="step-num">4</span>
             <div class="step-body">
-              <div class="step-title">Set Up the iOS Share Sheet Shortcut (Send from Photos or Safari)</div>
+              <div class="step-title">Set Up the iOS Share Sheet Shortcut (Cloud Relay or Local-First)</div>
               <p>
-                Open the <strong>Shortcut</strong> tab in the ClipDrop PWA (on the <strong>iOS</strong> toggle) and tap <strong>1. Copy My Drop Link</strong>. In Apple's <strong>Shortcuts</strong> app, create a Shortcut enabled for <em>Show in Share Sheet</em> (accepting Images, URLs, and Text) with a single <strong>Get Contents of URL</strong> action:
+                Open the <strong>Shortcut</strong> tab in the ClipDrop PWA (on the <strong>iOS</strong> toggle) and tap <strong>1. Copy Cloud Relay Drop Link</strong>. In Apple's <strong>Shortcuts</strong> app, create a Shortcut enabled for <em>Show in Share Sheet</em> (accepting Images, URLs, and Text) with a <strong>Get Contents of URL</strong> action:
               </p>
               <p>
                 • <strong>URL:</strong> paste your copied Drop Link (already includes your room &amp; token — no headers needed)<br />
                 • <strong>Method:</strong> <code>POST</code> • <strong>Request Body:</strong> <code>File</code> → <code>Shortcut Input</code>
               </p>
-              <p class="muted" style="font-size:12.5px;">
+              <div class="callout callout-cyan" style="margin-top:8px;">
+                <div class="callout-title">Local Wi-Fi First vs. Cloud Relay Routing</div>
+                <p style="margin:0; font-size:12.5px;">
+                  Posting to your Cloudflare Worker URL always routes through <strong>Cloud Relay</strong> (works everywhere on 5G &amp; Wi-Fi). If you want direct <strong>Local Wi-Fi</strong> speeds from Apple Shortcuts at home, copy the <strong>Local Wi-Fi Drop Link</strong> from the Shortcut tab and have your Shortcut try posting to the PC's local URL first, falling back to the Cloud Relay URL if unreachable. You can also set an optional <strong>Local HTTPS URL</strong> (e.g. Tailscale Serve / mkcert) in Desktop <em>Settings → Cloud Relay &amp; Pairing</em>.
+                </p>
+              </div>
+              <p class="muted" style="font-size:12.5px; margin-top:8px;">
                 Untargeted Shortcut drops route to <strong>all devices</strong> in your room (Windows PCs, iPhone, and iPad) and are saved in room history for sleeping devices.
               </p>
             </div>
