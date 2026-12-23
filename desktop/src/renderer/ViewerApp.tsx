@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import appIconUrl from "./assets/icon.png";
+import { PhotoEditor } from "./PhotoEditor";
 import {
   matchesHistoryFilter,
   type AppSnapshot,
@@ -28,12 +29,15 @@ export function ViewerApp() {
   const [selectedId, setSelectedId] = useState<string>(initialParams.id);
   const [sourceFilter, setSourceFilter] = useState<HistorySourceFilter>(initialParams.filter);
   const [fullDataUrl, setFullDataUrl] = useState<string>("");
+  const [viewerBlobUrl, setViewerBlobUrl] = useState<string>("");
+  const [editing, setEditing] = useState<boolean>(false);
   const [scale, setScale] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const dragStartRef = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const viewerBlobUrlRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -71,20 +75,41 @@ export function ViewerApp() {
   const currentItem = currentIndex >= 0 ? imageItems[currentIndex] : null;
 
   useEffect(() => {
+    if (viewerBlobUrlRef.current) {
+      URL.revokeObjectURL(viewerBlobUrlRef.current);
+      viewerBlobUrlRef.current = null;
+    }
     if (!currentItem) {
       setFullDataUrl("");
+      setViewerBlobUrl("");
+      setEditing(false);
       return;
     }
     let active = true;
+    setEditing(false);
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
-    void window.clipdrop.getHistoryImage(currentItem.id).then((res) => {
+    void window.clipdrop.getHistoryImage(currentItem.id).then(async (res) => {
       if (!active) return;
-      setFullDataUrl(res.ok && res.dataUrl ? res.dataUrl : currentItem.thumbnailDataUrl);
+      const src = res.ok && res.dataUrl ? res.dataUrl : currentItem.thumbnailDataUrl;
+      setFullDataUrl(src);
+      try {
+        const blob = await (await fetch(src)).blob();
+        if (!active) return;
+        const objUrl = URL.createObjectURL(blob);
+        viewerBlobUrlRef.current = objUrl;
+        setViewerBlobUrl(objUrl);
+      } catch {
+        if (active) setViewerBlobUrl(src);
+      }
     });
     return () => {
       active = false;
+      if (viewerBlobUrlRef.current) {
+        URL.revokeObjectURL(viewerBlobUrlRef.current);
+        viewerBlobUrlRef.current = null;
+      }
     };
   }, [currentItem?.id]);
 
@@ -149,6 +174,7 @@ export function ViewerApp() {
   }, []);
 
   useEffect(() => {
+    if (editing) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void window.clipdrop.windowControl("close");
@@ -171,7 +197,7 @@ export function ViewerApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [goPrev, goNext, handleCopy, zoomBy, resetFit]);
+  }, [editing, goPrev, goNext, handleCopy, zoomBy, resetFit]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (scale <= 1) return;
@@ -277,120 +303,144 @@ export function ViewerApp() {
         </div>
       </div>
 
-      {/* Action Toolbar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 8,
-          padding: "8px 12px",
-          background: "#0f1420",
-          borderBottom: "1px solid #252f44",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <button className="btn btn-secondary" onClick={goPrev} disabled={imageItems.length <= 1} title="Previous (←)">
-            ←
-          </button>
-          <button className="btn btn-secondary" onClick={goNext} disabled={imageItems.length <= 1} title="Next (→)">
-            →
-          </button>
-          <span style={{ width: 6 }} />
-          <button className="btn btn-secondary" onClick={() => zoomBy(-0.3)} title="Zoom out (-)">
-            −
-          </button>
-          <button className="btn btn-secondary" onClick={resetFit} title="Reset to Fit">
-            {Math.round(scale * 100)}%
-          </button>
-          <button className="btn btn-secondary" onClick={() => zoomBy(0.3)} title="Zoom in (+)">
-            +
-          </button>
-          <button className="btn btn-secondary" onClick={resetFit}>
-            Fit
-          </button>
-          <button
-            className="btn btn-secondary"
-            onClick={() => setRotation((r) => (r + 90) % 360)}
-            title="Rotate 90°"
-          >
-            ↻ 90°
-          </button>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button className="btn btn-primary" onClick={() => void handleCopy()} title="Copy to Clipboard (Ctrl+C)">
-            Copy
-          </button>
-          <button className="btn btn-secondary" onClick={() => void handleSaveAs()}>
-            Save As…
-          </button>
-          <button className="btn btn-secondary" onClick={() => void handleShowInFolder()}>
-            Show in Folder
-          </button>
-          <button className="btn btn-danger" onClick={() => void handleDelete()}>
-            Delete
-          </button>
-        </div>
-      </div>
-
-      {/* Image Canvas */}
-      <div
-        style={{
-          flex: 1,
-          overflow: "hidden",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 18,
-          cursor: scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
-        }}
-        onWheel={(e) => {
-          e.preventDefault();
-          zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
-        }}
-      >
-        {currentItem && fullDataUrl ? (
-          <img
-            src={fullDataUrl}
-            alt={currentItem.filename}
-            draggable={false}
-            onMouseDown={handleMouseDown}
-            onDoubleClick={() => (scale > 1 ? resetFit() : setScale(2.25))}
+      {editing && currentItem && fullDataUrl ? (
+        <PhotoEditor
+          imageDataUrl={fullDataUrl}
+          filename={currentItem.filename}
+          onClose={() => setEditing(false)}
+          onToast={showToast}
+        />
+      ) : (
+        <>
+          {/* Action Toolbar */}
+          <div
             style={{
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
-              borderRadius: 6,
-              transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale}) rotate(${rotation}deg)`,
-              transition: dragging ? "none" : "transform 0.12s ease-out",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
+              padding: "8px 12px",
+              background: "#0f1420",
+              borderBottom: "1px solid #252f44",
             }}
-          />
-        ) : (
-          <div className="muted">No image selected</div>
-        )}
-      </div>
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <button className="btn btn-secondary" onClick={goPrev} disabled={imageItems.length <= 1} title="Previous (←)">
+                ←
+              </button>
+              <button className="btn btn-secondary" onClick={goNext} disabled={imageItems.length <= 1} title="Next (→)">
+                →
+              </button>
+              <span style={{ width: 6 }} />
+              <button className="btn btn-secondary" onClick={() => zoomBy(-0.3)} title="Zoom out (-)">
+                −
+              </button>
+              <button className="btn btn-secondary" onClick={resetFit} title="Reset to Fit">
+                {Math.round(scale * 100)}%
+              </button>
+              <button className="btn btn-secondary" onClick={() => zoomBy(0.3)} title="Zoom in (+)">
+                +
+              </button>
+              <button className="btn btn-secondary" onClick={resetFit}>
+                Fit
+              </button>
+              <button
+                className="btn btn-secondary"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+                title="Rotate 90°"
+              >
+                ↻ 90°
+              </button>
+            </div>
 
-      {/* Status Bar */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          padding: "6px 14px",
-          background: "#101520",
-          borderTop: "1px solid #252f44",
-          fontSize: 11.5,
-          color: "#8b98b2",
-        }}
-      >
-        <span>
-          {currentItem
-            ? `${currentItem.fromDeviceName} • ${currentItem.width}×${currentItem.height} • ${Math.max(1, Math.round(currentItem.byteLength / 1024))} KB`
-            : ""}
-        </span>
-        <span>←/→ Navigate • Wheel / Double-Click Zoom • Ctrl+C Copy • Esc Close</span>
-      </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                className="btn btn-primary"
+                disabled={!currentItem || !fullDataUrl}
+                onClick={() => setEditing(true)}
+                title="Open Technical Photo Editor (CAD Dimensions, Angles, Arrows, Loupe, Blur)"
+                style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                </svg>
+                Edit / Annotate
+              </button>
+              <button className="btn btn-secondary" onClick={() => void handleCopy()} title="Copy to Clipboard (Ctrl+C)">
+                Copy
+              </button>
+              <button className="btn btn-secondary" onClick={() => void handleSaveAs()}>
+                Save As…
+              </button>
+              <button className="btn btn-secondary" onClick={() => void handleShowInFolder()}>
+                Show in Folder
+              </button>
+              <button className="btn btn-danger" onClick={() => void handleDelete()}>
+                Delete
+              </button>
+            </div>
+          </div>
+
+          {/* Image Canvas */}
+          <div
+            style={{
+              flex: 1,
+              overflow: "hidden",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 18,
+              cursor: scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
+            }}
+            onWheel={(e) => {
+              e.preventDefault();
+              zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
+            }}
+          >
+            {currentItem && (viewerBlobUrl || fullDataUrl) ? (
+              <img
+                src={viewerBlobUrl || fullDataUrl}
+                alt={currentItem.filename}
+                draggable={false}
+                onMouseDown={handleMouseDown}
+                onDoubleClick={() => (scale > 1 ? resetFit() : setScale(2.25))}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "100%",
+                  objectFit: "contain",
+                  borderRadius: 6,
+                  transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale}) rotate(${rotation}deg)`,
+                  transition: dragging ? "none" : "transform 0.12s ease-out",
+                }}
+              />
+            ) : (
+              <div className="muted">No image selected</div>
+            )}
+          </div>
+
+          {/* Status Bar */}
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              padding: "6px 14px",
+              background: "#101520",
+              borderTop: "1px solid #252f44",
+              fontSize: 11.5,
+              color: "#8b98b2",
+            }}
+          >
+            <span>
+              {currentItem
+                ? `${currentItem.fromDeviceName} • ${currentItem.width}×${currentItem.height} • ${Math.max(1, Math.round(currentItem.byteLength / 1024))} KB`
+                : ""}
+            </span>
+            <span>←/→ Navigate • Wheel / Double-Click Zoom • Ctrl+C Copy • Esc Close</span>
+          </div>
+        </>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

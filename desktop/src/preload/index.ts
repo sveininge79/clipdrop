@@ -29,6 +29,17 @@ export interface ClipDropBridge {
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
+  copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  saveImageDataUrl: (
+    dataUrl: string,
+    defaultFilename: string,
+    format?: "png" | "jpeg",
+  ) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
+  sendImageDataUrl: (
+    dataUrl: string,
+    filename: string,
+    mimeType?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   clearHistory: () => Promise<unknown>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: unknown }>;
   pickCategoryFolder: (category: "Photos" | "Files" | "Screenshots") => Promise<{ canceled: boolean; path?: string; snapshot?: unknown }>;
@@ -88,6 +99,11 @@ const api: ClipDropBridge = {
   getFilePath: (file) => webUtils.getPathForFile(file),
   getHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:get-history-image", dropId),
   saveHistoryImage: (dropId) => ipcRenderer.invoke("clipdrop:save-history-image", dropId),
+  copyImageDataUrl: (dataUrl) => ipcRenderer.invoke("clipdrop:copy-image-data-url", dataUrl),
+  saveImageDataUrl: (dataUrl, defaultFilename, format) =>
+    ipcRenderer.invoke("clipdrop:save-image-data-url", dataUrl, defaultFilename, format),
+  sendImageDataUrl: (dataUrl, filename, mimeType) =>
+    ipcRenderer.invoke("clipdrop:send-image-data-url", dataUrl, filename, mimeType),
   clearHistory: () => ipcRenderer.invoke("clipdrop:clear-history"),
   pickSaveFolder: () => ipcRenderer.invoke("clipdrop:pick-save-folder"),
   pickCategoryFolder: (category) => ipcRenderer.invoke("clipdrop:pick-category-folder", category),

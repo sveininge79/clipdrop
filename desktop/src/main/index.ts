@@ -54,6 +54,10 @@ if (process.platform === "win32") {
   app.setAppUserModelId("ClipDrop");
 }
 
+// Memory optimization: eliminate Chromium's dedicated GPU process on Windows
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch("disable-direct-composition");
+
 type HistorySourceFilter = "all" | "mobile" | "pc";
 
 interface DropToastPayload {
@@ -361,7 +365,6 @@ if (!gotLock) {
     });
 
     applyAutoStart(store.getConfig().autoStart);
-    createPopoverWindow();
     createSystemTray();
     wireRelayEvents();
     wirePowerMonitor();
@@ -396,7 +399,8 @@ if (!gotLock) {
       })();
     } else if (!store.getConfig().setupCompleted || !store.getConfig().startMinimized) {
       // Open First-Run Setup Wizard automatically on brand-new installs (or if startMinimized is OFF)
-      setTimeout(() => showPopover(), 400);
+      // When startMinimized is ON, skip creating BrowserWindow at boot to keep idle RAM minimal.
+      setTimeout(() => showPopover(), 300);
     }
 
     // Global shortcut to toggle ClipDrop Recent History popover from anywhere on Windows
@@ -430,12 +434,32 @@ if (!gotLock) {
   });
 }
 
-function createPopoverWindow(): void {
+function destroyPopoverWindow(): void {
+  if (popoverWindow && !popoverWindow.isDestroyed()) {
+    try {
+      const [x, y] = popoverWindow.getPosition();
+      store.updateConfig({ lastWindowX: x, lastWindowY: y });
+    } catch {
+      // ignore if window bounds unavailable
+    }
+    popoverWindow.destroy();
+  }
+  popoverWindow = null;
+  activeLanPeers.clear();
+  updateTrayVisuals();
+}
+
+function createPopoverWindow(showWhenReady = false): void {
+  if (popoverWindow && !popoverWindow.isDestroyed()) {
+    if (showWhenReady) showPopover();
+    return;
+  }
+
   const cfg = store.getConfig();
   isPinned = Boolean(cfg.alwaysOnTop);
   const iconPath = resolveAppIconPath() || undefined;
 
-  popoverWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: POPOVER_WIDTH,
     height: POPOVER_HEIGHT,
     show: false,
@@ -458,12 +482,13 @@ function createPopoverWindow(): void {
       backgroundThrottling: false,
     },
   });
+  popoverWindow = win;
 
   // Position at saved desktop coordinates (if visible on a connected display), else above tray
   positionWindowInitial();
 
   let moveSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  popoverWindow.on("moved", () => {
+  win.on("moved", () => {
     if (!popoverWindow || popoverWindow.isDestroyed()) return;
     if (moveSaveTimer) clearTimeout(moveSaveTimer);
     moveSaveTimer = setTimeout(() => {
@@ -473,17 +498,40 @@ function createPopoverWindow(): void {
     }, 250);
   });
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devServerUrl) {
-    void popoverWindow.loadURL(devServerUrl);
-  } else {
-    void popoverWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
+  if (showWhenReady) {
+    win.once("ready-to-show", () => {
+      if (!popoverWindow || popoverWindow !== win || win.isDestroyed()) return;
+      win.show();
+      win.focus();
+      win.moveTop();
+      void broadcastSnapshot();
+    });
   }
 
-  popoverWindow.on("close", (e) => {
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void win.loadURL(devServerUrl);
+  } else {
+    void win.loadFile(path.join(__dirname, "../renderer/index.html"));
+  }
+
+  // Destroy renderer window on close/minimize-to-tray to reclaim Chromium memory
+  win.on("close", (e) => {
     if (!isQuitting) {
       e.preventDefault();
-      popoverWindow?.hide();
+      destroyPopoverWindow();
+    }
+  });
+
+  win.on("minimize", () => {
+    destroyPopoverWindow();
+  });
+
+  win.on("closed", () => {
+    if (popoverWindow === win) {
+      popoverWindow = null;
+      activeLanPeers.clear();
+      updateTrayVisuals();
     }
   });
 }
@@ -586,8 +634,10 @@ function showDropToast(payload: DropToastPayload): void {
 function dismissToastWindow(): void {
   pendingToastPayload = null;
   if (toastWindow && !toastWindow.isDestroyed()) {
-    toastWindow.hide();
+    toastWindow.destroy();
   }
+  toastWindow = null;
+  toastWindowReady = false;
 }
 
 function openViewerWindow(dropId: string, filter: HistorySourceFilter = "all"): void {
@@ -711,16 +761,18 @@ function buildTrayMenu(): Menu {
 }
 
 function togglePopover(): void {
-  if (!popoverWindow) return;
-  if (popoverWindow.isVisible() && !popoverWindow.isMinimized()) {
-    popoverWindow.hide();
+  if (popoverWindow && !popoverWindow.isDestroyed() && popoverWindow.isVisible()) {
+    destroyPopoverWindow();
   } else {
     showPopover();
   }
 }
 
 function showPopover(): void {
-  if (!popoverWindow) return;
+  if (!popoverWindow || popoverWindow.isDestroyed()) {
+    createPopoverWindow(true);
+    return;
+  }
   const cfg = store.getConfig();
   if (typeof cfg.lastWindowX !== "number" || typeof cfg.lastWindowY !== "number") {
     positionPopoverAboveTray();
@@ -1553,7 +1605,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:hide-to-tray", () => {
-    popoverWindow?.hide();
+    destroyPopoverWindow();
     return { ok: true };
   });
 
@@ -1653,6 +1705,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle("clipdrop:window-control", (event, action: "minimize" | "maximize" | "close") => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return { ok: false };
+    if (win === popoverWindow && (action === "minimize" || action === "close")) {
+      destroyPopoverWindow();
+      return { ok: true };
+    }
     if (action === "minimize") win.minimize();
     else if (action === "maximize") {
       if (win.isMaximized()) win.unmaximize();
@@ -1724,6 +1780,122 @@ function registerIpcHandlers(): void {
     fs.copyFileSync(item.localFilePath, result.filePath);
     return { ok: true, savedPath: result.filePath };
   });
+
+  ipcMain.handle("clipdrop:copy-image-data-url", async (_event, dataUrl: string) => {
+    try {
+      const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/.exec(dataUrl || "");
+      if (!match) return { ok: false, error: "Invalid image data" };
+      const buf = Buffer.from(match[1], "base64");
+      const img = nativeImage.createFromBuffer(buf);
+      if (img.isEmpty()) return { ok: false, error: "Could not decode edited image" };
+      clipboardWatcher.suppressFor(1500);
+      clipboard.writeImage(img);
+      clipboardWatcher.syncAfterProgrammaticWrite(1500);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Copy failed" };
+    }
+  });
+
+  ipcMain.handle(
+    "clipdrop:save-image-data-url",
+    async (_event, dataUrl: string, defaultFilename: string, format: "png" | "jpeg" = "png") => {
+      try {
+        const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/.exec(dataUrl || "");
+        if (!match) return { ok: false, error: "Invalid image data" };
+        const buf = Buffer.from(match[1], "base64");
+        const ext = format === "jpeg" ? "jpg" : "png";
+        const base = (defaultFilename || "edited-image").replace(/\.[^.]+$/, "");
+        const suggested = `${base}-edited.${ext}`;
+        const result = await dialog.showSaveDialog({
+          title: "Save Edited Image",
+          defaultPath: path.join(app.getPath("pictures"), suggested),
+          filters:
+            format === "jpeg"
+              ? [
+                  { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+                  { name: "PNG Image", extensions: ["png"] },
+                ]
+              : [
+                  { name: "PNG Image", extensions: ["png"] },
+                  { name: "JPEG Image", extensions: ["jpg", "jpeg"] },
+                ],
+        });
+        if (result.canceled || !result.filePath) {
+          return { ok: false, canceled: true };
+        }
+        fs.writeFileSync(result.filePath, buf);
+        return { ok: true, savedPath: result.filePath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : "Save failed" };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "clipdrop:send-image-data-url",
+    async (_event, dataUrl: string, filename: string, mimeType = "image/png") => {
+      try {
+        const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/.exec(dataUrl || "");
+        if (!match) return { ok: false, error: "Invalid image data" };
+        const rawBytes = Buffer.from(match[1], "base64");
+        const cfg = store.getConfig();
+        const dropId = crypto.randomUUID();
+        const sha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
+        const cleanName = filename || (mimeType === "image/jpeg" ? "annotated.jpg" : "annotated.png");
+
+        const dropMeta = {
+          dropId,
+          mimeType,
+          sha256,
+          filename: cleanName,
+          targetDeviceId: "all",
+          source: "desktop" as const,
+        };
+
+        const localCount = localServer.broadcastDropToLocalPhones(rawBytes, dropMeta);
+        const cloudSent = cfg.relayUrl ? relay.sendDrop(rawBytes, dropMeta) : false;
+
+        // Also record the flattened edited image in local Desktop History
+        const img = nativeImage.createFromBuffer(rawBytes);
+        if (!img.isEmpty()) {
+          const size = img.getSize();
+          const thumbW = Math.min(260, Math.max(1, size.width));
+          const thumbImg = size.width > thumbW ? img.resize({ width: thumbW }) : img;
+          const safeId = dropId.replace(/[^a-zA-Z0-9_-]/g, "");
+          const localFilePath = path.join(store.getHistoryImagesDir(), `${safeId}.png`);
+          fs.writeFileSync(localFilePath, img.toPNG());
+          store.addHistoryItem({
+            id: dropId,
+            kind: "image",
+            category: "Photos",
+            filename: cleanName,
+            mimeType,
+            width: size.width,
+            height: size.height,
+            byteLength: rawBytes.byteLength,
+            sha256,
+            fromDeviceName: cfg.deviceName,
+            source: "desktop",
+            createdAt: Date.now(),
+            localFilePath,
+            thumbnailDataUrl: `data:image/png;base64,${thumbImg.toPNG().toString("base64")}`,
+          });
+          void broadcastSnapshot();
+        }
+
+        if (localCount > 0 || cloudSent) {
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: "Saved to history, but no Cloud Relay or Local Wi-Fi phone is connected",
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : "Send failed" };
+      }
+    },
+  );
 
   ipcMain.handle("clipdrop:clear-history", async () => {
     store.clearHistory();

@@ -181,6 +181,17 @@ export interface ClipDropApi {
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   saveHistoryImage: (dropId: string) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
+  copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  saveImageDataUrl: (
+    dataUrl: string,
+    defaultFilename: string,
+    format?: "png" | "jpeg",
+  ) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; error?: string }>;
+  sendImageDataUrl: (
+    dataUrl: string,
+    filename: string,
+    mimeType?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   clearHistory: () => Promise<AppSnapshot>;
   pickSaveFolder: () => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
   pickCategoryFolder: (category: "Photos" | "Files" | "Screenshots") => Promise<{ canceled: boolean; path?: string; snapshot?: AppSnapshot }>;
