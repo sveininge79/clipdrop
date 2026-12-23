@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.27");
+  assert.equal(health.version, "0.1.28");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
@@ -156,6 +156,7 @@ async function run() {
   assert.ok(pwaHtml.includes("settingsBackBtn"), "PWA HTML should include full-view Settings Back button");
   assert.ok(!pwaHtml.includes("copyPairingHeaderBtn"), "PWA header should no longer include Copy Code button");
   assert.ok(pwaHtml.includes("copyScAuth"), "PWA HTML should include iOS Shortcut copy buttons");
+  assert.ok(pwaHtml.includes("modeBtnAuto") && pwaHtml.includes("modeBtnLocal") && pwaHtml.includes("modeBtnCloud"), "PWA HTML should include Auto/Local/Cloud transport mode switcher");
 
   const manifestRes = await fetch(`${RELAY_URL}/manifest.webmanifest`);
   assert.equal(manifestRes.status, 200);
@@ -989,7 +990,90 @@ async function run() {
   );
   laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: bigDropId, status: "copied" }));
   await bigStatusPromise;
-  console.log("  [20/20] Multi-MB (2.2 MiB) full-res chunked WS relay + transportNote + localUrl presence OK");
+  console.log("  [20/21] Multi-MB (2.2 MiB) full-res chunked WS relay + transportNote + localUrl presence OK");
+
+  // 21. v0.1.28: Duplicate transferId deduplication in room_history (keeps single entry, prefers larger/full-res copy)
+  const sharedTransferId = "tx-" + crypto.randomUUID();
+  const smallFallbackBytes = crypto.getRandomValues(new Uint8Array(12 * 1024)); // 12 KiB smaller copy
+  const largeFullResBytes = crypto.getRandomValues(new Uint8Array(48 * 1024)); // 48 KiB full-res copy
+
+  const laptopSmallP = laptop.receiveDrop();
+  const postSmall = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "pc-laptop",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "X-Filename": "IMG_DEDUP.jpeg",
+      "X-Transfer-Id": sharedTransferId,
+      "Content-Type": "image/jpeg",
+    },
+    body: smallFallbackBytes,
+  });
+  const gotSmall = await laptopSmallP;
+  assert.equal(gotSmall.meta.transferId, sharedTransferId);
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotSmall.meta.dropId, status: "copied" }));
+  assert.equal((await postSmall).status, 200);
+
+  // Now send the larger full-res copy with the SAME transferId -> must replace the smaller row (only 1 history entry!)
+  const laptopLargeP = laptop.receiveDrop();
+  const postLarge = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "pc-laptop",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "X-Filename": "IMG_DEDUP.jpeg",
+      "X-Transfer-Id": sharedTransferId,
+      "Content-Type": "image/jpeg",
+    },
+    body: largeFullResBytes,
+  });
+  const gotLarge = await laptopLargeP;
+  assert.equal(gotLarge.meta.transferId, sharedTransferId);
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotLarge.meta.dropId, status: "copied" }));
+  assert.equal((await postLarge).status, 200);
+
+  // Send a smaller retry AGAIN with the SAME transferId -> must NOT overwrite the larger 48 KiB row or create a duplicate!
+  const laptopRetryP = laptop.receiveDrop();
+  const postRetry = fetch(`${RELAY_URL}/api/drop`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Target-Device": "pc-laptop",
+      "X-Source": "mobile",
+      "X-Device-Id": "mob-iphone",
+      "X-Device-Name": encodeURIComponent(smartIphoneName),
+      "X-Filename": "IMG_DEDUP.jpeg",
+      "X-Transfer-Id": sharedTransferId,
+      "Content-Type": "image/jpeg",
+    },
+    body: smallFallbackBytes,
+  });
+  const gotRetry = await laptopRetryP;
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: gotRetry.meta.dropId, status: "copied" }));
+  assert.equal((await postRetry).status, 200);
+
+  const dedupHistRes = await fetch(`${RELAY_URL}/api/history`, {
+    headers: {
+      Authorization: `Bearer ${meshToken}`,
+      "X-Room-Id": meshRoom,
+      "X-Device-Id": "mob-iphone",
+    },
+  });
+  assert.equal(dedupHistRes.status, 200);
+  const dedupHist = await dedupHistRes.json();
+  const dedupMatches = dedupHist.items.filter((it) => it.filename === "IMG_DEDUP.jpeg");
+  assert.equal(dedupMatches.length, 1, "Duplicate transferId must record exactly ONE history entry");
+  assert.equal(dedupMatches[0].byteLength, largeFullResBytes.byteLength, "Duplicate transferId must keep the larger full-res copy");
+  console.log("  [21/21] Duplicate transferId deduplication (single entry, prefers larger full-res copy) OK");
 
   laptop.ws.close();
   meshIphoneReconnected.ws.close();

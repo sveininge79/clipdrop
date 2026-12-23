@@ -119,11 +119,16 @@ export class RoomDO extends DurableObject<Env> {
           push_subscription_json TEXT
         );
       `);
-      // Safe schema migration for existing rooms created before v0.1.20
+      // Safe schema migrations for existing rooms
       try {
         this.ctx.storage.sql.exec(
           `ALTER TABLE room_history ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]'`,
         );
+      } catch {
+        // Column already exists
+      }
+      try {
+        this.ctx.storage.sql.exec(`ALTER TABLE room_history ADD COLUMN transfer_id TEXT`);
       } catch {
         // Column already exists
       }
@@ -1121,10 +1126,12 @@ export class RoomDO extends DurableObject<Env> {
     const source = rawSource === "mobile" ? "mobile" : "shortcut";
     const transportNote =
       safeDecodeHeader(request.headers.get("X-Transport-Note"))?.slice(0, 120) || undefined;
+    const transferId = request.headers.get("X-Transfer-Id")?.trim().slice(0, 80) || undefined;
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
       dropId,
+      transferId,
       mimeType,
       byteLength: bytes.byteLength,
       totalChunks: chunks.length,
@@ -1253,10 +1260,28 @@ export class RoomDO extends DurableObject<Env> {
         payload = combined;
       }
 
+      const transferId = (meta.transferId || "").trim().slice(0, 80) || null;
+      if (transferId) {
+        const existing = this.ctx.storage.sql
+          .exec<{ id: string; byte_length: number }>(
+            `SELECT id, byte_length FROM room_history WHERE transfer_id = ? LIMIT 1`,
+            transferId,
+          )
+          .toArray()[0];
+        if (existing) {
+          if (existing.byte_length >= byteLength) {
+            // Keep the larger / full-res copy and do not create a duplicate history row
+            return { kind, textPreview };
+          }
+          // Replace the smaller fallback row with the larger full-res copy
+          this.ctx.storage.sql.exec(`DELETE FROM room_history WHERE id = ?`, existing.id);
+        }
+      }
+
       this.ctx.storage.sql.exec(
         `INSERT OR REPLACE INTO room_history
-         (id, kind, mime_type, filename, text_content, byte_length, from_device_id, from_device_name, from_role, created_at, payload)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, kind, mime_type, filename, text_content, byte_length, from_device_id, from_device_name, from_role, created_at, payload, transfer_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         meta.dropId,
         kind,
         meta.mimeType || "application/octet-stream",
@@ -1268,6 +1293,7 @@ export class RoomDO extends DurableObject<Env> {
         fromRole,
         meta.createdAt || Date.now(),
         payload,
+        transferId,
       );
 
       this.ctx.storage.sql.exec(

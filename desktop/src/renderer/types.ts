@@ -84,6 +84,7 @@ export interface DeviceInfo {
 
 export interface DropHistoryItem {
   id: string;
+  transferId?: string;
   kind?: "image" | "text" | "file";
   category?: "Photos" | "Screenshots" | "Files";
   textContent?: string;

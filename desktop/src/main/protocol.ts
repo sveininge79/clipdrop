@@ -72,6 +72,7 @@ export interface DropStartMessage {
   batchIndex?: number;
   batchTotal?: number;
   transportNote?: string;
+  transferId?: string;
 }
 
 export interface DropEndMessage {

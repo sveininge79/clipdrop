@@ -809,8 +809,28 @@ export const PWA_HTML = `<!doctype html>
         <!-- SEND PANEL (Left Column on iPad / Tablet) -->
         <section id="tab-send" style="display:flex; flex-direction:column; gap:12px;">
           <div class="card">
-            <h2>Target Device</h2>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <h2 style="margin:0;">Target Device</h2>
+              <div style="display:inline-flex; align-items:center; gap:6px;">
+                <span id="lanReachDot" class="status-dot status-dot-asleep" title="Local Wi-Fi reachability"></span>
+                <div class="seg-toggle" role="radiogroup" aria-label="Transport mode" style="padding:2px; gap:2px;">
+                  <button id="modeBtnAuto" class="seg-btn active" type="button" data-mode="auto" style="padding:4px 9px; font-size:11.5px;" title="Auto — Local Wi-Fi first, Cloud Relay fallback">Auto</button>
+                  <button id="modeBtnLocal" class="seg-btn" type="button" data-mode="local" style="padding:4px 9px; font-size:11.5px;" title="Local Wi-Fi only — full resolution, no Cloud fallback">Local</button>
+                  <button id="modeBtnCloud" class="seg-btn" type="button" data-mode="cloud" style="padding:4px 9px; font-size:11.5px;" title="Cloud Relay / 5G — skips Local Wi-Fi">Cloud</button>
+                </div>
+              </div>
+            </div>
             <div id="targetPills" class="targets"></div>
+          </div>
+
+          <div id="localModeAlertBox" class="card hidden" style="border-color:rgba(251,191,36,0.45); background:rgba(251,191,36,0.08); display:flex; flex-direction:column; gap:8px;">
+            <div id="localModeAlertText" style="font-size:12.5px; color:#fde68a; line-height:1.45;"></div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button id="localRetryBtn" class="btn btn-sm btn-primary" type="button">Retry Local</button>
+              <button id="localSendCloudBtn" class="btn btn-sm" type="button">Send via Cloud</button>
+              <a id="localDirectPageLink" class="btn btn-sm btn-outline hidden" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Direct LAN Page ↗</a>
+              <button id="localAlertDismissBtn" class="btn btn-sm btn-outline" type="button">Dismiss</button>
+            </div>
           </div>
 
           <label id="dropZone" class="drop-zone">
@@ -818,14 +838,14 @@ export const PWA_HTML = `<!doctype html>
             <div class="drop-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
             </div>
-            <div class="drop-title">Tap to Send Photos or Screenshots</div>
+            <div id="dropZoneTitle" class="drop-title">Tap to Send Photos (Auto)</div>
             <div class="drop-sub">Photos, screenshots, or batch uploads</div>
           </label>
 
           <div style="display:flex; gap:8px;">
             <button id="smartPasteBtn" class="btn btn-primary" style="flex:2; padding:11px 12px; font-size:13.5px;">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
-              Paste &amp; Send
+              <span id="smartPasteLabel">Paste &amp; Send (Auto)</span>
             </button>
             <label class="btn" style="flex:1; padding:11px 10px; font-size:13.5px; cursor:pointer;">
               <input id="anyFileInput" type="file" multiple class="hidden" />
@@ -845,7 +865,7 @@ export const PWA_HTML = `<!doctype html>
                 </button>
                 <button id="sendTextBtn" class="btn btn-primary" type="button" style="flex:1; padding:9px 14px;">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                  Send Text
+                  <span id="sendTextLabel">Send Text (Auto)</span>
                 </button>
               </div>
             </div>
@@ -1023,6 +1043,7 @@ export const PWA_HTML = `<!doctype html>
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
       const ORIGINAL_QUALITY_KEY = "clipdrop_original_quality_v1";
+      const TRANSPORT_MODE_KEY = "clipdrop_transport_mode_v1";
       const SHARE_CACHE = "clipdrop-share-v1";
       const HISTORY_DB_NAME = "clipdrop-history-db";
       const HISTORY_STORE_NAME = "items";
@@ -1060,7 +1081,302 @@ export const PWA_HTML = `<!doctype html>
       const WS_RELAY_CHUNK_SIZE = 512 * 1024; // 512 KB chunks for full-res Cloud Relay streaming
       const WS_CHUNKED_THRESHOLD_BYTES = 1500000; // Stream > 1.5 MiB via chunked WS relay
       const MAX_WS_RELAY_BYTES = 25 * 1024 * 1024; // Matches RoomDO MAX_DROP_BYTES
+      const LAN_HEALTH_TIMEOUT_MS = 5000;
+      const LAN_UPLOAD_STALL_TIMEOUT_MS = 45000; // Generous 45s timeout reset on every progress event
       const pendingWsDropWaiters = new Map();
+      const wsOpenWaiters = [];
+
+      // Transport mode ("auto" | "local" | "cloud") & stabilized Local Wi-Fi reachability state
+      let transportMode = "auto";
+      try {
+        const savedMode = localStorage.getItem(TRANSPORT_MODE_KEY);
+        if (savedMode === "auto" || savedMode === "local" || savedMode === "cloud") {
+          transportMode = savedMode;
+        }
+      } catch {}
+      let cachedLanUrl = "";
+      let lanReachState = "unknown"; // "unknown" | "reachable" | "mixed_content" | "unreachable"
+      let lanConsecutiveFailures = 0;
+      let lanLastProbedAt = 0;
+      let lanProbeInFlight = null;
+      let activeLanUploads = 0;
+      let pendingLocalRetryFiles = null;
+
+      function createTransferId() {
+        if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+          return crypto.randomUUID();
+        }
+        return randomId("tx") + "_" + Date.now().toString(36);
+      }
+
+      function modeDisplayLabel(m) {
+        return m === "local" ? "Local" : m === "cloud" ? "Cloud" : "Auto";
+      }
+
+      function updateLanReachDot() {
+        const dot = $("lanReachDot");
+        if (!dot) return;
+        const hasRtcLan = getActiveLanPeersForTarget().length > 0;
+        if (transportMode === "cloud") {
+          dot.className = "status-dot status-dot-asleep";
+          dot.title = "Cloud mode active (Local Wi-Fi skipped)";
+          return;
+        }
+        if (hasRtcLan || lanReachState === "reachable") {
+          dot.className = "status-dot status-dot-online";
+          dot.title = hasRtcLan
+            ? "Local Wi-Fi P2P active (Full Res)"
+            : "Local Wi-Fi reachable (" + cachedLanUrl + ")";
+        } else if (lanReachState === "mixed_content") {
+          dot.className = "status-dot";
+          dot.style.background = "var(--amber)";
+          dot.title = "HTTPS mixed-content blocks direct HTTP LAN fetch (WebRTC / Cloud Relay active)";
+        } else {
+          dot.className = "status-dot status-dot-asleep";
+          dot.style.background = "";
+          dot.title = cachedLanUrl
+            ? "Local Wi-Fi unreachable (" + cachedLanUrl + ")"
+            : "No online PC advertising Local Wi-Fi URL";
+        }
+      }
+
+      function syncTransportModeUi() {
+        const lbl = modeDisplayLabel(transportMode);
+        ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
+          const el = $(id);
+          if (el) el.classList.toggle("active", el.dataset.mode === transportMode);
+        });
+        const dzTitle = $("dropZoneTitle");
+        if (dzTitle) dzTitle.textContent = "Tap to Send Photos (" + lbl + ")";
+        const spLbl = $("smartPasteLabel");
+        if (spLbl) spLbl.textContent = "Paste & Send (" + lbl + ")";
+        const stLbl = $("sendTextLabel");
+        if (stLbl) stLbl.textContent = "Send Text (" + lbl + ")";
+        updateLanReachDot();
+        renderStatusPill();
+      }
+
+      function setTransportMode(nextMode) {
+        if (nextMode !== "auto" && nextMode !== "local" && nextMode !== "cloud") return;
+        transportMode = nextMode;
+        try { localStorage.setItem(TRANSPORT_MODE_KEY, nextMode); } catch {}
+        hideLocalModeAlert();
+        syncTransportModeUi();
+        if (nextMode === "cloud") {
+          showToast("Transport: Cloud Relay / 5G (skips Local Wi-Fi)");
+        } else if (nextMode === "local") {
+          showToast("Transport: Local Wi-Fi Only (Full Res)");
+          void probeLanHealth(true);
+        } else {
+          showToast("Transport: Auto (Local Wi-Fi → Cloud fallback)");
+          void probeLanHealth(true);
+        }
+      }
+
+      function showLocalModeAlert(message, retryFiles) {
+        pendingLocalRetryFiles = retryFiles || null;
+        const box = $("localModeAlertBox");
+        const txt = $("localModeAlertText");
+        const directLink = $("localDirectPageLink");
+        if (!box || !txt) return;
+        txt.textContent = message;
+        if (directLink) {
+          if (location.protocol === "https:" && cachedLanUrl && creds) {
+            directLink.href =
+              cachedLanUrl.replace(/\\/+$/, "") +
+              "/#room=" + encodeURIComponent(creds.roomId) +
+              "&token=" + encodeURIComponent(creds.token);
+            directLink.classList.remove("hidden");
+          } else {
+            directLink.classList.add("hidden");
+          }
+        }
+        box.classList.remove("hidden");
+      }
+
+      function hideLocalModeAlert() {
+        const box = $("localModeAlertBox");
+        if (box) box.classList.add("hidden");
+      }
+
+      function syncCachedLanUrlFromDevices() {
+        const targetDesktop =
+          selectedTarget !== "all"
+            ? devices.find((d) => d.deviceId === selectedTarget && d.online !== false && d.role === "desktop" && d.localUrl)
+            : null;
+        const anyDesktop =
+          targetDesktop ||
+          devices.find((d) => d.online !== false && d.role === "desktop" && typeof d.localUrl === "string" && d.localUrl.length > 0);
+        const nextUrl = anyDesktop && anyDesktop.localUrl ? anyDesktop.localUrl.replace(/\\/+$/, "") : "";
+        if (nextUrl && nextUrl !== cachedLanUrl) {
+          cachedLanUrl = nextUrl;
+          lanConsecutiveFailures = 0;
+          lanReachState = "unknown";
+          lanLastProbedAt = 0;
+          if (transportMode !== "cloud") {
+            void probeLanHealth(true);
+          }
+        } else if (!nextUrl && !anyDesktop) {
+          // Keep last known cachedLanUrl briefly until probe confirms unreachable
+        }
+        updateLanReachDot();
+      }
+
+      async function probeLanHealth(force) {
+        if (transportMode === "cloud") return lanReachState;
+        if (activeLanUploads > 0) return lanReachState; // Never mark LAN offline or interrupt active upload
+        syncCachedLanUrlFromDevices();
+        if (!cachedLanUrl) {
+          lanReachState = "unreachable";
+          updateLanReachDot();
+          return lanReachState;
+        }
+        const now = Date.now();
+        if (!force && lanReachState === "reachable" && now - lanLastProbedAt < 15000) {
+          return lanReachState;
+        }
+        if (lanProbeInFlight) return await lanProbeInFlight;
+
+        lanProbeInFlight = (async () => {
+          const probeUrl = cachedLanUrl + "/health";
+          const t0 = performance.now();
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), LAN_HEALTH_TIMEOUT_MS);
+          try {
+            const res = await fetch(probeUrl, { cache: "no-store", signal: controller.signal });
+            lanLastProbedAt = Date.now();
+            if (res.ok) {
+              lanConsecutiveFailures = 0;
+              lanReachState = "reachable";
+            } else {
+              lanConsecutiveFailures += 1;
+              if (lanConsecutiveFailures >= 2) lanReachState = "unreachable";
+            }
+          } catch (err) {
+            lanLastProbedAt = Date.now();
+            const elapsed = performance.now() - t0;
+            const isAbort = err && err.name === "AbortError";
+            if (!isAbort && location.protocol === "https:" && cachedLanUrl.startsWith("http://") && elapsed < 1500) {
+              lanReachState = "mixed_content";
+            } else {
+              lanConsecutiveFailures += 1;
+              if (lanConsecutiveFailures >= 2) {
+                lanReachState = "unreachable";
+              }
+            }
+          } finally {
+            clearTimeout(timer);
+            lanProbeInFlight = null;
+            updateLanReachDot();
+          }
+          return lanReachState;
+        })();
+
+        return await lanProbeInFlight;
+      }
+
+      function ensureWsOpen(timeoutMs) {
+        if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true);
+        if (!creds) return Promise.resolve(false);
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            const idx = wsOpenWaiters.indexOf(onReady);
+            if (idx >= 0) wsOpenWaiters.splice(idx, 1);
+            resolve(Boolean(ws && ws.readyState === WebSocket.OPEN));
+          }, timeoutMs || 5000);
+          const onReady = (ok) => {
+            clearTimeout(timer);
+            resolve(ok);
+          };
+          wsOpenWaiters.push(onReady);
+          if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+            connectWs();
+          }
+        });
+      }
+
+      function uploadViaLocalHttpXhr(lanBaseUrl, transferId, dropId, blob, meta, onProgress) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          let stallTimer = null;
+          let settled = false;
+          let anyBytesUploaded = false;
+          activeLanUploads += 1;
+
+          const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            if (stallTimer) clearTimeout(stallTimer);
+            activeLanUploads = Math.max(0, activeLanUploads - 1);
+            fn(val);
+          };
+
+          const resetStallTimer = () => {
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+              try { xhr.abort(); } catch {}
+              const err = new Error("Local Wi-Fi upload timed out (stalled > 45s)");
+              err.code = "LAN_TIMEOUT";
+              err.anyBytesUploaded = anyBytesUploaded;
+              finish(reject, err);
+            }, LAN_UPLOAD_STALL_TIMEOUT_MS);
+          };
+
+          xhr.open("POST", lanBaseUrl.replace(/\\/+$/, "") + "/api/drop", true);
+          xhr.withCredentials = false;
+          xhr.setRequestHeader("Authorization", "Bearer " + creds.token);
+          xhr.setRequestHeader("X-Room-Id", creds.roomId);
+          xhr.setRequestHeader("X-Target-Device", meta.targetDeviceId || selectedTarget);
+          xhr.setRequestHeader("X-Source", "mobile");
+          xhr.setRequestHeader("X-Device-Id", creds.deviceId);
+          xhr.setRequestHeader("X-Device-Name", encodeHeaderValue(getDeviceName()));
+          xhr.setRequestHeader("X-Filename", encodeHeaderValue(meta.filename || "photo.jpg"));
+          xhr.setRequestHeader("X-Transfer-Id", transferId);
+          xhr.setRequestHeader("X-Drop-Id", dropId);
+          xhr.setRequestHeader("Content-Type", meta.mimeType || "application/octet-stream");
+
+          xhr.upload.onprogress = (ev) => {
+            if (ev.loaded > 0) anyBytesUploaded = true;
+            resetStallTimer();
+            if (onProgress && ev.lengthComputable && ev.total > 0) {
+              onProgress(ev.loaded / ev.total);
+            }
+          };
+
+          xhr.onload = () => {
+            let parsed = null;
+            try { parsed = JSON.parse(xhr.responseText || "null"); } catch {}
+            if (xhr.status >= 200 && xhr.status < 300 && parsed && parsed.ok !== false) {
+              lanConsecutiveFailures = 0;
+              lanReachState = "reachable";
+              updateLanReachDot();
+              finish(resolve, parsed);
+            } else {
+              const err = new Error((parsed && (parsed.error || parsed.message)) || ("Local HTTP " + xhr.status));
+              err.code = "LAN_HTTP_ERROR";
+              err.anyBytesUploaded = anyBytesUploaded;
+              finish(reject, err);
+            }
+          };
+
+          xhr.onerror = () => {
+            const err = new Error("Local Wi-Fi network error");
+            err.code = anyBytesUploaded ? "LAN_NETWORK_ERROR" : "LAN_UNREACHABLE";
+            err.anyBytesUploaded = anyBytesUploaded;
+            finish(reject, err);
+          };
+
+          xhr.onabort = () => {
+            const err = new Error("Local Wi-Fi upload aborted");
+            err.code = "LAN_ABORT";
+            err.anyBytesUploaded = anyBytesUploaded;
+            finish(reject, err);
+          };
+
+          resetStallTimer();
+          xhr.send(blob);
+        });
+      }
 
       function isOriginalQualityEnabled() {
         try {
@@ -1085,18 +1401,27 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
-      function getLanFallbackReason() {
+      function classifyLanFallbackReason(lanError) {
+        if (transportMode === "cloud") return "Manual Cloud mode";
         const onlineDesktops = devices.filter(
           (d) => d.online !== false && d.role === "desktop" && !d.paused,
         );
         if (onlineDesktops.length === 0) return "No online LAN PC";
-        if (lastRtcStep && lastRtcStep.indexOf("timeout") !== -1) return "LAN timeout";
-        const hasHttpLanUrl = onlineDesktops.some(
-          (d) => typeof d.localUrl === "string" && d.localUrl.startsWith("http://"),
-        );
-        if (location.protocol === "https:" && hasHttpLanUrl) {
+        if (lanError) {
+          if (lanError.code === "LAN_TIMEOUT") return "LAN timeout";
+          if (lanError.code === "LAN_ABORT") return "LAN upload aborted";
+          if (lanError.anyBytesUploaded) return "LAN upload interrupted";
+        }
+        // Only report HTTPS mixed-content when on https: targeting http: AND the lightweight preflight probe failed before any bytes were sent
+        if (
+          location.protocol === "https:" &&
+          cachedLanUrl.startsWith("http://") &&
+          lanReachState === "mixed_content" &&
+          (!lanError || !lanError.anyBytesUploaded)
+        ) {
           return "HTTPS mixed-content";
         }
+        if (lastRtcStep && lastRtcStep.indexOf("timeout") !== -1) return "LAN timeout";
         return "LAN unreachable";
       }
 
@@ -1514,6 +1839,7 @@ export const PWA_HTML = `<!doctype html>
 
       function updateTransportBadge() {
         renderStatusPill();
+        updateLanReachDot();
       }
 
       function getActiveLanPeersForTarget() {
@@ -1689,49 +2015,63 @@ export const PWA_HTML = `<!doctype html>
         }
       }
 
-      async function sendViaLanPeer(peer, dropId, meta, rawBytes, onChunkProgress) {
+      async function sendViaLanPeer(peer, dropId, transferId, meta, rawBytes, onChunkProgress) {
         const dc = peer.dc;
         if (!dc || dc.readyState !== "open") throw new Error("LAN channel not open");
         const totalChunks = Math.max(1, Math.ceil(rawBytes.byteLength / RTC_CHUNK_SIZE));
-        const ackPromise = new Promise((resolve, reject) => {
-          const t = setTimeout(() => {
-            peer.pendingAcks.delete(dropId);
-            reject(new Error("LAN ACK timeout"));
-          }, 15000);
-          peer.pendingAcks.set(dropId, {
-            resolve: (v) => { clearTimeout(t); resolve(v); },
-            reject: (e) => { clearTimeout(t); reject(e); },
+        activeLanUploads += 1;
+        try {
+          const ackPromise = new Promise((resolve, reject) => {
+            const t = setTimeout(() => {
+              peer.pendingAcks.delete(dropId);
+              const err = new Error("LAN ACK timeout");
+              err.code = "LAN_TIMEOUT";
+              err.anyBytesUploaded = true;
+              reject(err);
+            }, LAN_UPLOAD_STALL_TIMEOUT_MS);
+            peer.pendingAcks.set(dropId, {
+              resolve: (v) => { clearTimeout(t); resolve(v); },
+              reject: (e) => { clearTimeout(t); reject(e); },
+            });
           });
-        });
 
-        dc.send(JSON.stringify({
-          type: "drop:start",
-          dropId,
-          mimeType: meta.mimeType,
-          byteLength: rawBytes.byteLength,
-          totalChunks,
-          filename: meta.filename,
-          source: "mobile",
-          fromDeviceId: creds.deviceId,
-          fromDeviceName: getDeviceName(),
-          createdAt: Date.now(),
-        }));
+          dc.send(JSON.stringify({
+            type: "drop:start",
+            dropId,
+            transferId,
+            mimeType: meta.mimeType,
+            byteLength: rawBytes.byteLength,
+            totalChunks,
+            filename: meta.filename,
+            source: "mobile",
+            fromDeviceId: creds.deviceId,
+            fromDeviceName: getDeviceName(),
+            createdAt: Date.now(),
+          }));
 
-        let sentBytes = 0;
-        for (let offset = 0; offset < rawBytes.byteLength; offset += RTC_CHUNK_SIZE) {
-          // Simple backpressure so large 50MB+ original files never overflow WebRTC buffer
-          while (dc.bufferedAmount > 4 * 1024 * 1024) {
-            await new Promise((r) => setTimeout(r, 15));
-            if (dc.readyState !== "open") throw new Error("LAN channel closed");
+          let sentBytes = 0;
+          for (let offset = 0; offset < rawBytes.byteLength; offset += RTC_CHUNK_SIZE) {
+            // Simple backpressure so large 50MB+ original files never overflow WebRTC buffer
+            while (dc.bufferedAmount > 4 * 1024 * 1024) {
+              await new Promise((r) => setTimeout(r, 15));
+              if (dc.readyState !== "open") {
+                const err = new Error("LAN channel closed");
+                err.code = "LAN_ABORT";
+                err.anyBytesUploaded = sentBytes > 0;
+                throw err;
+              }
+            }
+            const slice = rawBytes.subarray(offset, Math.min(offset + RTC_CHUNK_SIZE, rawBytes.byteLength));
+            dc.send(slice);
+            sentBytes += slice.byteLength;
+            if (onChunkProgress) onChunkProgress(sentBytes / Math.max(1, rawBytes.byteLength));
           }
-          const slice = rawBytes.subarray(offset, Math.min(offset + RTC_CHUNK_SIZE, rawBytes.byteLength));
-          dc.send(slice);
-          sentBytes += slice.byteLength;
-          if (onChunkProgress) onChunkProgress(sentBytes / Math.max(1, rawBytes.byteLength));
-        }
 
-        dc.send(JSON.stringify({ type: "drop:end", dropId }));
-        return await ackPromise;
+          dc.send(JSON.stringify({ type: "drop:end", dropId }));
+          return await ackPromise;
+        } finally {
+          activeLanUploads = Math.max(0, activeLanUploads - 1);
+        }
       }
 
       async function acquireWakeLock() {
@@ -2623,6 +2963,7 @@ export const PWA_HTML = `<!doctype html>
         ws.send(JSON.stringify({
           type: "drop:start",
           dropId,
+          transferId: meta.transferId,
           mimeType: meta.mimeType,
           byteLength: rawBytes.byteLength,
           totalChunks,
@@ -2735,7 +3076,15 @@ export const PWA_HTML = `<!doctype html>
             devices = msg.devices || [];
             setStatus("green", "Connected");
             renderTargets();
-            attemptLanPeeringForOnlinePcs();
+            syncCachedLanUrlFromDevices();
+            while (wsOpenWaiters.length > 0) {
+              const fn = wsOpenWaiters.shift();
+              try { fn(true); } catch {}
+            }
+            if (transportMode !== "cloud") {
+              attemptLanPeeringForOnlinePcs();
+              void probeLanHealth(false);
+            }
             clearInterval(pingTimer);
             pingTimer = setInterval(() => {
               if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
@@ -2746,7 +3095,10 @@ export const PWA_HTML = `<!doctype html>
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
             renderTargets();
-            attemptLanPeeringForOnlinePcs();
+            syncCachedLanUrlFromDevices();
+            if (transportMode !== "cloud") {
+              attemptLanPeeringForOnlinePcs();
+            }
           } else if (msg.type === "history_sync") {
             syncRoomHistoryFromServer(msg.items || []);
           } else if (msg.type === "drop:status") {
@@ -2857,12 +3209,20 @@ export const PWA_HTML = `<!doctype html>
        * This is immune to iOS Safari suspending WebSockets while the native Photos picker is open,
        * avoids FileList clearing races, and returns explicit PC clipboard ACK or error feedback.
        */
-      async function sendFiles(files) {
+      async function sendFiles(files, modeOverride) {
         const valid = files.filter((f) => f && f.size > 0);
         if (valid.length === 0) return;
         if (!creds) {
           showToast("Pair your iPhone first");
           return;
+        }
+
+        const effectiveMode = modeOverride || transportMode;
+        hideLocalModeAlert();
+
+        // Pre-send LAN probe if Auto or Local mode and cached LAN state is stale or offline
+        if (effectiveMode !== "cloud" && (lanReachState !== "reachable" || Date.now() - lanLastProbedAt > 30000)) {
+          await probeLanHealth(true);
         }
 
         const wakeLock = await acquireWakeLock();
@@ -2871,6 +3231,7 @@ export const PWA_HTML = `<!doctype html>
           for (let idx = 0; idx < valid.length; idx++) {
             const file = valid[idx];
             const localId = randomId("up");
+            const transferId = createTransferId();
             setTransferProgress(
               true,
               "Sending " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
@@ -2919,22 +3280,64 @@ export const PWA_HTML = `<!doctype html>
               url: previewUrl || URL.createObjectURL(localBlob),
             }, true);
 
-            // 1. Always prefer direct WebRTC Local Wi-Fi DataChannel for open LAN PCs (untouched full-res bytes)
-            const activeLan = getActiveLanPeersForTarget();
+            // 1. Local Wi-Fi Transport (Auto & Local modes only; skipped completely in Cloud mode)
+            let lanSucceeded = false;
+            let lanDeliveredNames = [];
+            let lanError = null;
             const otherDevices = getOtherKnownDevices();
             const hasNonLanTargets =
-              selectedTarget === "all"
-                ? otherDevices.some((d) => d.role === "mobile" || d.online === false)
-                : false;
-            let lanDeliveredNames = [];
-            if (activeLan.length > 0) {
-              try {
-                for (const { peer } of activeLan) {
-                  const ack = await sendViaLanPeer(
-                    peer,
+              effectiveMode === "auto" &&
+              selectedTarget === "all" &&
+              otherDevices.some((d) => d.role === "mobile");
+
+            if (effectiveMode !== "cloud") {
+              const activeLan = getActiveLanPeersForTarget();
+              // 1a. Try open WebRTC DataChannel first (works even from https:// PWA)
+              if (activeLan.length > 0) {
+                try {
+                  for (const { peer } of activeLan) {
+                    const ack = await sendViaLanPeer(
+                      peer,
+                      localId,
+                      transferId,
+                      { mimeType: inferredMime, filename: file.name || "file" },
+                      rawBytes,
+                      (frac) => {
+                        setTransferProgress(
+                          true,
+                          "Local Wi-Fi: " + (file.name || "file") + " (" + (idx + 1) + "/" + valid.length + ")",
+                          ((idx + frac) / valid.length) * 100,
+                        );
+                      },
+                    );
+                    if (ack && ack.status === "error") {
+                      const err = new Error(ack.error || "PC rejected drop");
+                      err.code = "LAN_REJECTED";
+                      err.anyBytesUploaded = true;
+                      throw err;
+                    }
+                    if (ack && ack.deviceName) lanDeliveredNames.push(ack.deviceName);
+                  }
+                  lanSucceeded = true;
+                } catch (err) {
+                  lanError = err;
+                  lanDeliveredNames = [];
+                }
+              }
+
+              // 1b. If WebRTC didn't deliver, try direct Local Wi-Fi HTTP XHR (progress-aware 45s timeout)
+              if (!lanSucceeded && cachedLanUrl && lanReachState !== "mixed_content") {
+                try {
+                  const lanRes = await uploadViaLocalHttpXhr(
+                    cachedLanUrl,
+                    transferId,
                     localId,
-                    { mimeType: inferredMime, filename: file.name || "file" },
-                    rawBytes,
+                    localBlob,
+                    {
+                      mimeType: inferredMime,
+                      filename: file.name || "file",
+                      targetDeviceId: selectedTarget,
+                    },
                     (frac) => {
                       setTransferProgress(
                         true,
@@ -2943,40 +3346,71 @@ export const PWA_HTML = `<!doctype html>
                       );
                     },
                   );
-                  if (ack && ack.status === "error") throw new Error(ack.error || "PC rejected drop");
-                  if (ack && ack.deviceName) lanDeliveredNames.push(ack.deviceName);
-                }
-                if (!hasNonLanTargets) {
-                  const u = uploads.get(localId);
-                  if (u) {
-                    u.tone = "green";
-                    u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
-                    renderUploads();
-                    upsertHistoryItem({
-                      id: localId,
-                      tone: u.tone,
-                      statusText: u.statusText,
-                      errorDetail: "",
-                    }, true);
+                  if (lanRes && Array.isArray(lanRes.deliveredTo)) {
+                    lanDeliveredNames = lanRes.deliveredTo.map((d) => d.deviceName).filter(Boolean);
                   }
-                  showToast(
-                    lanDeliveredNames.length
-                      ? "Sent via Local Wi-Fi (Full Res) → " + lanDeliveredNames.join(", ") + " ✓"
-                      : "Sent via Local Wi-Fi (Full Res) ✓",
-                  );
-                  setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
-                  continue;
+                  lanSucceeded = true;
+                } catch (err) {
+                  lanError = err;
+                  lanDeliveredNames = [];
                 }
-              } catch {
-                lanDeliveredNames = [];
-                // Fall through seamlessly to Cloudflare Cloud Relay
               }
+            }
+
+            // Strictly isolate post-upload UI/IndexedDB updates OUTSIDE the LAN fallback try/catch
+            if (lanSucceeded && !hasNonLanTargets) {
+              try {
+                const u = uploads.get(localId);
+                if (u) {
+                  u.tone = "green";
+                  u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
+                  renderUploads();
+                  upsertHistoryItem({
+                    id: localId,
+                    tone: u.tone,
+                    statusText: u.statusText,
+                    errorDetail: "",
+                  }, true);
+                }
+                showToast(
+                  lanDeliveredNames.length
+                    ? "Sent via Local Wi-Fi (Full Res) → " + lanDeliveredNames.join(", ") + " ✓"
+                    : "Sent via Local Wi-Fi (Full Res) ✓",
+                );
+                setTransferProgress(true, "Sent " + (idx + 1) + "/" + valid.length, ((idx + 1) / valid.length) * 100);
+              } catch {}
+              continue;
+            }
+
+            // Strict Local-Only Mode: NEVER auto-fall back to Cloud Relay; show inline Retry / Send via Cloud banner
+            if (effectiveMode === "local" && !lanSucceeded) {
+              const reason = classifyLanFallbackReason(lanError);
+              const detailMsg =
+                reason === "HTTPS mixed-content"
+                  ? "Local Wi-Fi blocked by Safari HTTPS mixed-content policy. Tap 'Open Direct LAN Page' for full-speed Wi-Fi, or send via Cloud."
+                  : "Local Wi-Fi failed (" + reason + "). Tap Retry Local or Send via Cloud.";
+              const u = uploads.get(localId);
+              if (u) {
+                u.tone = "amber";
+                u.statusText = "Local Failed (" + reason + ")";
+                u.errorDetail = detailMsg;
+                renderUploads();
+              }
+              upsertHistoryItem({
+                id: localId,
+                tone: "amber",
+                statusText: "Local Failed (" + reason + ")",
+                errorDetail: detailMsg,
+              }, true);
+              showLocalModeAlert(detailMsg, valid.slice(idx));
+              showToast("Local Wi-Fi failed: " + reason);
+              break;
             }
 
             // 2. Cloudflare Relay: Full-Resolution Chunked WS Streaming (> 1.5 MiB) or HTTPS POST /api/drop
             try {
               const origQuality = isOriginalQualityEnabled();
-              const fallbackReason = getLanFallbackReason();
+              const fallbackReason = classifyLanFallbackReason(lanError);
               const cloudOpt =
                 isImg && !origQuality
                   ? await optimizeImageForCloud(file)
@@ -2993,49 +3427,52 @@ export const PWA_HTML = `<!doctype html>
               let resStatus = 200;
               let data = null;
 
-              const shouldStreamChunked =
+              const needsChunkedStream =
                 !wasCompressed &&
                 rawBytes.byteLength > WS_CHUNKED_THRESHOLD_BYTES &&
-                rawBytes.byteLength <= MAX_WS_RELAY_BYTES &&
-                ws &&
-                ws.readyState === WebSocket.OPEN;
+                rawBytes.byteLength <= MAX_WS_RELAY_BYTES;
 
-              if (shouldStreamChunked) {
-                try {
-                  const streamDropId = randomId("drop");
-                  const wsStatus = await sendViaChunkedRelayWs(
-                    streamDropId,
-                    {
-                      mimeType: cloudMime,
-                      filename: cloudFilename,
-                      targetDeviceId: selectedTarget,
-                      transportNote: fallbackReason,
-                      batchId,
-                      batchIndex: batchId ? idx : undefined,
-                      batchTotal: batchId ? valid.length : undefined,
-                    },
-                    rawBytes,
-                    (frac) => {
-                      setTransferProgress(
-                        true,
-                        "Full-Res Relay: " + cloudFilename + " (" + (idx + 1) + "/" + valid.length + ")",
-                        ((idx + frac) / valid.length) * 100,
-                      );
-                    },
-                  );
-                  data = {
-                    ok: wsStatus.status !== "error",
-                    status: wsStatus.status || "delivered",
-                    dropId: streamDropId,
-                    deliveredTo: wsStatus.deliveredTo,
-                    queuedDeviceNames: wsStatus.queuedDeviceNames,
-                    message: wsStatus.message,
-                    error: wsStatus.status === "error" ? wsStatus.message : undefined,
-                  };
-                  resOk = wsStatus.status === "delivered";
-                  resStatus = wsStatus.status === "delivered" ? 200 : wsStatus.status === "error" ? 502 : 202;
-                } catch {
-                  data = null;
+              if (needsChunkedStream) {
+                // Wait briefly for WebSocket reconnect (e.g. after returning from iOS Photos picker)
+                const wsReady = await ensureWsOpen(5000);
+                if (wsReady && ws && ws.readyState === WebSocket.OPEN) {
+                  try {
+                    const streamDropId = randomId("drop");
+                    const wsStatus = await sendViaChunkedRelayWs(
+                      streamDropId,
+                      {
+                        transferId,
+                        mimeType: cloudMime,
+                        filename: cloudFilename,
+                        targetDeviceId: selectedTarget,
+                        transportNote: fallbackReason,
+                        batchId,
+                        batchIndex: batchId ? idx : undefined,
+                        batchTotal: batchId ? valid.length : undefined,
+                      },
+                      rawBytes,
+                      (frac) => {
+                        setTransferProgress(
+                          true,
+                          "Full-Res Relay: " + cloudFilename + " (" + (idx + 1) + "/" + valid.length + ")",
+                          ((idx + frac) / valid.length) * 100,
+                        );
+                      },
+                    );
+                    data = {
+                      ok: wsStatus.status !== "error",
+                      status: wsStatus.status || "delivered",
+                      dropId: streamDropId,
+                      deliveredTo: wsStatus.deliveredTo,
+                      queuedDeviceNames: wsStatus.queuedDeviceNames,
+                      message: wsStatus.message,
+                      error: wsStatus.status === "error" ? wsStatus.message : undefined,
+                    };
+                    resOk = wsStatus.status === "delivered";
+                    resStatus = wsStatus.status === "delivered" ? 200 : wsStatus.status === "error" ? 502 : 202;
+                  } catch {
+                    data = null;
+                  }
                 }
               }
 
@@ -3049,6 +3486,7 @@ export const PWA_HTML = `<!doctype html>
                   "X-Device-Name": encodeHeaderValue(getDeviceName()),
                   "X-Filename": encodeHeaderValue(cloudFilename),
                   "X-Transport-Note": encodeHeaderValue(fallbackReason),
+                  "X-Transfer-Id": transferId,
                   "Content-Type": cloudMime,
                 };
                 if (batchId) {
@@ -3569,9 +4007,12 @@ export const PWA_HTML = `<!doctype html>
         if (!creds) return;
         // Immediately pull any drops missed while iOS suspended the PWA
         void pullRoomHistoryHttp(false);
+        if (transportMode !== "cloud") {
+          void probeLanHealth(true);
+        }
         if (!ws || ws.readyState !== WebSocket.OPEN) {
           connectWs();
-        } else {
+        } else if (transportMode !== "cloud") {
           attemptLanPeeringForOnlinePcs();
         }
       }
@@ -3593,8 +4034,11 @@ export const PWA_HTML = `<!doctype html>
       window.addEventListener("online", () => {
         if (creds) {
           void pullRoomHistoryHttp(true);
+          if (transportMode !== "cloud") {
+            void probeLanHealth(true);
+          }
           if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
-          else {
+          else if (transportMode !== "cloud") {
             closeAllLanPeers();
             attemptLanPeeringForOnlinePcs();
           }
@@ -4132,6 +4576,35 @@ export const PWA_HTML = `<!doctype html>
         if (btn) { btn.disabled = false; btn.textContent = "Test Local Wi-Fi"; }
       }
 
+      ["modeBtnAuto", "modeBtnLocal", "modeBtnCloud"].forEach((id) => {
+        const el = $(id);
+        if (el) {
+          el.addEventListener("click", () => {
+            setTransportMode(el.dataset.mode || "auto");
+          });
+        }
+      });
+      $("localRetryBtn").addEventListener("click", () => {
+        const toRetry = pendingLocalRetryFiles;
+        hideLocalModeAlert();
+        if (toRetry && toRetry.length > 0) {
+          void sendFiles(toRetry, "local");
+        } else {
+          void probeLanHealth(true);
+        }
+      });
+      $("localSendCloudBtn").addEventListener("click", () => {
+        const toSend = pendingLocalRetryFiles;
+        hideLocalModeAlert();
+        if (toSend && toSend.length > 0) {
+          void sendFiles(toSend, "cloud");
+        }
+      });
+      $("localAlertDismissBtn").addEventListener("click", () => {
+        pendingLocalRetryFiles = null;
+        hideLocalModeAlert();
+      });
+
       $("originalQualityToggleBtn").addEventListener("click", () => {
         const next = !isOriginalQualityEnabled();
         try { localStorage.setItem(ORIGINAL_QUALITY_KEY, next ? "1" : "0"); } catch {}
@@ -4167,6 +4640,7 @@ export const PWA_HTML = `<!doctype html>
       // Boot
       syncDeviceNameUI();
       syncOriginalQualityUi();
+      syncTransportModeUi();
       setupPlatformInstallUI();
       creds = loadInitialCreds();
       renderViews();

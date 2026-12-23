@@ -40,6 +40,7 @@ export interface AppConfig {
 
 export interface DropHistoryItem {
   id: string;
+  transferId?: string;
   kind?: "image" | "text" | "file";
   category?: "Photos" | "Screenshots" | "Files";
   textContent?: string;
@@ -105,6 +106,47 @@ export class ClipDropStore {
 
   getHistoryImagesDir(): string {
     return this.historyImagesDir;
+  }
+
+  findHistoryByTransferId(transferId: string): DropHistoryItem | undefined {
+    if (!transferId) return undefined;
+    return this.history.find((h) => h.transferId === transferId || h.id === transferId);
+  }
+
+  replaceHistoryItemByTransferId(transferId: string, replacement: DropHistoryItem): DropHistoryItem[] {
+    const existing = this.findHistoryByTransferId(transferId);
+    if (existing) {
+      // Remove smaller/superseded cached & saved files if different from the replacement
+      try {
+        if (
+          existing.localFilePath &&
+          existing.localFilePath !== replacement.localFilePath &&
+          fs.existsSync(existing.localFilePath)
+        ) {
+          fs.unlinkSync(existing.localFilePath);
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        if (
+          existing.savedPath &&
+          existing.savedPath !== replacement.savedPath &&
+          fs.existsSync(existing.savedPath)
+        ) {
+          fs.unlinkSync(existing.savedPath);
+        }
+      } catch {
+        // ignore
+      }
+      this.history = [
+        replacement,
+        ...this.history.filter((h) => h.id !== existing.id && h.id !== replacement.id && h.transferId !== transferId),
+      ];
+      this.saveHistory();
+      return this.getHistory();
+    }
+    return this.addHistoryItem(replacement);
   }
 
   addHistoryItem(item: DropHistoryItem): DropHistoryItem[] {

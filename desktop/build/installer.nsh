@@ -1,3 +1,5 @@
+ManifestDPIAware true
+
 !macro customInit
   ; Ensure any running ClipDrop tray instance exits before upgrading so the new version launches cleanly
   nsExec::ExecToLog 'taskkill /F /IM ClipDrop.exe /T'

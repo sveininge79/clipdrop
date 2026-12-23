@@ -872,29 +872,86 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         };
       }
 
+      function createTransferId() {
+        if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+          return crypto.randomUUID();
+        }
+        return randomId("tx") + "_" + Date.now().toString(36);
+      }
+
+      function uploadFileViaXhr(file, transferId, dropId, onProgress) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          let stallTimer = null;
+          let settled = false;
+          const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            if (stallTimer) clearTimeout(stallTimer);
+            fn(val);
+          };
+          const resetStall = () => {
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+              try { xhr.abort(); } catch {}
+              finish(reject, new Error("Upload timed out (stalled > 45s)"));
+            }, 45000);
+          };
+          xhr.open("POST", "/api/drop", true);
+          xhr.withCredentials = false;
+          xhr.setRequestHeader("Authorization", "Bearer " + creds.token);
+          xhr.setRequestHeader("X-Room-Id", creds.roomId);
+          xhr.setRequestHeader("X-Source", "mobile");
+          xhr.setRequestHeader("X-Device-Id", creds.deviceId);
+          xhr.setRequestHeader("X-Device-Name", encodeURIComponent(getDeviceName()));
+          xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name || "photo.png"));
+          xhr.setRequestHeader("X-Transfer-Id", transferId);
+          xhr.setRequestHeader("X-Drop-Id", dropId);
+          xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+          xhr.upload.onprogress = (ev) => {
+            resetStall();
+            if (onProgress && ev.lengthComputable && ev.total > 0) {
+              onProgress(Math.round((ev.loaded / ev.total) * 100));
+            }
+          };
+          xhr.onload = () => {
+            let data = null;
+            try { data = JSON.parse(xhr.responseText || "null"); } catch {}
+            finish(resolve, { ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, data });
+          };
+          xhr.onerror = () => finish(reject, new Error("Wi-Fi network error"));
+          xhr.onabort = () => finish(reject, new Error("Upload aborted"));
+          resetStall();
+          xhr.send(file);
+        });
+      }
+
       async function sendFiles(files) {
         const valid = files.filter((f) => f && f.size > 0);
         if (valid.length === 0 || !creds) return;
         for (const file of valid) {
           const localId = randomId("up");
+          const transferId = createTransferId();
           uploads.set(localId, { filename: file.name || "photo.png", size: file.size, previewUrl: URL.createObjectURL(file), tone: "slate", statusText: "Uploading…", errorDetail: "" });
           renderUploads();
+          let res;
           try {
-            const res = await fetch("/api/drop", {
-              method: "POST",
-              headers: {
-                Authorization: "Bearer " + creds.token,
-                "X-Room-Id": creds.roomId,
-                "X-Source": "mobile",
-                "X-Device-Id": creds.deviceId,
-                "X-Device-Name": encodeURIComponent(getDeviceName()),
-                "X-Filename": encodeURIComponent(file.name || "photo.png"),
-                "Content-Type": file.type || "application/octet-stream",
-              },
-              body: file,
+            res = await uploadFileViaXhr(file, transferId, localId, (pct) => {
+              const u = uploads.get(localId);
+              if (u) {
+                u.statusText = "Uploading " + pct + "%…";
+                renderUploads();
+              }
             });
-            let data = null; try { data = await res.json(); } catch {}
+          } catch (err) {
+            const u = uploads.get(localId);
+            if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
+            continue;
+          }
+          // Post-upload UI & IndexedDB updates strictly isolated from network catch
+          try {
             const u = uploads.get(localId); if (!u) continue;
+            const data = res.data;
             if (res.ok && data && data.status === "delivered") {
               u.tone = "green";
               u.statusText = "Sent via Local Wi-Fi (Full Res) ✓";
@@ -904,10 +961,7 @@ export const LOCAL_PWA_HTML = `<!doctype html>
             }
             renderUploads();
             void saveHistoryRecord({ id: localId, bucket: "upload", kind: "image", filename: u.filename, size: u.size, tone: u.tone, statusText: u.statusText, errorDetail: u.errorDetail, createdAt: Date.now(), blob: file });
-          } catch (err) {
-            const u = uploads.get(localId);
-            if (u) { u.tone = "red"; u.statusText = "Failed"; u.errorDetail = err && err.message ? err.message : "Wi-Fi error"; renderUploads(); }
-          }
+          } catch {}
         }
       }
 
@@ -1111,9 +1165,16 @@ export const LOCAL_PWA_HTML = `<!doctype html>
         void sendFiles(picked);
       });
 
+      function handleLocalResume() {
+        if (!creds) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+      }
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && creds && (!ws || ws.readyState !== WebSocket.OPEN)) connectWs();
+        if (document.visibilityState === "visible") handleLocalResume();
       });
+      window.addEventListener("pageshow", handleLocalResume);
+      window.addEventListener("focus", handleLocalResume);
+      window.addEventListener("online", handleLocalResume);
       window.addEventListener("pagehide", () => { if (ws) { try { ws.close(1000, "pagehide"); } catch {} ws = null; } });
 
       syncDeviceNameUI();

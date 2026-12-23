@@ -27,7 +27,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Batch-Id, X-Batch-Index, X-Batch-Total, X-Transport-Note",
+    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Batch-Id, X-Batch-Index, X-Batch-Total, X-Transport-Note, X-Transfer-Id",
 };
 
 function withCors(response: Response): Response {

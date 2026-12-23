@@ -912,8 +912,24 @@ function updateTrayVisuals(): void {
   }
 }
 
+const MOBILE_PRESENCE_GRACE_MS = 50_000; // 50s grace period so iOS screen locks / Photos switches don't flicker offline
+const mobileOnlineGraceUntil = new Map<string, number>();
+const mobileGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleMobileGraceExpiry(deviceId: string, delayMs: number): void {
+  const existing = mobileGraceTimers.get(deviceId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    mobileGraceTimers.delete(deviceId);
+    updateTrayVisuals();
+    void broadcastSnapshot();
+  }, delayMs + 250);
+  mobileGraceTimers.set(deviceId, timer);
+}
+
 function getMergedDevices(): DeviceInfo[] {
   const cfg = store.getConfig();
+  const now = Date.now();
   const byId = new Map<string, DeviceInfo>();
   // Always include this PC as online
   byId.set(cfg.deviceId, {
@@ -923,18 +939,30 @@ function getMergedDevices(): DeviceInfo[] {
     platform: "windows",
     paused: cfg.paused,
     shareSnips: cfg.shareSnips,
-    connectedAt: Date.now(),
-    lastSeenAt: Date.now(),
+    connectedAt: now,
+    lastSeenAt: now,
     online: true,
   });
   for (const d of relay.getState().devices) {
     if (d.deviceId === cfg.deviceId) {
       byId.set(d.deviceId, { ...d, online: true });
     } else {
-      byId.set(d.deviceId, { ...d, online: d.online !== false });
+      const isOnline = d.online !== false;
+      if (d.role === "mobile" && isOnline) {
+        mobileOnlineGraceUntil.set(d.deviceId, now + MOBILE_PRESENCE_GRACE_MS);
+      }
+      const graceUntil = d.role === "mobile" ? mobileOnlineGraceUntil.get(d.deviceId) ?? 0 : 0;
+      const inGrace = !isOnline && d.role === "mobile" && now < graceUntil;
+      if (inGrace) {
+        scheduleMobileGraceExpiry(d.deviceId, graceUntil - now);
+      }
+      byId.set(d.deviceId, { ...d, online: isOnline || inGrace });
     }
   }
   for (const d of localServer?.getConnectedDevices() ?? []) {
+    if (d.role === "mobile") {
+      mobileOnlineGraceUntil.set(d.deviceId, now + MOBILE_PRESENCE_GRACE_MS);
+    }
     const existing = byId.get(d.deviceId);
     if (!existing) {
       byId.set(d.deviceId, { ...d, online: true });
@@ -990,26 +1018,53 @@ async function processIncomingDropUnified(
     return { ok: false, error: "Receiver is paused" };
   }
 
-  // Hybrid deduplication: never paste or notify twice if delivered over both Local Wi-Fi & Cloud Relay
+  // Hybrid deduplication by dropId AND transferId:
+  // If the same transferId arrives twice (e.g. Local Wi-Fi + Cloud Relay fallback),
+  // always keep the larger/full-res Local Wi-Fi copy and discard or replace any smaller copy.
+  const transferId = (meta.transferId || meta.dropId || "").trim();
   if (dropDeduper.checkAndMark(meta.dropId)) {
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
     return { ok: true };
+  }
+  const existingByTransfer = transferId ? store.findHistoryByTransferId(transferId) : undefined;
+  let replacingExistingTransfer = false;
+  if (existingByTransfer) {
+    const incomingIsBetter =
+      bytes.byteLength > existingByTransfer.byteLength ||
+      (!fromCloudRelay &&
+        existingByTransfer.transport === "cloud" &&
+        bytes.byteLength >= existingByTransfer.byteLength);
+    if (!incomingIsBetter) {
+      if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
+      return { ok: true };
+    }
+    replacingExistingTransfer = true;
   }
 
   try {
     const mime = (meta.mimeType || "").toLowerCase();
     const isText = mime.startsWith("text/");
     const transportTag: "local" | "cloud" = fromCloudRelay ? "cloud" : "local";
+    const saveItem = (item: DropHistoryItem) => {
+      if (replacingExistingTransfer && transferId) {
+        store.replaceHistoryItemByTransferId(transferId, item);
+      } else {
+        store.addHistoryItem(item);
+      }
+    };
     if (isText) {
-      const historyItem = {
+      const historyItem: DropHistoryItem = {
         ...processIncomingTextDrop(bytes, meta, hashGuard),
+        transferId: transferId || undefined,
         transport: transportTag,
         transportNote: meta.transportNote,
       };
       lastTransferError = undefined;
-      store.addHistoryItem(historyItem);
+      saveItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-      showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem, true);
+      if (!replacingExistingTransfer) {
+        showDropNotification(cfg, historyItem.fromDeviceName, "text", historyItem, true);
+      }
       void broadcastSnapshot();
       return { ok: true };
     }
@@ -1020,15 +1075,18 @@ async function processIncomingDropUnified(
       mime !== "application/octet-stream";
 
     if (isNonImageFile) {
-      const historyItem = {
+      const historyItem: DropHistoryItem = {
         ...processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir()),
+        transferId: transferId || undefined,
         transport: transportTag,
         transportNote: meta.transportNote,
       };
       lastTransferError = undefined;
-      store.addHistoryItem(historyItem);
+      saveItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "saved");
-      showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem, false);
+      if (!replacingExistingTransfer) {
+        showDropNotification(cfg, historyItem.fromDeviceName, "file", historyItem, false);
+      }
       void broadcastSnapshot();
       return { ok: true };
     }
@@ -1047,20 +1105,23 @@ async function processIncomingDropUnified(
       clipboardWatcher.syncAfterProgrammaticWrite(1500);
     }
     lastTransferError = undefined;
-    const savedHistoryItem = {
+    const savedHistoryItem: DropHistoryItem = {
       ...result.historyItem,
+      transferId: transferId || undefined,
       transport: transportTag,
       transportNote: meta.transportNote,
     };
-    store.addHistoryItem(savedHistoryItem);
+    saveItem(savedHistoryItem);
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
-    showDropNotification(
-      cfg,
-      savedHistoryItem.fromDeviceName,
-      "image",
-      savedHistoryItem,
-      result.copiedToClipboard,
-    );
+    if (!replacingExistingTransfer) {
+      showDropNotification(
+        cfg,
+        savedHistoryItem.fromDeviceName,
+        "image",
+        savedHistoryItem,
+        result.copiedToClipboard,
+      );
+    }
     void broadcastSnapshot();
     return { ok: true };
   } catch (err) {
