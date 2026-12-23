@@ -910,9 +910,13 @@ export function App() {
                       item.transport === "local"
                         ? "Local Wi-Fi"
                         : item.transport === "cloud"
-                          ? "Cloud Relay"
+                          ? item.transportNote
+                            ? `Cloud Relay (${item.transportNote})`
+                            : "Cloud Relay"
                           : hasCloud
-                            ? "Cloud Relay"
+                            ? item.transportNote
+                              ? `Cloud Relay (${item.transportNote})`
+                              : "Cloud Relay"
                             : "Local Wi-Fi";
                     return (
                       <div
@@ -1088,9 +1092,13 @@ export function App() {
                         {selectedItem.transport === "local"
                           ? "Local Wi-Fi (Full Res)"
                           : selectedItem.transport === "cloud"
-                            ? "Cloud Relay"
+                            ? selectedItem.transportNote
+                              ? `Cloud Relay (${selectedItem.transportNote})`
+                              : "Cloud Relay"
                             : hasCloud
-                              ? "Cloud Relay"
+                              ? selectedItem.transportNote
+                                ? `Cloud Relay (${selectedItem.transportNote})`
+                                : "Cloud Relay"
                               : "Local Wi-Fi"}
                       </span>
                     </div>

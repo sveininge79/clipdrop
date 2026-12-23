@@ -26,6 +26,7 @@ export interface DeviceInfo {
   online?: boolean;
   platform?: string;
   hasPushSubscription?: boolean;
+  localUrl?: string;
 }
 
 export interface DeviceAck {
@@ -49,6 +50,7 @@ export interface AuthMessage {
   platform?: string;
   paused?: boolean;
   shareSnips?: boolean;
+  localUrl?: string;
 }
 
 export interface DeviceUpdateMessage {
@@ -57,6 +59,7 @@ export interface DeviceUpdateMessage {
   platform?: string;
   paused?: boolean;
   shareSnips?: boolean;
+  localUrl?: string;
 }
 
 export interface DeviceForgetMessage {
@@ -77,6 +80,7 @@ export interface DropStartMessage {
   batchId?: string;
   batchIndex?: number;
   batchTotal?: number;
+  transportNote?: string;
 }
 
 export interface DropEndMessage {

@@ -52,6 +52,7 @@ export interface DropHistoryItem {
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
   transport?: "local" | "cloud";
+  transportNote?: string;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
@@ -189,7 +190,7 @@ export class ClipDropStore {
       autoStart: false,
       startMinimized: true,
       autoCopyReceived: true,
-      autoResize1080p: true,
+      autoResize1080p: false,
       notifications: true,
       saveToFolder: true,
       saveFolderPath: defaultSaveDir,

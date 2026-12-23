@@ -79,6 +79,7 @@ export interface DeviceInfo {
   online?: boolean;
   platform?: string;
   hasPushSubscription?: boolean;
+  localUrl?: string;
 }
 
 export interface DropHistoryItem {
@@ -95,6 +96,7 @@ export interface DropHistoryItem {
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
   transport?: "local" | "cloud";
+  transportNote?: string;
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;

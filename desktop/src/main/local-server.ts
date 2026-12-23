@@ -45,11 +45,14 @@ export type LocalDropHandler = (
   bytes: Buffer,
 ) => Promise<{ ok: boolean; error?: string }>;
 
+const MAX_LOCAL_DROP_BYTES = 64 * 1024 * 1024; // 64 MiB untouched full-res Local Wi-Fi uploads
+
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename",
+    "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Transport-Note",
+  "Access-Control-Allow-Private-Network": "true",
 };
 
 /**
@@ -68,7 +71,7 @@ export class LocalLanServer extends EventEmitter {
   private readonly sockets = new Map<WebSocket, LocalSocketMeta>();
   private readonly pins = new Map<string, StoredPin>();
 
-  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.26") {
+  constructor(initialConfig: AppConfig, onIncomingDrop: LocalDropHandler, appVersion = "0.1.27") {
     super();
     this.config = initialConfig;
     this.onIncomingDrop = onIncomingDrop;
@@ -340,9 +343,9 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    const rawBody = await readBody(req, MAX_DROP_BYTES);
+    const rawBody = await readBody(req, MAX_LOCAL_DROP_BYTES);
     if (!rawBody) {
-      sendJson(res, 413, { ok: false, error: `Payload exceeds ${MAX_DROP_BYTES} bytes` });
+      sendJson(res, 413, { ok: false, error: `Payload exceeds ${MAX_LOCAL_DROP_BYTES} bytes` });
       return;
     }
     if (rawBody.byteLength === 0) {

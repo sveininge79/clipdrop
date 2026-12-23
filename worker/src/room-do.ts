@@ -45,6 +45,7 @@ interface SocketAttachment {
   platform: string;
   paused: boolean;
   shareSnips: boolean;
+  localUrl?: string;
   connectedAt: number;
   lastSeenAt: number;
 }
@@ -469,6 +470,10 @@ export class RoomDO extends DurableObject<Env> {
     ).slice(0, 32);
     att.paused = Boolean(msg.paused);
     att.shareSnips = msg.shareSnips !== undefined ? Boolean(msg.shareSnips) : true;
+    att.localUrl =
+      typeof msg.localUrl === "string" && /^https?:\/\//i.test(msg.localUrl.trim())
+        ? msg.localUrl.trim().slice(0, 128)
+        : undefined;
     att.connectedAt = now;
     att.lastSeenAt = now;
     ws.serializeAttachment(att);
@@ -520,6 +525,10 @@ export class RoomDO extends DurableObject<Env> {
     }
     if (typeof msg.shareSnips === "boolean") {
       att.shareSnips = msg.shareSnips;
+    }
+    if (typeof msg.localUrl === "string") {
+      const trimmedUrl = msg.localUrl.trim();
+      att.localUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl.slice(0, 128) : undefined;
     }
     ws.serializeAttachment(att);
 
@@ -1110,6 +1119,8 @@ export class RoomDO extends DurableObject<Env> {
     const batchTotalHeader = request.headers.get("X-Batch-Total");
     const rawSource = request.headers.get("X-Source")?.trim().toLowerCase();
     const source = rawSource === "mobile" ? "mobile" : "shortcut";
+    const transportNote =
+      safeDecodeHeader(request.headers.get("X-Transport-Note"))?.slice(0, 120) || undefined;
 
     const meta: RelayedDropStartMessage = {
       type: "drop:start",
@@ -1120,6 +1131,7 @@ export class RoomDO extends DurableObject<Env> {
       filename,
       targetDeviceId: resolvedTarget,
       source,
+      transportNote,
       fromDeviceId: request.headers.get("X-Device-Id")?.slice(0, 64) || (source === "mobile" ? "iphone-pwa" : "ios-shortcut"),
       fromDeviceName:
         safeDecodeHeader(request.headers.get("X-Device-Name"))?.slice(0, 64) ||
@@ -1966,6 +1978,7 @@ export class RoomDO extends DurableObject<Env> {
         platform: att.platform || known?.platform || (att.role === "desktop" ? "windows" : "mobile"),
         paused: att.paused,
         shareSnips: att.shareSnips,
+        localUrl: att.localUrl,
         connectedAt: att.connectedAt,
         lastSeenAt: att.lastSeenAt,
         online: true,

@@ -415,6 +415,7 @@ if (!gotLock) {
       void broadcastSnapshot();
     });
     await localServer.start();
+    relay.setLocalUrl(localServer.getLocalUrl());
 
     clipboardWatcher = new ClipboardWatcher(hashGuard, (snip) => {
       handleLocalClipboardSnip(snip);
@@ -1000,7 +1001,11 @@ async function processIncomingDropUnified(
     const isText = mime.startsWith("text/");
     const transportTag: "local" | "cloud" = fromCloudRelay ? "cloud" : "local";
     if (isText) {
-      const historyItem = { ...processIncomingTextDrop(bytes, meta, hashGuard), transport: transportTag };
+      const historyItem = {
+        ...processIncomingTextDrop(bytes, meta, hashGuard),
+        transport: transportTag,
+        transportNote: meta.transportNote,
+      };
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
       if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
@@ -1018,6 +1023,7 @@ async function processIncomingDropUnified(
       const historyItem = {
         ...processIncomingFileDrop(bytes, meta, cfg, store.getHistoryImagesDir()),
         transport: transportTag,
+        transportNote: meta.transportNote,
       };
       lastTransferError = undefined;
       store.addHistoryItem(historyItem);
@@ -1041,7 +1047,11 @@ async function processIncomingDropUnified(
       clipboardWatcher.syncAfterProgrammaticWrite(1500);
     }
     lastTransferError = undefined;
-    const savedHistoryItem = { ...result.historyItem, transport: transportTag };
+    const savedHistoryItem = {
+      ...result.historyItem,
+      transport: transportTag,
+      transportNote: meta.transportNote,
+    };
     store.addHistoryItem(savedHistoryItem);
     if (fromCloudRelay) relay.sendAck(meta.dropId, "copied");
     showDropNotification(

@@ -9,7 +9,6 @@ export type EditorTool =
   | "ellipse"
   | "text"
   | "crop"
-  | "calibrate"
   | "dimension"
   | "angle"
   | "arrow"
@@ -18,7 +17,6 @@ export type EditorTool =
   | "loupe"
   | "blur";
 
-export type MeasureUnit = "px" | "mm" | "cm" | "in";
 export type ArrowStyle = "straight" | "curved" | "double";
 export type CropAspect = "free" | "1:1" | "16:9" | "4:3";
 
@@ -32,11 +30,6 @@ export interface RectBox {
   y: number;
   w: number;
   h: number;
-}
-
-export interface Calibration {
-  /** Stored normalized as pixels per millimeter for lossless mm/cm/in switching */
-  pixelsPerMm: number;
 }
 
 interface BaseObj {
@@ -87,7 +80,8 @@ export interface DimensionObj extends BaseObj {
   type: "dimension";
   p1: Pt;
   p2: Pt;
-  labelOverride?: string;
+  label: string;
+  labelOffset: Pt;
 }
 
 export interface AngleObj extends BaseObj {
@@ -95,6 +89,8 @@ export interface AngleObj extends BaseObj {
   a: Pt;
   vertex: Pt;
   b: Pt;
+  label: string;
+  labelOffset: Pt;
 }
 
 export interface ArrowObj extends BaseObj {
@@ -154,7 +150,6 @@ export type EditorObj =
 
 interface EditorStateSnapshot {
   objects: EditorObj[];
-  calibration: Calibration | null;
   /** Active crop region in original natural image coordinates (null = full uncropped image) */
   sourceCrop: RectBox | null;
 }
@@ -178,12 +173,6 @@ const COLOR_SWATCHES = [
   { name: "White", value: "#f8fafc" },
   { name: "Black", value: "#0f172a" },
 ];
-
-const MM_PER_UNIT: Record<Exclude<MeasureUnit, "px">, number> = {
-  mm: 1,
-  cm: 10,
-  in: 25.4,
-};
 
 const ASPECT_RATIO_VALUES: Record<CropAspect, number | null> = {
   free: null,
@@ -223,26 +212,42 @@ function constrainSquare(origin: Pt, target: Pt): Pt {
   };
 }
 
-function formatMeasurement(px: number, unit: MeasureUnit, cal: Calibration | null): string {
-  if (unit === "px" || !cal || cal.pixelsPerMm <= 0) {
-    return `${Math.round(px)} px`;
-  }
-  const mm = px / cal.pixelsPerMm;
-  const val = mm / MM_PER_UNIT[unit];
-  const decimals = unit === "in" ? 2 : 1;
-  return `${val.toFixed(decimals)} ${unit}`;
+function getDimensionLabelCenter(obj: DimensionObj): Pt {
+  return {
+    x: (obj.p1.x + obj.p2.x) / 2 + obj.labelOffset.x,
+    y: (obj.p1.y + obj.p2.y) / 2 + obj.labelOffset.y,
+  };
 }
 
-function computeAngleDeg(a: Pt, v: Pt, b: Pt): number {
-  const v1x = a.x - v.x;
-  const v1y = a.y - v.y;
-  const v2x = b.x - v.x;
-  const v2y = b.y - v.y;
-  const m1 = Math.hypot(v1x, v1y);
-  const m2 = Math.hypot(v2x, v2y);
-  if (m1 < 1e-4 || m2 < 1e-4) return 0;
-  const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
-  return (Math.acos(cos) * 180) / Math.PI;
+function getAngleArcGeometry(obj: AngleObj, baseScale = 1): {
+  a1: number;
+  diff: number;
+  arcR: number;
+  baseLabelPt: Pt;
+} {
+  const a1 = Math.atan2(obj.a.y - obj.vertex.y, obj.a.x - obj.vertex.x);
+  const a2 = Math.atan2(obj.b.y - obj.vertex.y, obj.b.x - obj.vertex.x);
+  let diff = a2 - a1;
+  while (diff <= -Math.PI) diff += Math.PI * 2;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  const arcR = Math.max(
+    24 * baseScale,
+    Math.min(54 * baseScale, Math.min(dist(obj.vertex, obj.a), dist(obj.vertex, obj.b)) * 0.45),
+  );
+  const bisector = a1 + diff / 2;
+  const baseLabelPt = {
+    x: obj.vertex.x + Math.cos(bisector) * (arcR + 22 * baseScale),
+    y: obj.vertex.y + Math.sin(bisector) * (arcR + 22 * baseScale),
+  };
+  return { a1, diff, arcR, baseLabelPt };
+}
+
+function getAngleLabelCenter(obj: AngleObj, baseScale = 1): Pt {
+  const { baseLabelPt } = getAngleArcGeometry(obj, baseScale);
+  return {
+    x: baseLabelPt.x + obj.labelOffset.x,
+    y: baseLabelPt.y + obj.labelOffset.y,
+  };
 }
 
 function distToSegment(p: Pt, a: Pt, b: Pt): number {
@@ -269,11 +274,21 @@ function getHandles(obj: EditorObj): Array<{ key: string; pt: Pt }> {
         : [{ key: "start", pt: first }];
     }
     case "line":
-    case "dimension":
       return [
         { key: "p1", pt: obj.p1 },
         { key: "p2", pt: obj.p2 },
       ];
+    case "dimension":
+      return obj.label.trim()
+        ? [
+            { key: "p1", pt: obj.p1 },
+            { key: "p2", pt: obj.p2 },
+            { key: "label", pt: getDimensionLabelCenter(obj) },
+          ]
+        : [
+            { key: "p1", pt: obj.p1 },
+            { key: "p2", pt: obj.p2 },
+          ];
     case "rect":
     case "ellipse":
     case "blur":
@@ -285,11 +300,18 @@ function getHandles(obj: EditorObj): Array<{ key: string; pt: Pt }> {
     case "step":
       return [{ key: "pos", pt: obj.pos }];
     case "angle":
-      return [
-        { key: "a", pt: obj.a },
-        { key: "vertex", pt: obj.vertex },
-        { key: "b", pt: obj.b },
-      ];
+      return obj.label.trim()
+        ? [
+            { key: "a", pt: obj.a },
+            { key: "vertex", pt: obj.vertex },
+            { key: "b", pt: obj.b },
+            { key: "label", pt: getAngleLabelCenter(obj) },
+          ]
+        : [
+            { key: "a", pt: obj.a },
+            { key: "vertex", pt: obj.vertex },
+            { key: "b", pt: obj.b },
+          ];
     case "arrow":
       return obj.style === "curved" && obj.ctrl
         ? [
@@ -327,8 +349,16 @@ function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
       return obj.points.length === 1 && dist(p, obj.points[0]) <= tol + extra;
     }
     case "line":
-    case "dimension":
       return distToSegment(p, obj.p1, obj.p2) <= tol + 8;
+    case "dimension": {
+      if (distToSegment(p, obj.p1, obj.p2) <= tol + 8) return true;
+      if (obj.label.trim()) {
+        const lc = getDimensionLabelCenter(obj);
+        const halfW = Math.max(28, obj.label.trim().length * 5.5 + 14);
+        if (Math.abs(p.x - lc.x) <= halfW + tol && Math.abs(p.y - lc.y) <= 18 + tol) return true;
+      }
+      return false;
+    }
     case "rect": {
       const rx = Math.min(obj.x, obj.x + obj.w);
       const ry = Math.min(obj.y, obj.y + obj.h);
@@ -362,11 +392,20 @@ function hitTestObject(p: Pt, obj: EditorObj, tol: number): boolean {
         p.y <= obj.pos.y + th / 2 + tol
       );
     }
-    case "angle":
-      return (
+    case "angle": {
+      if (
         distToSegment(p, obj.vertex, obj.a) <= tol + 6 ||
         distToSegment(p, obj.vertex, obj.b) <= tol + 6
-      );
+      ) {
+        return true;
+      }
+      if (obj.label.trim()) {
+        const lc = getAngleLabelCenter(obj);
+        const halfW = Math.max(24, obj.label.trim().length * 5.5 + 14);
+        if (Math.abs(p.x - lc.x) <= halfW + tol && Math.abs(p.y - lc.y) <= 18 + tol) return true;
+      }
+      return false;
+    }
     case "arrow":
       if (obj.style === "curved" && obj.ctrl) {
         let prev = obj.p1;
@@ -467,8 +506,20 @@ function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): E
       const refPt = key === "start" ? obj.points[0] : obj.points[obj.points.length - 1];
       return translateObject(obj, pt.x - refPt.x, pt.y - refPt.y);
     }
-    case "line":
+    case "line": {
+      if (key === "p1") {
+        const next = shiftKey ? snap45(obj.p2, pt) : pt;
+        return { ...obj, p1: next };
+      }
+      const next = shiftKey ? snap45(obj.p1, pt) : pt;
+      return { ...obj, p2: next };
+    }
     case "dimension": {
+      if (key === "label") {
+        const midX = (obj.p1.x + obj.p2.x) / 2;
+        const midY = (obj.p1.y + obj.p2.y) / 2;
+        return { ...obj, labelOffset: { x: pt.x - midX, y: pt.y - midY } };
+      }
       if (key === "p1") {
         const next = shiftKey ? snap45(obj.p2, pt) : pt;
         return { ...obj, p1: next };
@@ -496,10 +547,15 @@ function updateHandle(obj: EditorObj, key: string, pt: Pt, shiftKey: boolean): E
     case "text":
     case "step":
       return { ...obj, pos: pt };
-    case "angle":
+    case "angle": {
+      if (key === "label") {
+        const { baseLabelPt } = getAngleArcGeometry(obj);
+        return { ...obj, labelOffset: { x: pt.x - baseLabelPt.x, y: pt.y - baseLabelPt.y } };
+      }
       if (key === "a") return { ...obj, a: pt };
       if (key === "vertex") return { ...obj, vertex: pt };
       return { ...obj, b: pt };
+    }
     case "arrow": {
       if (key === "ctrl") return { ...obj, ctrl: pt };
       if (key === "p1") {
@@ -620,11 +676,8 @@ function drawScene(
   img: HTMLImageElement,
   sourceCrop: RectBox | null,
   objects: EditorObj[],
-  unit: MeasureUnit,
-  calibration: Calibration | null,
   selectedId: string | null,
   viewScale: number,
-  draftCalLine: { p1: Pt; p2: Pt } | null,
   draftAnglePts: Pt[],
   hoverPt: Pt | null,
   activeCropOverlay: RectBox | null,
@@ -876,12 +929,11 @@ function drawScene(
       drawArrowHead(ctx, obj.p2, obj.p1, headSize, obj.color);
       drawArrowHead(ctx, obj.p1, obj.p2, headSize, obj.color);
 
-      const label =
-        obj.labelOverride && obj.labelOverride.trim()
-          ? obj.labelOverride.trim()
-          : formatMeasurement(dist(obj.p1, obj.p2), unit, calibration);
-      const mid = { x: (obj.p1.x + obj.p2.x) / 2, y: (obj.p1.y + obj.p2.y) / 2 };
-      drawPillLabel(ctx, mid, label, obj.color, fontSize);
+      const labelText = obj.label.trim();
+      if (labelText.length > 0) {
+        const labelCenter = getDimensionLabelCenter(obj);
+        drawPillLabel(ctx, labelCenter, labelText, obj.color, fontSize);
+      }
     } else if (obj.type === "angle") {
       ctx.save();
       ctx.strokeStyle = obj.color;
@@ -895,28 +947,17 @@ function drawScene(
       ctx.lineTo(obj.b.x, obj.b.y);
       ctx.stroke();
 
-      const a1 = Math.atan2(obj.a.y - obj.vertex.y, obj.a.x - obj.vertex.x);
-      const a2 = Math.atan2(obj.b.y - obj.vertex.y, obj.b.x - obj.vertex.x);
-      let diff = a2 - a1;
-      while (diff <= -Math.PI) diff += Math.PI * 2;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-
-      const arcR = Math.max(
-        24 * baseScale,
-        Math.min(54 * baseScale, Math.min(dist(obj.vertex, obj.a), dist(obj.vertex, obj.b)) * 0.45),
-      );
+      const { a1, diff, arcR } = getAngleArcGeometry(obj, baseScale);
       ctx.beginPath();
       ctx.arc(obj.vertex.x, obj.vertex.y, arcR, a1, a1 + diff, diff < 0);
       ctx.stroke();
       ctx.restore();
 
-      const deg = computeAngleDeg(obj.a, obj.vertex, obj.b);
-      const bisector = a1 + diff / 2;
-      const labelPt = {
-        x: obj.vertex.x + Math.cos(bisector) * (arcR + 22 * baseScale),
-        y: obj.vertex.y + Math.sin(bisector) * (arcR + 22 * baseScale),
-      };
-      drawPillLabel(ctx, labelPt, `${deg.toFixed(1)}°`, obj.color, fontSize);
+      const angleLabel = obj.label.trim();
+      if (angleLabel.length > 0) {
+        const labelPt = getAngleLabelCenter(obj, baseScale);
+        drawPillLabel(ctx, labelPt, angleLabel, obj.color, fontSize);
+      }
     } else if (obj.type === "arrow") {
       ctx.save();
       ctx.strokeStyle = obj.color;
@@ -1004,25 +1045,7 @@ function drawScene(
     }
   }
 
-  // Pass 5: Draft calibration line
-  if (draftCalLine) {
-    ctx.save();
-    ctx.strokeStyle = "#facc15";
-    ctx.lineWidth = Math.max(2, 2.5 * baseScale);
-    ctx.setLineDash([8 * baseScale, 5 * baseScale]);
-    ctx.beginPath();
-    ctx.moveTo(draftCalLine.p1.x, draftCalLine.p1.y);
-    ctx.lineTo(draftCalLine.p2.x, draftCalLine.p2.y);
-    ctx.stroke();
-    ctx.restore();
-    const mid = {
-      x: (draftCalLine.p1.x + draftCalLine.p2.x) / 2,
-      y: (draftCalLine.p1.y + draftCalLine.p2.y) / 2,
-    };
-    drawPillLabel(ctx, mid, `${Math.round(dist(draftCalLine.p1, draftCalLine.p2))} px`, "#facc15", Math.round(13 * baseScale));
-  }
-
-  // Pass 6: Draft 3-point angle preview
+  // Pass 5: Draft 3-point angle preview (no automatic pixel calculation)
   if (draftAnglePts.length > 0) {
     ctx.save();
     ctx.strokeStyle = "#38bdf8";
@@ -1048,10 +1071,6 @@ function drawScene(
         ctx.lineTo(hoverPt.x, hoverPt.y);
       }
       ctx.stroke();
-      if (hoverPt) {
-        const deg = computeAngleDeg(draftAnglePts[0], draftAnglePts[1], hoverPt);
-        drawPillLabel(ctx, { x: draftAnglePts[1].x, y: draftAnglePts[1].y - 24 * baseScale }, `${deg.toFixed(1)}°`, "#38bdf8", Math.round(12 * baseScale));
-      }
     }
     ctx.restore();
   }
@@ -1134,7 +1153,6 @@ export function PhotoEditor({
   const [tool, setTool] = useState<EditorTool>("select");
   const [color, setColor] = useState<string>("#38bdf8");
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
-  const [unit, setUnit] = useState<MeasureUnit>("px");
   const [arrowStyle, setArrowStyle] = useState<ArrowStyle>("straight");
   const [loupeZoom, setLoupeZoom] = useState<number>(3);
   const [exportFormat, setExportFormat] = useState<"png" | "jpeg">("png");
@@ -1144,7 +1162,6 @@ export function PhotoEditor({
   const [past, setPast] = useState<EditorStateSnapshot[]>([]);
   const [present, setPresent] = useState<EditorStateSnapshot>({
     objects: [],
-    calibration: null,
     sourceCrop: null,
   });
   const [future, setFuture] = useState<EditorStateSnapshot[]>([]);
@@ -1164,16 +1181,15 @@ export function PhotoEditor({
   const [cropRect, setCropRect] = useState<RectBox | null>(null);
   const [cropAspect, setCropAspect] = useState<CropAspect>("free");
 
-  // Calibration prompt state
-  const [pendingCalPx, setPendingCalPx] = useState<number | null>(null);
-  const [calInputVal, setCalInputVal] = useState<string>("50");
-  const [calInputUnit, setCalInputUnit] = useState<Exclude<MeasureUnit, "px">>("mm");
-
-  // Inline label editor state (double-click to edit)
-  const [editingLabel, setEditingLabel] = useState<{ id: string; value: string; hint: string } | null>(null);
+  // Inline label editor state (auto-opened on Dimension / Angle / Text / Callout creation, or double-click)
+  const [editingLabel, setEditingLabel] = useState<{
+    id: string;
+    value: string;
+    hint: string;
+    placeholder?: string;
+  } | null>(null);
 
   // Draft tool states
-  const [draftCalLine, setDraftCalLine] = useState<{ p1: Pt; p2: Pt } | null>(null);
   const [draftAnglePts, setDraftAnglePts] = useState<Pt[]>([]);
   const [hoverPt, setHoverPt] = useState<Pt | null>(null);
 
@@ -1185,7 +1201,6 @@ export function PhotoEditor({
     | null
     | { mode: "pan"; startClient: Pt; startOffset: Pt }
     | { mode: "create"; objId: string; origin: Pt; baseSnapshot: EditorStateSnapshot }
-    | { mode: "calibrate"; p1: Pt }
     | { mode: "move"; objId: string; lastPt: Pt; baseSnapshot: EditorStateSnapshot; moved: boolean }
     | { mode: "handle"; objId: string; handleKey: string; baseSnapshot: EditorStateSnapshot; moved: boolean }
     | { mode: "crop-handle"; handleKey: string; startRect: RectBox; startPt: Pt }
@@ -1273,11 +1288,9 @@ export function PhotoEditor({
     setLoadError(null);
     setPast([]);
     setFuture([]);
-    setPresent({ objects: [], calibration: null, sourceCrop: null });
+    setPresent({ objects: [], sourceCrop: null });
     setSelectedId(null);
     setDraftAnglePts([]);
-    setDraftCalLine(null);
-    setPendingCalPx(null);
     setEditingLabel(null);
     setCropRect(null);
 
@@ -1366,11 +1379,8 @@ export function PhotoEditor({
       img,
       present.sourceCrop,
       present.objects,
-      unit,
-      present.calibration,
       selectedId,
       viewScale,
-      draftCalLine,
       draftAnglePts,
       hoverPt,
       tool === "crop" ? cropRect : null,
@@ -1379,10 +1389,8 @@ export function PhotoEditor({
   }, [
     canvasSize,
     present,
-    unit,
     selectedId,
     viewScale,
-    draftCalLine,
     draftAnglePts,
     hoverPt,
     tool,
@@ -1490,9 +1498,6 @@ export function PhotoEditor({
       } else if (e.key === "Escape") {
         if (editingLabel) {
           setEditingLabel(null);
-        } else if (pendingCalPx !== null) {
-          setPendingCalPx(null);
-          setDraftCalLine(null);
         } else if (tool === "crop") {
           setCropRect(null);
           setTool("select");
@@ -1507,7 +1512,7 @@ export function PhotoEditor({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, onToggleFullWindow, selectedId, deleteSelected, editingLabel, pendingCalPx, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
+  }, [undo, redo, onToggleFullWindow, selectedId, deleteSelected, editingLabel, draftAnglePts.length, tool, cropRect, applyCrop, onClose]);
 
   const screenToImage = useCallback(
     (clientX: number, clientY: number): Pt | null => {
@@ -1602,14 +1607,7 @@ export function PhotoEditor({
       return;
     }
 
-    // Calibrate Scale tool
-    if (tool === "calibrate") {
-      setDraftCalLine({ p1: pt, p2: pt });
-      dragRef.current = { mode: "calibrate", p1: pt };
-      return;
-    }
-
-    // 3-Point Angle / Protractor tool
+    // 3-Point Manual Angle tool (click A -> Vertex -> B, then type angle)
     if (tool === "angle") {
       if (draftAnglePts.length === 0) {
         setDraftAnglePts([pt]);
@@ -1622,12 +1620,20 @@ export function PhotoEditor({
           a: draftAnglePts[0],
           vertex: draftAnglePts[1],
           b: pt,
+          label: "",
+          labelOffset: { x: 0, y: 0 },
           color,
           strokeWidth,
         };
         commitState({ ...present, objects: [...present.objects, newAngle] });
         setSelectedId(newAngle.id);
         setDraftAnglePts([]);
+        setEditingLabel({
+          id: newAngle.id,
+          value: "",
+          hint: "Angle label (leave blank for arc only)",
+          placeholder: "e.g. 45°, 90°, 120°",
+        });
       }
       return;
     }
@@ -1677,7 +1683,16 @@ export function PhotoEditor({
     } else if (tool === "ellipse") {
       created = { id, type: "ellipse", x: pt.x, y: pt.y, w: 1, h: 1, color, strokeWidth };
     } else if (tool === "dimension") {
-      created = { id, type: "dimension", p1: pt, p2: pt, color, strokeWidth };
+      created = {
+        id,
+        type: "dimension",
+        p1: pt,
+        p2: pt,
+        label: "",
+        labelOffset: { x: 0, y: 0 },
+        color,
+        strokeWidth,
+      };
     } else if (tool === "arrow") {
       created = {
         id,
@@ -1779,12 +1794,6 @@ export function PhotoEditor({
       return;
     }
 
-    if (drag.mode === "calibrate") {
-      const end = e.shiftKey ? snap45(drag.p1, pt) : pt;
-      setDraftCalLine({ p1: drag.p1, p2: end });
-      return;
-    }
-
     if (drag.mode === "move") {
       const dx = pt.x - drag.lastPt.x;
       const dy = pt.y - drag.lastPt.y;
@@ -1863,15 +1872,6 @@ export function PhotoEditor({
     dragRef.current = null;
     if (!drag) return;
 
-    if (drag.mode === "calibrate") {
-      if (draftCalLine && dist(draftCalLine.p1, draftCalLine.p2) >= 8) {
-        setPendingCalPx(dist(draftCalLine.p1, draftCalLine.p2));
-      } else {
-        setDraftCalLine(null);
-      }
-      return;
-    }
-
     if (drag.mode === "move" || drag.mode === "handle") {
       if (drag.moved) {
         setPast((p) => [...p.slice(-49), drag.baseSnapshot]);
@@ -1896,7 +1896,14 @@ export function PhotoEditor({
       }
       setPast((p) => [...p.slice(-49), drag.baseSnapshot]);
       setFuture([]);
-      if (created.type === "callout") {
+      if (created.type === "dimension") {
+        setEditingLabel({
+          id: created.id,
+          value: "",
+          hint: "Measurement (leave blank for line only)",
+          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5", Ø 12 mm',
+        });
+      } else if (created.type === "callout") {
         setEditingLabel({ id: created.id, value: created.text, hint: "Callout label" });
       }
     }
@@ -1924,8 +1931,19 @@ export function PhotoEditor({
         setSelectedId(obj.id);
         setEditingLabel({
           id: obj.id,
-          value: obj.labelOverride || "",
-          hint: "Custom label (leave blank for auto-measurement)",
+          value: obj.label,
+          hint: "Measurement (leave blank for line only)",
+          placeholder: 'e.g. 240 mm, 18.5 cm, 42.5", Ø 12 mm',
+        });
+        return;
+      }
+      if (obj.type === "angle") {
+        setSelectedId(obj.id);
+        setEditingLabel({
+          id: obj.id,
+          value: obj.label,
+          hint: "Angle label (leave blank for arc only)",
+          placeholder: "e.g. 45°, 90°, 120°",
         });
         return;
       }
@@ -1937,22 +1955,6 @@ export function PhotoEditor({
     }
   };
 
-  const applyCalibration = () => {
-    const num = parseFloat(calInputVal);
-    if (!pendingCalPx || !Number.isFinite(num) || num <= 0) {
-      onToast("Enter a valid positive length");
-      return;
-    }
-    const mm = num * MM_PER_UNIT[calInputUnit];
-    const pixelsPerMm = pendingCalPx / mm;
-    commitState({ ...present, calibration: { pixelsPerMm } });
-    setUnit(calInputUnit);
-    setPendingCalPx(null);
-    setDraftCalLine(null);
-    setTool("dimension");
-    onToast(`Calibrated: ${num} ${calInputUnit} ✓`);
-  };
-
   const applyLabelEdit = () => {
     if (!editingLabel) return;
     const val = editingLabel.value.trim();
@@ -1962,7 +1964,8 @@ export function PhotoEditor({
         if (o.id !== editingLabel.id) return o;
         if (o.type === "text") return { ...o, text: val || "Text" };
         if (o.type === "callout") return { ...o, text: val || "Label" };
-        if (o.type === "dimension") return { ...o, labelOverride: val || undefined };
+        if (o.type === "dimension") return { ...o, label: val };
+        if (o.type === "angle") return { ...o, label: val };
         if (o.type === "step") return { ...o, label: val || String(o.num) };
         return o;
       }),
@@ -2016,18 +2019,15 @@ export function PhotoEditor({
         img,
         present.sourceCrop,
         present.objects,
-        unit,
-        present.calibration,
         null,
         1,
-        null,
         [],
         null,
         null,
       );
       return off.toDataURL(fmt === "jpeg" ? "image/jpeg" : "image/png", 0.92);
     },
-    [canvasSize, present, unit],
+    [canvasSize, present],
   );
 
   const handleExportCopy = async () => {
@@ -2155,20 +2155,8 @@ export function PhotoEditor({
 
   const technicalTools: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
     {
-      id: "calibrate",
-      label: "Calibrate Scale",
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z" />
-          <path d="m14.5 12.5 2-2" />
-          <path d="m11.5 9.5 2-2" />
-          <path d="m8.5 6.5 2-2" />
-        </svg>
-      ),
-    },
-    {
       id: "dimension",
-      label: "CAD Dimension (Shift snaps 45°)",
+      label: "Manual Dimension Line (Shift snaps 45°)",
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="3" y1="6" x2="3" y2="18" />
@@ -2181,7 +2169,7 @@ export function PhotoEditor({
     },
     {
       id: "angle",
-      label: "Angle / Protractor (3-point)",
+      label: "Manual Angle Line (3-point)",
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M4 19h16" />
@@ -2462,21 +2450,6 @@ export function PhotoEditor({
             />
           </label>
 
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#94a3b8" }}>
-            <span>Unit</span>
-            <select
-              className="input"
-              value={unit}
-              onChange={(e) => setUnit(e.target.value as MeasureUnit)}
-              style={{ width: "auto", padding: "3px 7px", fontSize: 11.5 }}
-            >
-              <option value="px">px</option>
-              <option value="mm">mm</option>
-              <option value="cm">cm</option>
-              <option value="in">in</option>
-            </select>
-          </label>
-
           {tool === "arrow" && (
             <div style={{ display: "inline-flex", gap: 4 }}>
               {(["straight", "curved", "double"] as ArrowStyle[]).map((st) => (
@@ -2513,13 +2486,6 @@ export function PhotoEditor({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {present.calibration ? (
-            <span className="pill pill-green">
-              Scale: {(present.calibration.pixelsPerMm * MM_PER_UNIT[unit === "px" ? "mm" : unit]).toFixed(1)} px/{unit === "px" ? "mm" : unit}
-            </span>
-          ) : (
-            <span className="pill pill-slate">Uncalibrated (px)</span>
-          )}
           <button
             className="btn btn-secondary"
             style={{ padding: "3px 7px", fontSize: 11 }}
@@ -2585,60 +2551,7 @@ export function PhotoEditor({
         </div>
       )}
 
-      {/* Inline Calibration Bar */}
-      {pendingCalPx !== null && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            padding: "8px 12px",
-            background: "rgba(250, 204, 21, 0.12)",
-            borderBottom: "1px solid rgba(250, 204, 21, 0.4)",
-            fontSize: 12.5,
-          }}
-        >
-          <span style={{ color: "#fde047", fontWeight: 600 }}>
-            Measured {Math.round(pendingCalPx)} px — enter known length:
-          </span>
-          <input
-            className="input"
-            type="number"
-            step="any"
-            min="0.01"
-            value={calInputVal}
-            onChange={(e) => setCalInputVal(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && applyCalibration()}
-            autoFocus
-            style={{ width: 84, padding: "4px 8px" }}
-          />
-          <select
-            className="input"
-            value={calInputUnit}
-            onChange={(e) => setCalInputUnit(e.target.value as Exclude<MeasureUnit, "px">)}
-            style={{ width: "auto", padding: "4px 8px" }}
-          >
-            <option value="mm">mm</option>
-            <option value="cm">cm</option>
-            <option value="in">in</option>
-          </select>
-          <button className="btn btn-primary" onClick={applyCalibration}>
-            Apply Scale
-          </button>
-          <button
-            className="btn btn-secondary"
-            onClick={() => {
-              setPendingCalPx(null);
-              setDraftCalLine(null);
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Inline Double-Click / New Text Label Editor Bar */}
+      {/* Inline Measurement / Angle / Text Label Editor Bar */}
       {editingLabel && (
         <div
           style={{
@@ -2657,13 +2570,14 @@ export function PhotoEditor({
             className="input"
             type="text"
             value={editingLabel.value}
+            placeholder={editingLabel.placeholder || ""}
             onChange={(e) => setEditingLabel({ ...editingLabel, value: e.target.value })}
             onKeyDown={(e) => {
               if (e.key === "Enter") applyLabelEdit();
               else if (e.key === "Escape") setEditingLabel(null);
             }}
             autoFocus
-            style={{ width: 220, padding: "4px 8px" }}
+            style={{ width: 240, padding: "4px 8px" }}
           />
           <button className="btn btn-primary" onClick={applyLabelEdit}>
             Apply
@@ -2756,18 +2670,18 @@ export function PhotoEditor({
         <span>
           {tool === "crop"
             ? "Drag crop handles or box • Choose aspect preset • Enter / Apply Crop (Ctrl+Z to undo)"
-            : tool === "angle"
-              ? draftAnglePts.length === 0
-                ? "Angle tool: Click Point A"
-                : draftAnglePts.length === 1
-                  ? "Angle tool: Click Vertex"
-                  : "Angle tool: Click Point B"
-              : tool === "calibrate"
-                ? "Calibrate: Drag across a known reference length (hold Shift for 45° snap)"
+            : tool === "dimension"
+              ? "Dimension tool: Drag Point A → B (Shift snaps 0°/45°/90°), then type measurement • Drag label handle to offset"
+              : tool === "angle"
+                ? draftAnglePts.length === 0
+                  ? "Angle tool: Click Point A"
+                  : draftAnglePts.length === 1
+                    ? "Angle tool: Click Vertex"
+                    : "Angle tool: Click Point B, then type angle"
                 : tool === "text"
                   ? "Text tool: Click anywhere to place text • Double-click anytime to edit"
                   : tool === "select"
-                    ? "Click to select • Drag body or handles • Double-click text/label to edit • Del to remove"
+                    ? "Click to select • Drag body, endpoints, or label handle • Double-click to edit text • Del to remove"
                     : "Drag to draw • Hold Shift to snap 0°/45°/90° or square/circle • Alt+Drag to pan"}
         </span>
         <span>

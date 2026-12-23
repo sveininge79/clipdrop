@@ -701,6 +701,20 @@ export const PWA_HTML = `<!doctype html>
         </div>
       </div>
 
+      <!-- Photo Quality -->
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div>
+            <div class="settings-section-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              Original Quality (Full Res)
+            </div>
+            <div id="originalQualityHint" class="muted" style="font-size:12px; margin-top:2px;">ON — sends untouched original photos over Local Wi-Fi &amp; Chunked Cloud Relay</div>
+          </div>
+          <button id="originalQualityToggleBtn" class="btn btn-sm btn-primary" type="button" style="white-space:nowrap;">ON</button>
+        </div>
+      </div>
+
       <!-- System Health Diagnostics -->
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -710,6 +724,7 @@ export const PWA_HTML = `<!doctype html>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button id="runSystemCheckBtn" class="btn btn-sm btn-primary" type="button">Run System Check</button>
+            <button id="testLocalWifiBtn" class="btn btn-sm" type="button">Test Local Wi-Fi</button>
             <button id="sendTestPushBtn" class="btn btn-sm" type="button">Send Test Push</button>
           </div>
         </div>
@@ -1007,6 +1022,7 @@ export const PWA_HTML = `<!doctype html>
       const STORAGE_KEY = "clipdrop_pwa_creds_v1";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
+      const ORIGINAL_QUALITY_KEY = "clipdrop_original_quality_v1";
       const SHARE_CACHE = "clipdrop-share-v1";
       const HISTORY_DB_NAME = "clipdrop-history-db";
       const HISTORY_STORE_NAME = "items";
@@ -1041,6 +1057,48 @@ export const PWA_HTML = `<!doctype html>
       let lastRtcStep = "idle";
       let diagPingWaiter = null;
       let lastDiagChecks = [];
+      const WS_RELAY_CHUNK_SIZE = 512 * 1024; // 512 KB chunks for full-res Cloud Relay streaming
+      const WS_CHUNKED_THRESHOLD_BYTES = 1500000; // Stream > 1.5 MiB via chunked WS relay
+      const MAX_WS_RELAY_BYTES = 25 * 1024 * 1024; // Matches RoomDO MAX_DROP_BYTES
+      const pendingWsDropWaiters = new Map();
+
+      function isOriginalQualityEnabled() {
+        try {
+          return localStorage.getItem(ORIGINAL_QUALITY_KEY) !== "0";
+        } catch {
+          return true;
+        }
+      }
+
+      function syncOriginalQualityUi() {
+        const enabled = isOriginalQualityEnabled();
+        const btn = $("originalQualityToggleBtn");
+        const hint = $("originalQualityHint");
+        if (btn) {
+          btn.textContent = enabled ? "ON" : "OFF";
+          btn.className = enabled ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+        }
+        if (hint) {
+          hint.textContent = enabled
+            ? "ON — sends untouched original photos over Local Wi-Fi & Chunked Cloud Relay"
+            : "OFF — compresses photos > 4 MiB before sending over Cloud Relay";
+        }
+      }
+
+      function getLanFallbackReason() {
+        const onlineDesktops = devices.filter(
+          (d) => d.online !== false && d.role === "desktop" && !d.paused,
+        );
+        if (onlineDesktops.length === 0) return "No online LAN PC";
+        if (lastRtcStep && lastRtcStep.indexOf("timeout") !== -1) return "LAN timeout";
+        const hasHttpLanUrl = onlineDesktops.some(
+          (d) => typeof d.localUrl === "string" && d.localUrl.startsWith("http://"),
+        );
+        if (location.protocol === "https:" && hasHttpLanUrl) {
+          return "HTTPS mixed-content";
+        }
+        return "LAN unreachable";
+      }
 
       const $ = (id) => document.getElementById(id);
 
@@ -2528,6 +2586,80 @@ export const PWA_HTML = `<!doctype html>
         return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       }
 
+      function encodeChunkFrame(dropId, chunkIndex, totalChunks, payload) {
+        const idBytes = enc.encode(dropId);
+        const headerLen = 5 + idBytes.byteLength + 4;
+        const out = new Uint8Array(headerLen + payload.byteLength);
+        out[0] = 0x43; // 'C'
+        out[1] = 0x44; // 'D'
+        out[2] = 1;
+        out[3] = 1;
+        out[4] = idBytes.byteLength;
+        out.set(idBytes, 5);
+        const view = new DataView(out.buffer);
+        const off = 5 + idBytes.byteLength;
+        view.setUint16(off, chunkIndex, false);
+        view.setUint16(off + 2, totalChunks, false);
+        out.set(payload, headerLen);
+        return out;
+      }
+
+      async function sendViaChunkedRelayWs(dropId, meta, rawBytes, onChunkProgress) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          throw new Error("Cloud Relay WebSocket not open");
+        }
+        const totalChunks = Math.max(1, Math.ceil(rawBytes.byteLength / WS_RELAY_CHUNK_SIZE));
+        const statusPromise = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pendingWsDropWaiters.delete(dropId);
+            resolve({ status: "sent_unacked", dropId, message: "Relayed in chunks, awaiting confirmation" });
+          }, 15000);
+          pendingWsDropWaiters.set(dropId, {
+            resolve: (msg) => { clearTimeout(timer); resolve(msg); },
+            reject: (err) => { clearTimeout(timer); reject(err); },
+          });
+        });
+
+        ws.send(JSON.stringify({
+          type: "drop:start",
+          dropId,
+          mimeType: meta.mimeType,
+          byteLength: rawBytes.byteLength,
+          totalChunks,
+          filename: meta.filename,
+          targetDeviceId: meta.targetDeviceId,
+          source: "mobile",
+          transportNote: meta.transportNote,
+          batchId: meta.batchId,
+          batchIndex: meta.batchIndex,
+          batchTotal: meta.batchTotal,
+        }));
+
+        let sentBytes = 0;
+        for (let i = 0; i < totalChunks; i++) {
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            pendingWsDropWaiters.delete(dropId);
+            throw new Error("Cloud Relay WebSocket closed during chunk stream");
+          }
+          while (ws.bufferedAmount > 4 * 1024 * 1024) {
+            await new Promise((r) => setTimeout(r, 15));
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+              pendingWsDropWaiters.delete(dropId);
+              throw new Error("Cloud Relay WebSocket closed during backpressure");
+            }
+          }
+          const start = i * WS_RELAY_CHUNK_SIZE;
+          const end = Math.min(start + WS_RELAY_CHUNK_SIZE, rawBytes.byteLength);
+          const slice = rawBytes.subarray(start, end);
+          ws.send(encodeChunkFrame(dropId, i, totalChunks, slice));
+          sentBytes += slice.byteLength;
+          if (onChunkProgress) onChunkProgress(sentBytes / Math.max(1, rawBytes.byteLength));
+        }
+
+        ws.send(JSON.stringify({ type: "drop:end", dropId }));
+        return await statusPromise;
+      }
+
       function decodeChunkFrame(buf) {
         if (buf.byteLength < 10) return null;
         const b = new Uint8Array(buf);
@@ -2617,6 +2749,12 @@ export const PWA_HTML = `<!doctype html>
             attemptLanPeeringForOnlinePcs();
           } else if (msg.type === "history_sync") {
             syncRoomHistoryFromServer(msg.items || []);
+          } else if (msg.type === "drop:status") {
+            const waiter = pendingWsDropWaiters.get(msg.dropId);
+            if (waiter) {
+              pendingWsDropWaiters.delete(msg.dropId);
+              waiter.resolve(msg);
+            }
           } else if (msg.type === "drop:delivered") {
             handleDropDeliveredReceipt(msg.dropId, msg.deliveredTo, msg.byDeviceName);
             if (msg.byDeviceName) {
@@ -2835,50 +2973,111 @@ export const PWA_HTML = `<!doctype html>
               }
             }
 
-            // 2. Cloudflare Relay HTTPS POST /api/drop (only compresses if > 4 MiB on Cloud Relay)
+            // 2. Cloudflare Relay: Full-Resolution Chunked WS Streaming (> 1.5 MiB) or HTTPS POST /api/drop
             try {
-              const cloudOpt = isImg ? await optimizeImageForCloud(file) : { file: localBlob, compressed: false };
+              const origQuality = isOriginalQualityEnabled();
+              const fallbackReason = getLanFallbackReason();
+              const cloudOpt =
+                isImg && !origQuality
+                  ? await optimizeImageForCloud(file)
+                  : { file: localBlob, compressed: false };
               const cloudFile = cloudOpt.file;
               const wasCompressed = cloudOpt.compressed;
-              const cloudTag = wasCompressed ? "Cloud Relay (Compressed)" : "Cloud Relay (Full Res)";
               const cloudFilename = (cloudFile && cloudFile.name) || file.name || (isImg ? "photo.jpg" : "file");
               const cloudMime = (cloudFile && cloudFile.type) || inferredMime;
-              const headers = {
-                Authorization: "Bearer " + creds.token,
-                "X-Room-Id": creds.roomId,
-                "X-Target-Device": selectedTarget,
-                "X-Source": "mobile",
-                "X-Device-Id": creds.deviceId,
-                "X-Device-Name": encodeHeaderValue(getDeviceName()),
-                "X-Filename": encodeHeaderValue(cloudFilename),
-                "Content-Type": cloudMime,
-              };
-              if (batchId) {
-                headers["X-Batch-Id"] = batchId;
-                headers["X-Batch-Index"] = String(idx);
-                headers["X-Batch-Total"] = String(valid.length);
+              const cloudTag = wasCompressed
+                ? "Cloud Relay (Compressed • " + fallbackReason + ")"
+                : "Cloud Relay (Full Res • " + fallbackReason + ")";
+
+              let resOk = false;
+              let resStatus = 200;
+              let data = null;
+
+              const shouldStreamChunked =
+                !wasCompressed &&
+                rawBytes.byteLength > WS_CHUNKED_THRESHOLD_BYTES &&
+                rawBytes.byteLength <= MAX_WS_RELAY_BYTES &&
+                ws &&
+                ws.readyState === WebSocket.OPEN;
+
+              if (shouldStreamChunked) {
+                try {
+                  const streamDropId = randomId("drop");
+                  const wsStatus = await sendViaChunkedRelayWs(
+                    streamDropId,
+                    {
+                      mimeType: cloudMime,
+                      filename: cloudFilename,
+                      targetDeviceId: selectedTarget,
+                      transportNote: fallbackReason,
+                      batchId,
+                      batchIndex: batchId ? idx : undefined,
+                      batchTotal: batchId ? valid.length : undefined,
+                    },
+                    rawBytes,
+                    (frac) => {
+                      setTransferProgress(
+                        true,
+                        "Full-Res Relay: " + cloudFilename + " (" + (idx + 1) + "/" + valid.length + ")",
+                        ((idx + frac) / valid.length) * 100,
+                      );
+                    },
+                  );
+                  data = {
+                    ok: wsStatus.status !== "error",
+                    status: wsStatus.status || "delivered",
+                    dropId: streamDropId,
+                    deliveredTo: wsStatus.deliveredTo,
+                    queuedDeviceNames: wsStatus.queuedDeviceNames,
+                    message: wsStatus.message,
+                    error: wsStatus.status === "error" ? wsStatus.message : undefined,
+                  };
+                  resOk = wsStatus.status === "delivered";
+                  resStatus = wsStatus.status === "delivered" ? 200 : wsStatus.status === "error" ? 502 : 202;
+                } catch {
+                  data = null;
+                }
               }
 
-              const res = await fetch("/api/drop", {
-                method: "POST",
-                headers,
-                body: cloudFile,
-              });
+              if (!data) {
+                const headers = {
+                  Authorization: "Bearer " + creds.token,
+                  "X-Room-Id": creds.roomId,
+                  "X-Target-Device": selectedTarget,
+                  "X-Source": "mobile",
+                  "X-Device-Id": creds.deviceId,
+                  "X-Device-Name": encodeHeaderValue(getDeviceName()),
+                  "X-Filename": encodeHeaderValue(cloudFilename),
+                  "X-Transport-Note": encodeHeaderValue(fallbackReason),
+                  "Content-Type": cloudMime,
+                };
+                if (batchId) {
+                  headers["X-Batch-Id"] = batchId;
+                  headers["X-Batch-Index"] = String(idx);
+                  headers["X-Batch-Total"] = String(valid.length);
+                }
 
-              let data = null;
-              try { data = await res.json(); } catch {}
+                const res = await fetch("/api/drop", {
+                  method: "POST",
+                  headers,
+                  body: cloudFile,
+                });
+                resOk = res.ok;
+                resStatus = res.status;
+                try { data = await res.json(); } catch {}
+              }
 
               const u = uploads.get(localId);
               if (!u) continue;
 
-              if (res.ok && data && data.status === "delivered") {
+              if (resOk && data && data.status === "delivered") {
                 u.tone = "green";
                 u.statusText =
                   lanDeliveredNames.length > 0
                     ? "Sent via Local Wi-Fi (Full Res) + Cloud ✓"
                     : "Sent via " + cloudTag + " ✓";
                 showToast(u.statusText);
-              } else if (res.status === 202 && data && data.status === "queued") {
+              } else if (resStatus === 202 && data && data.status === "queued") {
                 const qNames = Array.isArray(data.queuedDeviceNames) ? data.queuedDeviceNames : [];
                 u.tone = lanDeliveredNames.length > 0 ? "green" : "blue";
                 u.statusText =
@@ -2892,7 +3091,7 @@ export const PWA_HTML = `<!doctype html>
                     ? "Queued for " + qNames.join(", ") + " via " + cloudTag + " ✓"
                     : "Saved to room history via " + cloudTag + " ✓",
                 );
-              } else if (res.status === 202 && data && data.status === "sent_unacked") {
+              } else if (resStatus === 202 && data && data.status === "sent_unacked") {
                 u.tone = "amber";
                 u.statusText = "Sent via " + cloudTag;
                 u.errorDetail = data.message || "Target did not confirm within 8s";
@@ -2900,7 +3099,7 @@ export const PWA_HTML = `<!doctype html>
               } else {
                 u.tone = "red";
                 u.statusText = "Failed";
-                u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + res.status);
+                u.errorDetail = (data && (data.error || data.message)) || ("HTTP " + resStatus);
                 showToast("Send failed: " + u.errorDetail);
               }
               const finalId = (data && data.dropId) || localId;
@@ -3862,8 +4061,89 @@ export const PWA_HTML = `<!doctype html>
         return lines.join("\\n");
       }
 
+      async function testLocalWifiConnection() {
+        const btn = $("testLocalWifiBtn");
+        if (btn) { btn.disabled = true; btn.textContent = "Testing…"; }
+        const lanPc = devices.find(
+          (d) => d.online !== false && d.role === "desktop" && typeof d.localUrl === "string" && d.localUrl.length > 0,
+        );
+        let row;
+        if (!lanPc || !lanPc.localUrl) {
+          row = {
+            name: "Local Wi-Fi Direct Ping",
+            status: "warn",
+            detail: "No online PC is advertising a Local Wi-Fi URL right now (WebRTC state: " + lastRtcStep + ")",
+          };
+        } else {
+          const targetUrl = lanPc.localUrl.replace(/\\/+$/, "") + "/health";
+          const t0 = performance.now();
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 2500);
+          try {
+            const res = await fetch(targetUrl, { cache: "no-store", signal: controller.signal });
+            const rttMs = Math.max(1, Math.round(performance.now() - t0));
+            if (res.ok) {
+              row = {
+                name: "Local Wi-Fi Direct Ping",
+                status: "pass",
+                latencyMs: rttMs,
+                detail: "Reachable on LAN (" + lanPc.deviceName + " at " + lanPc.localUrl + ")",
+              };
+            } else {
+              row = {
+                name: "Local Wi-Fi Direct Ping",
+                status: "warn",
+                latencyMs: rttMs,
+                detail: "HTTP " + res.status + " from " + lanPc.localUrl,
+              };
+            }
+          } catch (err) {
+            const rttMs = Math.max(1, Math.round(performance.now() - t0));
+            if (err && err.name === "AbortError") {
+              row = {
+                name: "Local Wi-Fi Direct Ping",
+                status: "warn",
+                latencyMs: rttMs,
+                detail: "Timed out after 2.5s — Windows Firewall or Wi-Fi AP isolation may block " + lanPc.localUrl,
+              };
+            } else if (location.protocol === "https:" && lanPc.localUrl.startsWith("http://")) {
+              row = {
+                name: "Local Wi-Fi Direct Ping",
+                status: "warn",
+                latencyMs: rttMs,
+                detail: "Blocked by HTTPS mixed-content policy (Safari/Chrome block http:// LAN fetch from https:// PWA) — using Full-Res Chunked Cloud Relay",
+              };
+            } else {
+              row = {
+                name: "Local Wi-Fi Direct Ping",
+                status: "fail",
+                latencyMs: rttMs,
+                detail: (err && err.message ? err.message : "LAN unreachable") + " (" + lanPc.localUrl + ")",
+              };
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        const merged = lastDiagChecks.filter((c) => c.name !== "Local Wi-Fi Direct Ping");
+        merged.push(row);
+        renderDiagChecks(merged);
+        showToast(row.status === "pass" ? "Local Wi-Fi reachable ✓" : row.detail);
+        if (btn) { btn.disabled = false; btn.textContent = "Test Local Wi-Fi"; }
+      }
+
+      $("originalQualityToggleBtn").addEventListener("click", () => {
+        const next = !isOriginalQualityEnabled();
+        try { localStorage.setItem(ORIGINAL_QUALITY_KEY, next ? "1" : "0"); } catch {}
+        syncOriginalQualityUi();
+        showToast(next ? "Original Quality (Full Res) ON ✓" : "Cloud compression (> 4 MiB) enabled");
+      });
+
       $("runSystemCheckBtn").addEventListener("click", () => {
         void runPwaSystemCheck();
+      });
+      $("testLocalWifiBtn").addEventListener("click", () => {
+        void testLocalWifiConnection();
       });
       $("sendTestPushBtn").addEventListener("click", () => {
         void sendTestPushCheck();
@@ -3886,6 +4166,7 @@ export const PWA_HTML = `<!doctype html>
 
       // Boot
       syncDeviceNameUI();
+      syncOriginalQualityUi();
       setupPlatformInstallUI();
       creds = loadInitialCreds();
       renderViews();

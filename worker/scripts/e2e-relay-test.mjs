@@ -144,7 +144,7 @@ async function run() {
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, "0.1.26");
+  assert.equal(health.version, "0.1.27");
   assert.equal(typeof health.timestamp, "number");
   assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
 
@@ -931,7 +931,65 @@ async function run() {
       senderItem.deliveredTo.some((r) => r.deviceId === "mob-ipad"),
     "Persisted room_history item must retain deliveredTo after reopen",
   );
-  console.log("  [19/19] Untargeted Shortcut -> all + GET /api/history resume sync + live drop:delivered receipts OK");
+  console.log("  [19/20] Untargeted Shortcut -> all + GET /api/history resume sync + live drop:delivered receipts OK");
+
+  // 20. v0.1.27: Multi-MB (> 1.5 MiB) full-res chunked WS relay preserves exact byte size + transportNote + localUrl presence
+  const bigBytes = new Uint8Array(2_200_000); // 2.2 MiB (> 1.5 MiB SQLite blob cap)
+  for (let i = 0; i < bigBytes.length; i += 4096) {
+    bigBytes[i] = (i / 4096) & 0xff;
+  }
+  const bigDropId = "big-fullres-" + crypto.randomUUID().slice(0, 8);
+  const bigTotalChunks = Math.ceil(bigBytes.byteLength / MAX_CHUNK_BYTES);
+
+  // Verify localUrl propagation on device:update
+  const presenceWithLanPromise = meshIphoneReconnected.nextJsonMatching(
+    (m) =>
+      m.type === "presence" &&
+      Array.isArray(m.devices) &&
+      m.devices.some((d) => d.deviceId === "pc-laptop" && d.localUrl === "http://192.168.1.42:47821"),
+  );
+  laptop.ws.send(
+    JSON.stringify({
+      type: "device:update",
+      localUrl: "http://192.168.1.42:47821",
+    }),
+  );
+  await presenceWithLanPromise;
+
+  const laptopBigPromise = laptop.receiveDrop();
+  meshIphoneReconnected.ws.send(
+    JSON.stringify({
+      type: "drop:start",
+      dropId: bigDropId,
+      mimeType: "image/jpeg",
+      byteLength: bigBytes.byteLength,
+      totalChunks: bigTotalChunks,
+      filename: "IMG_48MP_FULL.jpeg",
+      targetDeviceId: "pc-laptop",
+      source: "mobile",
+      transportNote: "HTTPS mixed-content",
+    }),
+  );
+  for (let c = 0; c < bigTotalChunks; c++) {
+    const slice = bigBytes.subarray(c * MAX_CHUNK_BYTES, Math.min((c + 1) * MAX_CHUNK_BYTES, bigBytes.byteLength));
+    meshIphoneReconnected.ws.send(encodeChunkFrame(bigDropId, c, bigTotalChunks, slice));
+  }
+  meshIphoneReconnected.ws.send(JSON.stringify({ type: "drop:end", dropId: bigDropId }));
+
+  const gotBig = await laptopBigPromise;
+  assert.equal(gotBig.meta.dropId, bigDropId);
+  assert.equal(gotBig.meta.filename, "IMG_48MP_FULL.jpeg");
+  assert.equal(gotBig.meta.transportNote, "HTTPS mixed-content");
+  assert.equal(gotBig.bytes.byteLength, bigBytes.byteLength, "Full-res chunked relay must preserve exact 2.2 MiB byte length");
+  assert.equal(gotBig.bytes[0], bigBytes[0]);
+  assert.equal(gotBig.bytes[bigBytes.length - 4096], bigBytes[bigBytes.length - 4096]);
+
+  const bigStatusPromise = meshIphoneReconnected.nextJsonMatching(
+    (m) => m.type === "drop:status" && m.dropId === bigDropId && m.status === "delivered",
+  );
+  laptop.ws.send(JSON.stringify({ type: "drop:ack", dropId: bigDropId, status: "copied" }));
+  await bigStatusPromise;
+  console.log("  [20/20] Multi-MB (2.2 MiB) full-res chunked WS relay + transportNote + localUrl presence OK");
 
   laptop.ws.close();
   meshIphoneReconnected.ws.close();

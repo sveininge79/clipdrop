@@ -40,6 +40,7 @@ export class RelayClient extends EventEmitter {
   private lastError: string | undefined;
   private devices: DeviceInfo[] = [];
   private lastActiveDesktopId: string | null = null;
+  private localUrl: string | null = null;
 
   private intentionallyStopped = false;
   private reconnectAttempt = 0;
@@ -111,6 +112,19 @@ export class RelayClient extends EventEmitter {
     this.connectNow();
   }
 
+  setLocalUrl(url: string | null): void {
+    this.localUrl = url ? url.trim() : null;
+    if (this.state === "connected") {
+      this.sendJson({
+        type: "device:update",
+        deviceName: this.config.deviceName,
+        paused: this.config.paused,
+        shareSnips: this.config.shareSnips,
+        localUrl: this.localUrl || "",
+      });
+    }
+  }
+
   updateConfig(updatedConfig: AppConfig): void {
     const connectionChanged =
       updatedConfig.relayUrl !== this.config.relayUrl ||
@@ -132,6 +146,7 @@ export class RelayClient extends EventEmitter {
         deviceName: updatedConfig.deviceName,
         paused: updatedConfig.paused,
         shareSnips: updatedConfig.shareSnips,
+        localUrl: this.localUrl || "",
       });
     }
   }
@@ -263,6 +278,7 @@ export class RelayClient extends EventEmitter {
         platform: "windows",
         paused: this.config.paused,
         shareSnips: this.config.shareSnips,
+        localUrl: this.localUrl || undefined,
       });
     });
 
