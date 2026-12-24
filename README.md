@@ -23,11 +23,11 @@
 
 Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
 
-## Key Features (`v0.2.2`)
+## Key Features (`v0.2.3`)
 
-- **100% Local Wi-Fi Server (Full Original Quality):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, configurable) streams raw photos and files up to `250 MB` (configurable) straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
+- **100% Local Wi-Fi Server (Full Original Quality & Multi-Server Ports):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, with quick port presets `:47821`–`:47824` and automatic port stepping for multiple servers on the same network) streams raw photos and files up to `250 MB` straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
 - **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.
-- **Same-Origin Mobile & Tablet PWA:** Scan the QR code (or enter a 6-character PIN) on iPhone, iPad, or Android to open the responsive dark-mode PWA directly from your PC — with live WebSocket sync, 15s heartbeat, and automatic catch-up on resume.
+- **Offline-Resilient Mobile & Tablet PWA:** Scan the QR code (or enter a 6-character PIN) on iPhone, iPad, or Android to open the responsive dark-mode PWA directly from your PC — with live WebSocket sync, 15s heartbeat, cached history + offline banner when your PC sleeps, and an automatic `/sw.js` App Shell Service Worker when served over HTTPS.
 - **Modern 3-Column Desktop Command Center:**
   - Resizable & maximizable dark-mode window with persistent bounds + **Low-RAM Tray Mode** (destroys the Chromium window when closed to the system tray while keeping the local server & mDNS responder active).
   - Live **Devices** sidebar, **Photos / Files / Links & Text / Pinned Clips** filters, global `Ctrl+F` search, right-hand **Inspector** preview, per-card trashcan, multi-select **`Select`** batch delete, and guarded **`Clear Unpinned`**.
@@ -38,7 +38,7 @@ Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your W
 - **Organized Local Save Folders & Explorer Integration:**
   - Automatically sorts drops into `Photos/`, `Screenshots/`, and `Files/` with optional date subfolders (`YYYY-MM`, `YYYY-MM-DD`, or `Flat`).
   - Right-click any file in Windows Explorer → **Send to ClipDrop** (toggleable in Settings) + Drag-and-Drop onto the app window.
-- **Built-In System Health & Windows Firewall Check:** One-click diagnostics verifying the local server, mDNS (`.local`) responder, LAN interfaces, Windows Firewall (Private profile) with a copyable PowerShell rule, storage write access, and Explorer integration.
+- **Built-In System Health & 1-Click Network/Firewall Fix:** One-click diagnostics verifying the local server, mDNS (`.local`) responder, Windows `Public` vs `Private` Wi-Fi profile, Windows Firewall rules (`TCP 47821–47840` + `UDP 5353`), storage write access, and Explorer integration — plus a 1-click **`Fix Network & Firewall`** button.
 - **2-Step Apple Share Sheet Shortcut:** Inside the mobile PWA's **Shortcut** tab, tap **1. Copy Shortcut Endpoint** (prefers your `.local` mDNS URL, with a Direct IPv4 fallback) → **2. Install Apple Shortcut** to add the clean Apple-signed iCloud Shortcut template and paste your endpoint during setup *(installing from iCloud requires internet once; all subsequent transfers stay 100% on local Wi-Fi)*.
 
 ---

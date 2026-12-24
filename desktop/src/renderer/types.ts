@@ -206,6 +206,7 @@ export interface ClipDropApi {
   resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: AppSnapshot }>;
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
+  allowFirewall: () => Promise<{ ok: boolean; error?: string }>;
   runSystemCheck: () => Promise<SystemCheckReport>;
   installUpdate: () => Promise<void>;
   onViewerSelect: (listener: (payload: { dropId: string; filter?: HistorySourceFilter }) => void) => () => void;

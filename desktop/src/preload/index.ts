@@ -60,6 +60,7 @@ export interface ClipDropBridge {
   resetSaveFolder: () => Promise<{ ok: boolean; path?: string; snapshot?: unknown }>;
   showInFolder: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
+  allowFirewall: () => Promise<{ ok: boolean; error?: string }>;
   runSystemCheck: () => Promise<unknown>;
   installUpdate: () => Promise<void>;
   onViewerSelect: (listener: (payload: { dropId: string; filter?: "all" | "mobile" | "pc" }) => void) => () => void;
@@ -128,6 +129,7 @@ const api: ClipDropBridge = {
   resetSaveFolder: () => ipcRenderer.invoke("clipdrop:reset-save-folder"),
   showInFolder: (dropId) => ipcRenderer.invoke("clipdrop:show-in-folder", dropId),
   copyText: (text) => ipcRenderer.invoke("clipdrop:copy-text", text),
+  allowFirewall: () => ipcRenderer.invoke("clipdrop:allow-firewall"),
   runSystemCheck: () => ipcRenderer.invoke("clipdrop:run-system-check"),
   installUpdate: () => ipcRenderer.invoke("clipdrop:install-update"),
   onViewerSelect: (listener) => {

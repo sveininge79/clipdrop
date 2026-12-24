@@ -10,7 +10,12 @@ import {
   LOCAL_FAVICON_ICO_B64,
   LOCAL_ICON_192_B64,
 } from "./local-icon";
-import { LOCAL_PWA_ICON_SVG, LOCAL_PWA_MANIFEST_JSON, renderLocalPwaHtml } from "./local-pwa";
+import {
+  LOCAL_PWA_ICON_SVG,
+  LOCAL_PWA_MANIFEST_JSON,
+  renderLocalPwaHtml,
+  renderLocalSwJs,
+} from "./local-pwa";
 import {
   type ClientControlMessage,
   type DeviceInfo,
@@ -87,7 +92,7 @@ export class LocalLanServer extends EventEmitter {
   constructor(
     initialConfig: AppConfig,
     callbacks: LocalServerCallbacks,
-    appVersion = "0.2.2",
+    appVersion = "0.2.3",
     tempDir?: string,
   ) {
     super();
@@ -207,27 +212,42 @@ export class LocalLanServer extends EventEmitter {
       });
     });
 
-    const boundPort = await new Promise<number>((resolve, reject) => {
-      const onError = (err: NodeJS.ErrnoException) => {
-        if (err.code === "EADDRINUSE" && targetPort !== 0) {
+    const tryListen = (portToTry: number): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const onError = (err: NodeJS.ErrnoException) => {
           server.removeListener("error", onError);
-          server.listen(0, "0.0.0.0", () => {
-            const addr = server.address();
-            if (addr && typeof addr === "object") resolve(addr.port);
-            else reject(new Error("Could not bind local server port"));
-          });
-        } else {
           reject(err);
-        }
-      };
-      server.once("error", onError);
-      server.listen(targetPort, "0.0.0.0", () => {
-        server.removeListener("error", onError);
-        const addr = server.address();
-        if (addr && typeof addr === "object") resolve(addr.port);
-        else resolve(targetPort);
+        };
+        server.once("error", onError);
+        server.listen(portToTry, "0.0.0.0", () => {
+          server.removeListener("error", onError);
+          const addr = server.address();
+          if (addr && typeof addr === "object") resolve(addr.port);
+          else resolve(portToTry);
+        });
       });
-    });
+
+    let boundPort: number | null = null;
+    if (targetPort === 0) {
+      boundPort = await tryListen(0);
+    } else {
+      // Step cleanly across targetPort..targetPort+20 when multiple servers run on the same host
+      const maxSteps = 20;
+      for (let offset = 0; offset <= maxSteps; offset++) {
+        const candidate = targetPort + offset;
+        if (candidate > 65535) break;
+        try {
+          boundPort = await tryListen(candidate);
+          break;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "EADDRINUSE") throw err;
+        }
+      }
+      if (boundPort === null) {
+        boundPort = await tryListen(0);
+      }
+    }
 
     this.server = server;
     this.wss = wss;
@@ -265,11 +285,11 @@ export class LocalLanServer extends EventEmitter {
   }
 
   async restart(newPort: number): Promise<number> {
-    this.stop();
+    await this.stop();
     return this.start(newPort);
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -283,12 +303,31 @@ export class LocalLanServer extends EventEmitter {
     }
     this.sockets.clear();
     if (this.wss) {
-      this.wss.close();
+      try {
+        this.wss.close();
+      } catch {
+        // ignore
+      }
       this.wss = null;
     }
     if (this.server) {
-      this.server.close();
+      const srv = this.server;
       this.server = null;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        try {
+          srv.close(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+          if (typeof srv.closeAllConnections === "function") {
+            srv.closeAllConnections();
+          }
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
     }
     this.port = null;
   }
@@ -366,10 +405,10 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    if (method === "GET" && url.pathname === "/") {
+    if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
+        "Cache-Control": "public, max-age=60, stale-while-revalidate=86400, stale-if-error=604800",
       });
       res.end(
         renderLocalPwaHtml(this.appVersion, {
@@ -377,6 +416,16 @@ export class LocalLanServer extends EventEmitter {
           directIpBaseUrl: this.getLocalUrl() || undefined,
         }),
       );
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/sw.js") {
+      res.writeHead(200, {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "Service-Worker-Allowed": "/",
+      });
+      res.end(renderLocalSwJs(this.appVersion));
       return;
     }
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ClipDrop v0.2.2 — Local Wi-Fi Setup &amp; Installation Guide</title>
+    <title>ClipDrop v0.2.3 — Local Wi-Fi Setup &amp; Installation Guide</title>
     <style>
       :root {
         --bg: #0b0f17;
@@ -149,7 +149,7 @@
   <body>
     <div class="layout">
       <nav class="toc">
-        <div class="toc-title">ClipDrop v0.2.2 Guide</div>
+        <div class="toc-title">ClipDrop v0.2.3 Guide</div>
         <a href="#overview">1. Local Wi-Fi &amp; .local mDNS</a>
         <a href="#windows">2. Windows Install &amp; Firewall</a>
         <a href="#mobile">3. iPhone, iPad &amp; Android Pairing</a>
@@ -198,15 +198,15 @@
           <ol>
             <li>Run <code>ClipDrop-Setup-*.exe</code>. If Windows SmartScreen appears, click <strong>More info → Run anyway</strong>.</li>
             <li>Complete the 4-step Setup Wizard to choose your save folders (default: <code>Pictures\ClipDrop</code> with <code>Photos/</code>, <code>Screenshots/</code>, and <code>Files/</code> subfolders).</li>
-            <li>Make sure your Windows Wi-Fi network profile is set to <strong>Private</strong> (Windows Settings → Network &amp; internet → Wi-Fi → Private network).</li>
-            <li>If your phone cannot reach the PC's URL, run this command once in an <strong>Administrator PowerShell</strong> window:</li>
+            <li>Make sure your Windows Wi-Fi network profile is set to <strong>Private</strong> and allowed in Windows Firewall — or simply click <strong>Fix Network &amp; Firewall</strong> inside <strong>Settings → Local Server &amp; Pairing</strong> (approving the UAC prompt automatically sets Wi-Fi to Private and opens <code>TCP 47821–47840</code> + <code>UDP 5353</code> mDNS).</li>
+            <li>Or run this command manually in an <strong>Administrator PowerShell</strong> window:</li>
           </ol>
           <div class="cmd-box">
-            <span id="fw-cmd">New-NetFirewallRule -DisplayName "ClipDrop Local Server" -Direction Inbound -Protocol TCP -LocalPort 47821 -Profile Private -Action Allow</span>
+            <span id="fw-cmd">New-NetFirewallRule -DisplayName "ClipDrop Local Server" -Direction Inbound -Protocol TCP -LocalPort 47821-47840 -Profile Private -Action Allow</span>
             <button class="copy-btn" onclick="copyText('fw-cmd', this)">Copy</button>
           </div>
           <div class="tip">
-            Tip: You can change the port (default <code>47821</code>), increase the max upload size (default <code>250 MB</code>), toggle <strong>Use Stable <code>.local</code> Address</strong>, or set a <strong>Custom Share / QR URL</strong> anytime in <strong>Settings → Local Server &amp; Pairing</strong>.
+            Tip: Running ClipDrop on multiple PCs? Use the quick port presets (<code>:47821</code>–<code>:47824</code>) in <strong>Settings → Local Server &amp; Pairing</strong>, or set a custom HTTPS reverse-proxy URL to enable offline cold-start PWA caching via <code>/sw.js</code>.
           </div>
         </section>
 

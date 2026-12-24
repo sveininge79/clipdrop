@@ -467,7 +467,7 @@ export function SettingsPage({
                 </div>
 
                 <div>
-                  <label className="field-label">Server Port (0.0.0.0)</label>
+                  <label className="field-label">Server Port (0.0.0.0 — use distinct ports for multiple servers)</label>
                   <div className="join-row">
                     <input
                       type="number"
@@ -485,11 +485,28 @@ export function SettingsPage({
                           onToast("Port must be between 1024 and 65535");
                           return;
                         }
-                        void savePatch({ serverPort: parsed }, `Local server port set to ${parsed}`);
+                        void savePatch({ serverPort: parsed }, `Local server restarted on port ${parsed} ✓`);
                       }}
                     >
                       Apply
                     </button>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="muted" style={{ fontSize: 11 }}>Quick ports:</span>
+                    {[47821, 47822, 47823, 47824].map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`btn ${snapshot.serverPort === p ? "btn-primary" : "btn-secondary"}`}
+                        style={{ padding: "2px 8px", fontSize: 11 }}
+                        onClick={() => {
+                          setPortDraft(String(p));
+                          void savePatch({ serverPort: p }, `Switched to port ${p} ✓`);
+                        }}
+                      >
+                        :{p}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -611,9 +628,25 @@ export function SettingsPage({
                   </div>
                 </div>
 
-                <button className="btn btn-primary" style={{ width: "100%" }} onClick={onOpenPairModal}>
-                  Show Pairing QR &amp; 6-Char PIN
-                </button>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenPairModal}>
+                    Show Pairing QR &amp; 6-Char PIN
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={async () => {
+                      const res = await window.clipdrop.allowFirewall();
+                      onToast(
+                        res.ok
+                          ? "Network set to Private & Firewall allowed (TCP 47821–47840 + mDNS) ✓"
+                          : res.error || "Could not update network & firewall",
+                      );
+                    }}
+                    title="Switches Windows Wi-Fi to Private and adds inbound Windows Firewall rules (UAC prompt)"
+                  >
+                    Fix Network &amp; Firewall
+                  </button>
+                </div>
               </div>
 
               <div className="cc-settings-card">
@@ -775,19 +808,37 @@ export function SettingsPage({
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                         <span style={{ fontSize: 12, fontWeight: 600 }}>
-                          Windows Firewall Rule (Run in Administrator PowerShell if phone cannot reach PC)
+                          Windows Firewall Rule (Private Network — TCP 47821–47840 + mDNS)
                         </span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          style={{ padding: "4px 10px", fontSize: 11.5 }}
-                          onClick={async () => {
-                            await window.clipdrop.copyText(systemCheckReport.firewallCommand || "");
-                            onToast("PowerShell firewall rule copied ✓");
-                          }}
-                        >
-                          Copy Command
-                        </button>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ padding: "4px 10px", fontSize: 11.5 }}
+                            onClick={async () => {
+                              const res = await window.clipdrop.allowFirewall();
+                              onToast(
+                                res.ok
+                                  ? "Network set to Private & Firewall allowed ✓"
+                                  : res.error || "Firewall prompt canceled",
+                              );
+                              if (res.ok) void runSystemCheck();
+                            }}
+                          >
+                            Fix Network &amp; Firewall
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: "4px 10px", fontSize: 11.5 }}
+                            onClick={async () => {
+                              await window.clipdrop.copyText(systemCheckReport.firewallCommand || "");
+                              onToast("PowerShell firewall rule copied ✓");
+                            }}
+                          >
+                            Copy Command
+                          </button>
+                        </div>
                       </div>
                       <code
                         style={{

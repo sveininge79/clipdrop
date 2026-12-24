@@ -14,6 +14,7 @@ import {
   screen,
   shell,
 } from "electron";
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1957,12 +1958,48 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  ipcMain.handle("clipdrop:allow-firewall", async () => {
+    if (process.platform !== "win32") {
+      return { ok: true };
+    }
+    const port = localServer?.getPort() || store.getConfig().serverPort || 47821;
+    const portArg = port >= 47821 && port <= 47840 ? "47821-47840" : `47821-47840,${port}`;
+    const psScript = [
+      `Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue`,
+      `netsh advfirewall firewall delete rule name="ClipDrop Local Server" | Out-Null`,
+      `netsh advfirewall firewall add rule name="ClipDrop Local Server" dir=in action=allow protocol=TCP localport=${portArg} profile=private | Out-Null`,
+      `netsh advfirewall firewall delete rule name="ClipDrop mDNS" | Out-Null`,
+      `netsh advfirewall firewall add rule name="ClipDrop mDNS" dir=in action=allow protocol=UDP localport=5353 profile=private | Out-Null`,
+    ].join("; ");
+    const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+
+    return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      execFile(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; exit $p.ExitCode`,
+        ],
+        { timeout: 60_000 },
+        (err) => {
+          if (err) {
+            resolve({ ok: false, error: "Firewall prompt was canceled or denied." });
+          } else {
+            resolve({ ok: true });
+          }
+        },
+      );
+    });
+  });
+
   ipcMain.handle("clipdrop:run-system-check", async () => {
     const cfg = store.getConfig();
     const port = localServer?.getPort() || cfg.serverPort || 47821;
     const localUrl = localServer?.getLocalUrl() || "";
     const lanIps = localServer ? localServer.getLanIps() : [];
-    const firewallCommand = `New-NetFirewallRule -DisplayName "ClipDrop Local Server" -Direction Inbound -Protocol TCP -LocalPort ${port} -Profile Private -Action Allow`;
+    const portRange = port >= 47821 && port <= 47840 ? "47821-47840" : `${port}`;
+    const firewallCommand = `New-NetFirewallRule -DisplayName "ClipDrop Local Server" -Direction Inbound -Protocol TCP -LocalPort ${portRange} -Profile Private -Action Allow`;
     const checks: Array<{
       name: string;
       status: "pass" | "warn" | "fail";
@@ -2021,15 +2058,49 @@ function registerIpcHandlers(): void {
       });
     }
 
-    // 2. LAN Reachability & Windows Firewall Guidance
+    // 2. LAN Reachability, Windows Network Profile (Private vs Public) & Firewall Check
     const connectedPhones = localServer ? localServer.getConnectedDevices().length : 0;
     const hasPrivateIp = lanIps.some((ip) => ip !== "127.0.0.1");
+    let firewallRuleFound = false;
+    let netCategory = "Private";
+    if (process.platform === "win32") {
+      firewallRuleFound = await new Promise<boolean>((resolve) => {
+        execFile(
+          "netsh",
+          ["advfirewall", "firewall", "show", "rule", "name=ClipDrop Local Server"],
+          { timeout: 5000 },
+          (err, stdout) => {
+            resolve(!err && /ClipDrop Local Server/i.test(stdout || ""));
+          },
+        );
+      });
+      netCategory = await new Promise<string>((resolve) => {
+        execFile(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-Command",
+            "(Get-NetConnectionProfile | Select-Object -First 1 -ExpandProperty NetworkCategory)",
+          ],
+          { timeout: 5000 },
+          (err, stdout) => {
+            const val = (stdout || "").trim();
+            resolve(!err && val ? val : "Unknown");
+          },
+        );
+      });
+    }
+    const isPublicNet = netCategory.toLowerCase() === "public";
     checks.push({
-      name: "LAN Network & Firewall",
-      status: hasPrivateIp ? "pass" : "warn",
-      detail: hasPrivateIp
-        ? `Private LAN ready (${localUrl}) • ${connectedPhones} connected device(s). If phones cannot reach TCP ${port}, run the Private Firewall PowerShell rule below.`
-        : "Only loopback 127.0.0.1 detected — connect Windows to your Wi-Fi or Ethernet LAN.",
+      name: "LAN Network & Windows Firewall",
+      status: hasPrivateIp && firewallRuleFound && !isPublicNet ? "pass" : "warn",
+      detail: !hasPrivateIp
+        ? "Only loopback 127.0.0.1 detected — connect Windows to your Wi-Fi or Ethernet LAN."
+        : isPublicNet
+          ? `Windows network profile is set to PUBLIC — Windows blocks phone connections & .local mDNS on Public networks! Click "Fix Network & Firewall" below to switch to Private.`
+          : firewallRuleFound
+            ? `Private LAN ready (${localUrl}) • Windows Firewall rule active ✓ • ${connectedPhones} connected device(s).`
+            : `Windows Firewall rule for TCP ${port} not found! Phones/tablets will be blocked until you click "Fix Network & Firewall" below.`,
     });
 
     // 3. Storage Folders (Photos/, Screenshots/, Files/ writable)

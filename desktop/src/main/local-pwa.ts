@@ -13,6 +13,79 @@ export interface LocalPwaEndpointHints {
   directIpBaseUrl?: string;
 }
 
+/**
+ * Offline-first App Shell Service Worker (/sw.js).
+ * Automatically registered when served in a secure context (https:// or localhost),
+ * allowing iOS & Android Home Screen PWAs to launch cleanly even while the PC server is offline.
+ */
+export function renderLocalSwJs(appVersion: string): string {
+  const cacheName = `clipdrop-shell-v${appVersion}`;
+  return `const CACHE_NAME = ${JSON.stringify(cacheName)};
+const SHELL_ASSETS = [
+  "/",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/apple-touch-icon.png",
+  "/favicon.ico",
+  "/icon.svg"
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/ws" || url.pathname === "/health") return;
+
+  // Navigation requests: network-first with instant cached app-shell fallback when server is offline
+  if (req.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put("/", copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match("/").then((cached) => cached || new Response("ClipDrop Offline", { status: 503 })))
+    );
+    return;
+  }
+
+  // Static shell icons & manifest: cache-first
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return res;
+      });
+    })
+  );
+});
+`;
+}
+
 export const LOCAL_PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
@@ -286,6 +359,15 @@ export function renderLocalPwaHtml(
       </button>
     </header>
 
+    <!-- Offline Banner (shown whenever PC server is asleep or unreachable) -->
+    <div id="offlineBanner" class="card hidden" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; background:rgba(251,191,36,0.10); border-color:rgba(251,191,36,0.35);">
+      <div style="min-width:0;">
+        <div style="font-size:12.5px; font-weight:600; color:#fde68a;">PC Server Offline</div>
+        <div class="muted" style="font-size:11.5px;">Showing cached history — waiting for your PC to come back online…</div>
+      </div>
+      <button id="retryConnectBtn" class="btn btn-sm btn-outline" type="button" style="flex-shrink:0;">Retry</button>
+    </div>
+
     <!-- Settings Overlay -->
     <section id="settingsPanel" class="settings-view hidden" aria-label="Settings">
       <div class="settings-topbar">
@@ -509,6 +591,7 @@ export function renderLocalPwaHtml(
       const STORAGE_KEY = "clipdrop_local_creds_v2";
       const DEVICE_ID_KEY = "clipdrop_device_id_v1";
       const DEVICE_NAME_KEY = "clipdrop_device_name_v1";
+      const CACHED_HISTORY_KEY = "clipdrop_cached_history_v1";
       const PREFERRED_BASE_URL = ${preferredBaseJson};
       const DIRECT_IP_BASE_URL = ${directIpBaseJson};
       const $ = (id) => document.getElementById(id);
@@ -837,6 +920,24 @@ export function renderLocalPwaHtml(
         $("lightboxImg").classList.remove("zoomed");
       }
 
+      function persistHistoryCache() {
+        try {
+          const compact = historyItems.slice(0, 40);
+          localStorage.setItem(CACHED_HISTORY_KEY, JSON.stringify(compact));
+        } catch {}
+      }
+
+      function loadHistoryCache() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(CACHED_HISTORY_KEY) || "[]");
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            historyItems = parsed;
+            latestItemTs = historyItems.reduce((mx, it) => Math.max(mx, it.createdAt || 0), 0);
+            renderHistory();
+          }
+        } catch {}
+      }
+
       function mergeItems(incoming, replaceAll) {
         if (replaceAll) {
           historyItems = incoming.slice();
@@ -847,6 +948,7 @@ export function renderLocalPwaHtml(
         }
         historyItems.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         latestItemTs = historyItems.reduce((mx, it) => Math.max(mx, it.createdAt || 0), latestItemTs);
+        persistHistoryCache();
         renderHistory();
       }
 
@@ -1194,6 +1296,7 @@ export function renderLocalPwaHtml(
             reconnectAttempt = 0;
             devices = msg.devices || [];
             setStatus("green", "Connected");
+            $("offlineBanner").classList.add("hidden");
             renderTargets();
             void fetchHistory(0);
             clearInterval(pingTimer);
@@ -1202,6 +1305,7 @@ export function renderLocalPwaHtml(
             }, 15000);
           } else if (msg.type === "auth:error") {
             setStatus("red", "Invalid Token");
+            $("offlineBanner").classList.add("hidden");
             showToast("Token rejected — re-pair from PC");
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
@@ -1212,6 +1316,7 @@ export function renderLocalPwaHtml(
             const set = new Set(msg.ids || []);
             historyItems = historyItems.filter((it) => !set.has(it.id));
             for (const id of set) selectedIds.delete(id);
+            persistHistoryCache();
             renderHistory();
           } else if (msg.type === "history:cleared") {
             void fetchHistory(0);
@@ -1224,7 +1329,8 @@ export function renderLocalPwaHtml(
           clearInterval(pingTimer);
           if (ev.code === 4003 || ev.code === 4001) { setStatus("red", "Unauthorized"); return; }
           if (ev.code === 4000) return;
-          setStatus("amber", "Reconnecting…");
+          setStatus("amber", "Server Offline");
+          $("offlineBanner").classList.remove("hidden");
           reconnectTimer = setTimeout(connectWs, Math.min(10000, 600 * Math.pow(2, reconnectAttempt++)));
         };
       }
@@ -1446,9 +1552,19 @@ export function renderLocalPwaHtml(
         if (ws) { try { ws.close(1000, "pagehide"); } catch {} ws = null; }
       });
 
-      // Boot (gracefully skips Service Worker / Web Push on plain http:// LAN)
+      $("retryConnectBtn").addEventListener("click", () => {
+        reconnectAttempt = 0;
+        connectWs();
+        showToast("Retrying connection…");
+      });
+
+      // Boot: register offline Service Worker automatically in secure contexts (HTTPS / localhost)
+      if (window.isSecureContext && "serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
       syncDeviceBadge();
       creds = loadInitialCreds();
+      loadHistoryCache();
       renderViews();
       if (creds) connectWs();
     })();

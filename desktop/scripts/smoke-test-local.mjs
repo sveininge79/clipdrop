@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.2.2";
+const APP_VERSION = "0.2.3";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");
@@ -464,8 +464,52 @@ async function run() {
     assert.ok(scSaved && scSaved.sha256 === expectedJpegSha, "Shortcut raw binary SHA-256 must match exactly");
     console.log("PASS [8] POST /api/shortcut raw binary upload & JPEG MIME sniff verified");
 
+    // 9. Verify PWA shell delivery (/ & /index.html), /sw.js syntax, and multi-port auto-stepping
+    const pwaRes = await fetch(`${baseUrl}/`);
+    assert.equal(pwaRes.status, 200);
+    const pwaHtml = await pwaRes.text();
+    assert.ok(pwaHtml.includes("offlineBanner"), "PWA must include offlineBanner");
+    assert.ok(!String(pwaRes.headers.get("cache-control") || "").includes("no-store"), "GET / must allow shell caching");
+
+    const idxRes = await fetch(`${baseUrl}/index.html`);
+    assert.equal(idxRes.status, 200);
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    const swJs = await swRes.text();
+    new vm.Script(swJs, { filename: "sw.js" });
+
+    // Start a second server requesting the exact same port -> must auto-step to boundPort + 1
+    const server2 = new LocalLanServer(
+      {
+        roomId: ROOM_ID,
+        token: TOKEN,
+        deviceId: "pc-smoke-2",
+        deviceName: "Test-PC-2",
+        serverPort: boundPort,
+        customShareUrl: "",
+        maxUploadMb: 64,
+        paused: false,
+      },
+      {
+        onIncomingStreamedFile: async () => ({ ok: true }),
+        onIncomingText: async () => ({ ok: true }),
+        getHistory: () => [],
+        findHistoryItem: () => undefined,
+        togglePinHistoryItem: async () => undefined,
+        deleteHistoryItems: async () => {},
+        clearUnpinnedHistory: async () => ({ removedCount: 0, keptPinnedCount: 0 }),
+      },
+      APP_VERSION,
+      uploadsDir,
+    );
+    const boundPort2 = await server2.start(boundPort);
+    assert.equal(boundPort2, boundPort + 1, "Second server on busy port must auto-step to port + 1");
+    await server2.stop();
+    console.log("PASS [9] PWA delivery (/ & /index.html), /sw.js syntax & multi-port auto-step verified");
+
     ws.close();
-    console.log("\nALL CLIPDROP v0.2.2 LOCAL SMOKE TESTS PASSED!");
+    console.log("\nALL CLIPDROP v0.2.3 LOCAL SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
