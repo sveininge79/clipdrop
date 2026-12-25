@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.3.1";
 export const APPLE_SHORTCUT_INSTALL_URL =
   "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
 
@@ -59,6 +59,7 @@ export interface ServerSettings {
 export interface PersistedState {
   schemaVersion: number;
   sessionSecret: string;
+  recoveryKeyHash?: string | null;
   settings: ServerSettings;
   users: UserRecord[];
   devices: DeviceRecord[];

@@ -27,7 +27,9 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY entrypoint.sh /entrypoint.sh
 
-RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh \
+ && printf '#!/bin/sh\nexec node /app/dist/cli-reset-password.js "$@"\n' > /usr/local/bin/clipdrop-reset-password \
+ && chmod +x /usr/local/bin/clipdrop-reset-password
 
 VOLUME ["/config", "/media"]
 EXPOSE 47821

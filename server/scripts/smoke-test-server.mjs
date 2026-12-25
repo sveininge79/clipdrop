@@ -15,6 +15,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -58,6 +59,7 @@ async function run() {
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes("Admin WebGUI"), "GET / must render Server Admin WebGUI");
+    assert.ok(!html.includes("Open Mobile PWA"), "GET / header/UI must NOT render the redundant Open Mobile PWA button");
     assert.ok(!html.includes('id="dropZone"') && !html.includes('id="feedGrid"'), "GET / Admin WebGUI must NOT contain transfer feed or upload dropzone");
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(scripts.length >= 1, "Expected inline <script> in Admin WebGUI");
@@ -117,6 +119,12 @@ async function run() {
       }),
     });
     assert.equal(setupRes.status, 201);
+    const setupJson = await setupRes.json();
+    assert.ok(
+      typeof setupJson.recoveryKey === "string" && setupJson.recoveryKey.split("-").length === 6,
+      "Setup must return a 6-group one-time recovery key",
+    );
+    const initialRecoveryKey = setupJson.recoveryKey;
     const adminSetCookie = extractCookie(setupRes, "clipdrop_session");
     assert.ok(adminSetCookie && !/;\s*Secure\b/i.test(adminSetCookie), "Plain HTTP cookie must NOT set Secure");
     const adminCookie = cookiePair(adminSetCookie);
@@ -339,6 +347,101 @@ async function run() {
     assert.equal(afterRevRes.status, 401, "Revoked device token must immediately return 401");
     ws.close();
     console.log("PASS [7] Revoked device rejected immediately with 401");
+
+    // 8. Admin One-Time Recovery Key: invalid key rejected, valid key resets password & rotates key,
+    //    old key & old session rejected, and 5 failed attempts trigger 429 rate limiting
+    const badRecRes = await fetch(`${baseUrl}/api/auth/recover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "admin",
+        recoveryKey: "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF",
+        newPassword: "new-admin-password-456",
+      }),
+    });
+    assert.equal(badRecRes.status, 401, "Invalid recovery key must be rejected with 401");
+
+    const okRecRes = await fetch(`${baseUrl}/api/auth/recover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "admin",
+        recoveryKey: initialRecoveryKey,
+        newPassword: "new-admin-password-456",
+      }),
+    });
+    assert.equal(okRecRes.status, 200, "Valid recovery key must reset admin password");
+    const okRecJson = await okRecRes.json();
+    assert.ok(
+      okRecJson.recoveryKey && okRecJson.recoveryKey !== initialRecoveryKey,
+      "Recovery must rotate and return a fresh recovery key",
+    );
+
+    // Old admin session cookie must be revoked immediately
+    const oldSessCheck = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(oldSessCheck.status, 403, "Old admin session must be revoked after recovery");
+
+    // Reusing the old recovery key must fail, and 5 consecutive failures trigger 429 rate limit
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const reuseRes = await fetch(`${baseUrl}/api/auth/recover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: "admin",
+          recoveryKey: initialRecoveryKey,
+          newPassword: "another-password-789",
+        }),
+      });
+      assert.equal(reuseRes.status, 401, "Reused old recovery key must return 401");
+    }
+    const rateLimitedRes = await fetch(`${baseUrl}/api/auth/recover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "admin",
+        recoveryKey: okRecJson.recoveryKey,
+        newPassword: "blocked-password-999",
+      }),
+    });
+    assert.equal(rateLimitedRes.status, 429, "6th attempt after 5 failures must return 429 Too Many Requests");
+
+    // Admin can log in with the new password
+    const newAdminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "new-admin-password-456" }),
+    });
+    assert.equal(newAdminLogin.status, 200, "Admin must log in with recovered password");
+    console.log("PASS [8] Admin recovery key reset, key rotation, session revocation & 429 rate limiting verified");
+
+    // 9. Built-in CLI fallback (clipdrop-reset-password) updates password on disk and works immediately
+    //    on the already-running server without losing /media files or users
+    const cliOut = execFileSync(
+      process.execPath,
+      [
+        path.resolve("dist/cli-reset-password.js"),
+        "--config-dir",
+        configDir,
+        "--user",
+        "admin",
+        "--password",
+        "cli-reset-password-999",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.ok(cliOut.includes("Success:"), "CLI reset must report success");
+
+    // Immediately log in on the ALREADY-RUNNING server without restarting
+    const cliLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "cli-reset-password-999" }),
+    });
+    assert.equal(cliLoginRes.status, 200, "Running server must immediately accept CLI-reset password without restart");
+    assert.ok(fs.existsSync(scAbsMedia), "CLI reset must preserve existing /media files on disk");
+    console.log("PASS [9] clipdrop-reset-password CLI live reload & media preservation verified");
 
     console.log("\nALL CLIPDROP STANDALONE SERVER SMOKE TESTS PASSED!");
   } finally {

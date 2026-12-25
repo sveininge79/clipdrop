@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { hashPassword } from "./auth";
+import { hashPassword, normalizeRecoveryKey, verifyPassword } from "./auth";
 import type {
   DeviceRecord,
   DeviceType,
@@ -24,6 +24,7 @@ export class ServerStore {
   readonly tempDir: string;
   private readonly statePath: string;
   private state: PersistedState;
+  private stateMtimeMs = 0;
   private writeQueue: Promise<void> = Promise.resolve();
 
   /** In-memory live presence (never flushed to state.json on heartbeat ticks) */
@@ -54,6 +55,7 @@ export class ServerStore {
     const fallback: PersistedState = {
       schemaVersion: 1,
       sessionSecret: crypto.randomBytes(32).toString("hex"),
+      recoveryKeyHash: null,
       settings: {
         serverName: "ClipDrop Server",
         publicUrl: (process.env.CLIPDROP_PUBLIC_URL || "").trim().replace(/\/+$/, ""),
@@ -78,6 +80,10 @@ export class ServerStore {
           typeof raw.sessionSecret === "string" && raw.sessionSecret.length >= 32
             ? raw.sessionSecret
             : fallback.sessionSecret,
+        recoveryKeyHash:
+          typeof raw.recoveryKeyHash === "string" && raw.recoveryKeyHash.startsWith("scrypt:")
+            ? raw.recoveryKeyHash
+            : null,
         settings: {
           serverName: raw.settings?.serverName || fallback.settings.serverName,
           publicUrl: typeof raw.settings?.publicUrl === "string" ? raw.settings.publicUrl.trim() : "",
@@ -91,6 +97,7 @@ export class ServerStore {
         devices: Array.isArray(raw.devices) ? raw.devices : [],
         history: Array.isArray(raw.history) ? raw.history : [],
       };
+      this.stateMtimeMs = this.readStateMtimeMs();
       return merged;
     } catch {
       this.writeStateSync(fallback);
@@ -98,10 +105,46 @@ export class ServerStore {
     }
   }
 
+  private readStateMtimeMs(): number {
+    try {
+      return fs.statSync(this.statePath).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Picks up external state.json edits (such as `clipdrop-reset-password` run in the container console)
+   * immediately without requiring a container restart.
+   */
+  reloadIfChangedOnDisk(): void {
+    const diskMtime = this.readStateMtimeMs();
+    if (!diskMtime || diskMtime <= this.stateMtimeMs) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.statePath, "utf8")) as Partial<PersistedState>;
+      if (typeof raw.sessionSecret === "string" && raw.sessionSecret.length >= 32) {
+        this.state.sessionSecret = raw.sessionSecret;
+      }
+      if (raw.recoveryKeyHash !== undefined) {
+        this.state.recoveryKeyHash =
+          typeof raw.recoveryKeyHash === "string" && raw.recoveryKeyHash.startsWith("scrypt:")
+            ? raw.recoveryKeyHash
+            : null;
+      }
+      if (Array.isArray(raw.users)) this.state.users = raw.users;
+      if (Array.isArray(raw.devices)) this.state.devices = raw.devices;
+      if (Array.isArray(raw.history)) this.state.history = raw.history;
+      this.stateMtimeMs = diskMtime;
+    } catch {
+      // ignore transient read errors during concurrent atomic rename
+    }
+  }
+
   private writeStateSync(snapshot: PersistedState): void {
     const tmpPath = `${this.statePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), "utf8");
     fs.renameSync(tmpPath, this.statePath);
+    this.stateMtimeMs = this.readStateMtimeMs();
   }
 
   /** Serialized promise queue + atomic temp-file rename so concurrent mutations never corrupt state.json */
@@ -112,6 +155,7 @@ export class ServerStore {
       .then(async () => {
         await fs.promises.writeFile(tmpPath, serialized, "utf8");
         await fs.promises.rename(tmpPath, this.statePath);
+        this.stateMtimeMs = this.readStateMtimeMs();
       })
       .catch(() => {
         try {
@@ -160,7 +204,32 @@ export class ServerStore {
   // -------------------------------------------------------------------------
 
   getSessionSecret(): string {
+    this.reloadIfChangedOnDisk();
     return this.state.sessionSecret;
+  }
+
+  async rotateSessionSecret(): Promise<void> {
+    this.state.sessionSecret = crypto.randomBytes(32).toString("hex");
+    await this.scheduleSave();
+  }
+
+  hasRecoveryKey(): boolean {
+    this.reloadIfChangedOnDisk();
+    return Boolean(this.state.recoveryKeyHash);
+  }
+
+  async setRecoveryKey(plainRecoveryKey: string): Promise<void> {
+    const norm = normalizeRecoveryKey(plainRecoveryKey);
+    this.state.recoveryKeyHash = hashPassword(norm);
+    await this.scheduleSave();
+  }
+
+  verifyRecoveryKey(rawKey: string): boolean {
+    this.reloadIfChangedOnDisk();
+    if (!this.state.recoveryKeyHash) return false;
+    const norm = normalizeRecoveryKey(rawKey);
+    if (norm.length < 16) return false;
+    return verifyPassword(norm, this.state.recoveryKeyHash);
   }
 
   isSetupRequired(): boolean {
@@ -197,10 +266,12 @@ export class ServerStore {
   }
 
   findUserById(id: string): UserRecord | undefined {
+    this.reloadIfChangedOnDisk();
     return this.state.users.find((u) => u.id === id);
   }
 
   findUserByUsername(username: string): UserRecord | undefined {
+    this.reloadIfChangedOnDisk();
     const norm = username.trim().toLowerCase();
     return this.state.users.find((u) => u.username.toLowerCase() === norm);
   }

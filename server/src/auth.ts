@@ -6,10 +6,34 @@ const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const SESSION_COOKIE_NAME = "clipdrop_session";
 export const DEVICE_COOKIE_NAME = "clipdrop_device";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+/**
+ * Generates a high-entropy, human-readable one-time recovery key
+ * formatted as 6 groups of 4 unambiguous chars (e.g. ABCD-EFGH-JKLM-NPQR-STUV-WXYZ).
+ */
+export function generateRecoveryKey(): string {
+  const bytes = crypto.randomBytes(24);
+  const groups: string[] = [];
+  for (let g = 0; g < 6; g++) {
+    let part = "";
+    for (let i = 0; i < 4; i++) {
+      part += RECOVERY_ALPHABET[bytes[g * 4 + i] % RECOVERY_ALPHABET.length];
+    }
+    groups.push(part);
+  }
+  return groups.join("-");
+}
+
+export function normalizeRecoveryKey(raw: string): string {
+  return String(raw || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");

@@ -136,14 +136,13 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
         </div>
       </div>
       <div id="topActions" class="row hidden">
-        <a class="btn btn-primary btn-sm" href="/app">Open Mobile PWA (/app) ↗</a>
         <button id="logoutBtn" class="btn btn-sm" type="button">Sign Out</button>
       </div>
     </header>
 
     <!-- FIRST-RUN ADMIN SETUP -->
     <section id="setupView" class="auth-wrap hidden">
-      <div class="card">
+      <div id="setupFormCard" class="card">
         <h2>Welcome to ClipDrop Server</h2>
         <p class="muted" style="margin:0;">Create the initial Administrator account to secure your self-hosted Unraid / Docker server.</p>
         <input id="setupServerName" class="input" type="text" placeholder="Server Name (e.g. Home Unraid ClipDrop)" value="ClipDrop Server" />
@@ -153,17 +152,61 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
         <button id="setupSubmitBtn" class="btn btn-primary" type="button">Create Admin Account</button>
         <div id="setupError" class="muted" style="color:var(--red);"></div>
       </div>
+
+      <div id="setupRecoveryCard" class="card hidden" style="border-color:rgba(251,191,36,0.45);">
+        <h2>Save Your One-Time Admin Recovery Key</h2>
+        <p class="muted" style="margin:0;">Store this recovery key in a password manager. It is shown <strong>only once</strong> and lets you reset your admin password without SMTP email.</p>
+        <div id="setupRecoveryKeyBox" class="code-box" style="font-size:14px; font-weight:700; letter-spacing:0.08em; text-align:center;"></div>
+        <div class="row">
+          <button id="copySetupRecoveryBtn" class="btn btn-sm" type="button" style="flex:1;">Copy Recovery Key</button>
+          <button id="continueAfterSetupBtn" class="btn btn-primary btn-sm" type="button" style="flex:1;">I've Saved It → Continue</button>
+        </div>
+      </div>
     </section>
 
-    <!-- LOGIN VIEW -->
+    <!-- LOGIN & PASSWORD RECOVERY VIEW -->
     <section id="loginView" class="auth-wrap hidden">
-      <div class="card">
+      <div id="loginCard" class="card">
         <h2>Sign In to Server Admin</h2>
-        <p class="muted" style="margin:0;">Manage users, devices, and server settings. Looking to send photos or files? Open the <a href="/app" style="color:var(--accent);">Mobile PWA (/app)</a>.</p>
+        <p class="muted" style="margin:0;">Manage users, devices, and server settings. Looking to send photos or files? Open <a href="/app" style="color:var(--accent);">/app</a> on your phone or browser.</p>
         <input id="loginUsername" class="input" type="text" placeholder="Username" autocomplete="username" />
         <input id="loginPassword" class="input" type="password" placeholder="Password" autocomplete="current-password" />
         <button id="loginSubmitBtn" class="btn btn-primary" type="button">Sign In</button>
-        <div id="loginError" class="muted" style="color:var(--red);"></div>
+        <div class="row" style="justify-content:space-between;">
+          <div id="loginError" class="muted" style="color:var(--red);"></div>
+          <button id="showRecoverBtn" class="btn btn-sm" type="button" style="background:transparent; border-color:transparent; color:var(--accent); padding:2px 4px;">Forgot password?</button>
+        </div>
+      </div>
+
+      <div id="recoverCard" class="card hidden">
+        <div class="row" style="justify-content:space-between;">
+          <h2>Password Recovery</h2>
+          <button id="backToLoginBtn" class="btn btn-sm" type="button">← Back</button>
+        </div>
+        <div class="table-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+          <div style="font-weight:600; font-size:12.5px;">Standard Users</div>
+          <div class="muted">Ask your server administrator to reset your password under <strong>Admin → Users</strong>.</div>
+        </div>
+        <div id="recoverFormWrap" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="font-weight:600; font-size:12.5px;">Admin Recovery (One-Time Recovery Key)</div>
+          <input id="recUsername" class="input" type="text" placeholder="Admin Username" autocomplete="username" />
+          <input id="recKey" class="input" type="text" placeholder="Recovery Key (XXXX-XXXX-XXXX-XXXX-XXXX-XXXX)" style="text-transform:uppercase; font-family:Consolas, monospace;" />
+          <input id="recNewPassword" class="input" type="password" placeholder="New Admin Password (min 6 characters)" autocomplete="new-password" />
+          <button id="recSubmitBtn" class="btn btn-primary" type="button">Reset Admin Password</button>
+          <div id="recError" class="muted" style="color:var(--red);"></div>
+          <div class="muted" style="font-size:11.5px; border-top:1px solid var(--border); padding-top:8px;">
+            Lost your recovery key too? Open the container console (e.g. Unraid Docker Console) and run <code>clipdrop-reset-password</code>.
+          </div>
+        </div>
+        <div id="recoverSuccessBox" class="hidden" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="color:var(--green); font-weight:600; font-size:13px;">Admin password updated &amp; active sessions revoked ✓</div>
+          <div class="muted">Your previous recovery key is now invalid. Save your fresh one-time recovery key below:</div>
+          <div id="recFreshKeyBox" class="code-box" style="font-size:13.5px; font-weight:700; letter-spacing:0.08em; text-align:center;"></div>
+          <div class="row">
+            <button id="copyRecFreshKeyBtn" class="btn btn-sm" type="button" style="flex:1;">Copy New Recovery Key</button>
+            <button id="recDoneSignInBtn" class="btn btn-primary btn-sm" type="button" style="flex:1;">Sign In Now</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -220,14 +263,14 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
 
         <div class="card">
           <h2>Mobile PWA Client (/app)</h2>
-          <p class="muted" style="margin:0;">Scan with your iPhone, iPad, or Android camera to open the dedicated ClipDrop Mobile PWA, or add a paired device in the Devices tab.</p>
+          <p class="muted" style="margin:0;">Scan with your iPhone, iPad, or Android camera to install the Mobile PWA, or add a paired device in the Devices tab.</p>
           <div class="row" style="align-items:center; gap:16px;">
             <img id="ovPwaQr" src="" alt="Mobile PWA QR Code" style="width:156px; height:156px; border-radius:10px; background:#fff; padding:6px;" />
             <div style="flex:1; min-width:220px; display:flex; flex-direction:column; gap:8px;">
               <div id="ovPwaUrl" class="code-box">—</div>
               <div class="row">
-                <a id="ovOpenPwaLink" class="btn btn-primary btn-sm" href="/app">Open Mobile PWA (/app) ↗</a>
                 <button id="ovCopyPwaBtn" class="btn btn-sm" type="button">Copy /app URL</button>
+                <a class="muted" href="/app" style="font-size:12px; color:var(--accent); text-decoration:none; margin-left:4px;">/app ↗</a>
               </div>
             </div>
           </div>
@@ -333,6 +376,25 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
           </div>
         </div>
 
+        <div id="adminRecoveryCard" class="card hidden">
+          <div class="row" style="justify-content:space-between;">
+            <h2>Admin Recovery Key</h2>
+            <span id="recoveryStatusPill" class="pill">—</span>
+          </div>
+          <p class="muted" style="margin:0;">Allows resetting the Admin password from the Login screen without SMTP. Regenerating invalidates any previous key.</p>
+          <div class="row">
+            <input id="regenCurPwd" class="input" type="password" placeholder="Current Admin Password" style="flex:1; min-width:180px;" />
+            <button id="regenRecoveryBtn" class="btn btn-primary" type="button">Regenerate Recovery Key</button>
+          </div>
+          <div id="regenResultBox" class="hidden" style="display:flex; flex-direction:column; gap:8px;">
+            <div class="muted" style="color:var(--amber);">Save this key now — it will not be shown again:</div>
+            <div id="regenKeyBox" class="code-box" style="font-size:13.5px; font-weight:700; letter-spacing:0.08em; text-align:center;"></div>
+            <div>
+              <button id="copyRegenKeyBtn" class="btn btn-sm" type="button">Copy Recovery Key</button>
+            </div>
+          </div>
+        </div>
+
         <div id="changePasswordCard" class="card">
           <h2>Change Password</h2>
           <div class="row">
@@ -425,7 +487,6 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
           $("ovLanUrl").textContent = d.lanUrl || d.publicOrigin || INITIAL_ORIGIN;
           $("ovPwaUrl").textContent = d.pwaUrl || (INITIAL_ORIGIN + "/app");
           if (d.pwaQrDataUrl) $("ovPwaQr").src = d.pwaQrDataUrl;
-          $("ovOpenPwaLink").href = "/app";
         } catch {}
       }
 
@@ -598,7 +659,13 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
           const isAdmin = data.user.role === "admin" && data.via === "session";
           $("adminTabBtn").classList.toggle("hidden", !isAdmin);
           $("adminSettingsCard").classList.toggle("hidden", !isAdmin);
+          $("adminRecoveryCard").classList.toggle("hidden", !isAdmin);
           $("changePasswordCard").classList.toggle("hidden", data.via !== "session");
+          if (isAdmin) {
+            const hasKey = Boolean(data.hasRecoveryKey);
+            $("recoveryStatusPill").className = "pill " + (hasKey ? "pill-green" : "pill-amber");
+            $("recoveryStatusPill").textContent = hasKey ? "Configured ✓" : "Not Configured";
+          }
           if (isAdmin && data.settings) {
             $("setServerName").value = data.settings.serverName || "ClipDrop Server";
             $("setPublicUrl").value = data.settings.publicUrl || "";
@@ -632,8 +699,81 @@ export function renderWebGuiHtml(opts: WebGuiRenderOptions): string {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) { $("setupError").textContent = d.error || "Setup failed"; return; }
+        if (d.recoveryKey) {
+          $("setupFormCard").classList.add("hidden");
+          $("setupRecoveryKeyBox").textContent = d.recoveryKey;
+          $("setupRecoveryCard").classList.remove("hidden");
+          return;
+        }
         location.reload();
       };
+
+      $("copySetupRecoveryBtn").onclick = () =>
+        void copyText($("setupRecoveryKeyBox").textContent || "", "Recovery key");
+      $("continueAfterSetupBtn").onclick = () => location.reload();
+
+      $("showRecoverBtn").onclick = () => {
+        $("loginCard").classList.add("hidden");
+        $("recoverCard").classList.remove("hidden");
+        $("recoverFormWrap").classList.remove("hidden");
+        $("recoverSuccessBox").classList.add("hidden");
+        $("recError").textContent = "";
+      };
+      $("backToLoginBtn").onclick = () => {
+        $("recoverCard").classList.add("hidden");
+        $("loginCard").classList.remove("hidden");
+      };
+      $("recDoneSignInBtn").onclick = () => {
+        $("recoverCard").classList.add("hidden");
+        $("loginCard").classList.remove("hidden");
+      };
+      $("copyRecFreshKeyBtn").onclick = () =>
+        void copyText($("recFreshKeyBox").textContent || "", "New recovery key");
+
+      $("recSubmitBtn").onclick = async () => {
+        $("recError").textContent = "";
+        const res = await fetch("/api/auth/recover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: $("recUsername").value.trim(),
+            recoveryKey: $("recKey").value.trim(),
+            newPassword: $("recNewPassword").value,
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || !d.ok) {
+          $("recError").textContent = d.error || "Recovery failed";
+          return;
+        }
+        $("recUsername").value = "";
+        $("recKey").value = "";
+        $("recNewPassword").value = "";
+        $("recoverFormWrap").classList.add("hidden");
+        $("recFreshKeyBox").textContent = d.recoveryKey || "";
+        $("recoverSuccessBox").classList.remove("hidden");
+      };
+
+      $("regenRecoveryBtn").onclick = async () => {
+        const res = await fetch("/api/auth/recovery-key/regenerate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ currentPassword: $("regenCurPwd").value }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || !d.ok) {
+          showToast(d.error || "Regeneration failed");
+          return;
+        }
+        $("regenCurPwd").value = "";
+        $("regenKeyBox").textContent = d.recoveryKey || "";
+        $("regenResultBox").classList.remove("hidden");
+        $("recoveryStatusPill").className = "pill pill-green";
+        $("recoveryStatusPill").textContent = "Configured ✓";
+        showToast("Recovery key regenerated ✓");
+      };
+      $("copyRegenKeyBtn").onclick = () =>
+        void copyText($("regenKeyBox").textContent || "", "Recovery key");
 
       $("loginSubmitBtn").onclick = async () => {
         $("loginError").textContent = "";

@@ -51,3 +51,22 @@ ClipDrop Server is pre-configured for Unraid's built-in **Tailscale** container 
    - ClipDrop automatically detects `X-Forwarded-Proto: https` and `X-Forwarded-Host`.
    - Session & device cookies automatically upgrade to `Secure`.
    - Pairing QR codes, Mobile PWA links (`/app`), and Apple Shortcut URLs automatically use your HTTPS Tailscale URL (or you can pin it explicitly via `CLIPDROP_PUBLIC_URL` or **Settings → Public URL**).
+
+---
+
+## Password Recovery (No SMTP Required)
+
+ClipDrop Server provides two safe, offline-friendly ways to recover access:
+
+1. **Admin One-Time Recovery Key (WebGUI):**
+   - During first-run setup, save the 24-character Recovery Key shown once (or regenerate it later in **Settings → Admin Recovery Key**).
+   - On the Login screen, click **Forgot password?**, enter your Admin username, Recovery Key, and new password. Active admin web sessions are immediately revoked and a fresh Recovery Key is issued.
+   - Standard users should ask their server admin to reset their password under **Admin → Users**.
+
+2. **Unraid Docker Console Fallback (`clipdrop-reset-password`):**
+   - If you also lost your Recovery Key, click the **ClipDrop-Server** container icon in Unraid → **Console**, and run:
+     ```bash
+     clipdrop-reset-password
+     ```
+   - Follow the prompts to pick a username and enter a new password. All `/media` files, users, and paired devices are preserved, and you can sign in immediately with no container restart required.
+

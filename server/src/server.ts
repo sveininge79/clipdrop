@@ -10,6 +10,7 @@ import {
   SESSION_COOKIE_NAME,
   buildCookieHeader,
   createSessionToken,
+  generateRecoveryKey,
   getClientIp,
   getPrimaryLanIpv4,
   isHttpsRequest,
@@ -74,6 +75,7 @@ export class ClipDropServer {
 
   private readonly pins = new Map<string, PairingPinEntry>();
   private readonly pairLimiter = new PairRateLimiter(5, 15 * 60_000);
+  private readonly recoverLimiter = new PairRateLimiter(5, 15 * 60_000);
   private readonly sockets = new Map<WebSocket, WsClientMeta>();
   private readonly startedAt = Date.now();
 
@@ -546,6 +548,8 @@ export class ClipDropServer {
         if (typeof body.serverName === "string" && body.serverName.trim()) {
           await this.store.updateSettings({ serverName: body.serverName.trim() });
         }
+        const recoveryKey = generateRecoveryKey();
+        await this.store.setRecoveryKey(recoveryKey);
         const sessionToken = createSessionToken(admin.id, this.store.getSessionSecret());
         const cookie = buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, {
           maxAgeSeconds: 30 * 24 * 3600,
@@ -554,7 +558,7 @@ export class ClipDropServer {
         sendJson(
           res,
           201,
-          { ok: true, user: this.store.toPublicUser(admin) },
+          { ok: true, user: this.store.toPublicUser(admin), recoveryKey },
           { "Set-Cookie": cookie },
         );
       } catch (err) {
@@ -623,6 +627,7 @@ export class ClipDropServer {
         publicOrigin: origin,
         user: this.store.toPublicUser(auth.user),
         device: auth.device ? this.store.toPublicDevice(auth.device) : null,
+        hasRecoveryKey: auth.user.role === "admin" ? this.store.hasRecoveryKey() : undefined,
         settings: this.store.getSettings(),
       });
       return;
@@ -645,6 +650,79 @@ export class ClipDropServer {
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "Failed" });
       }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/auth/recovery-key/regenerate") {
+      const admin = this.resolveSessionUser(req);
+      if (!admin || admin.role !== "admin") {
+        sendJson(res, 403, { ok: false, error: "Admin access required" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body || !verifyPassword(String(body.currentPassword || ""), admin.passwordHash)) {
+        sendJson(res, 400, { ok: false, error: "Current admin password is incorrect" });
+        return;
+      }
+      const freshKey = generateRecoveryKey();
+      await this.store.setRecoveryKey(freshKey);
+      sendJson(res, 200, { ok: true, recoveryKey: freshKey });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/auth/recover") {
+      const ip = getClientIp(req);
+      const limitState = this.recoverLimiter.isBlocked(ip);
+      if (limitState.blocked) {
+        sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            error: `Too many failed recovery attempts. Try again in ${limitState.retryAfterSec}s.`,
+          },
+          { "Retry-After": String(limitState.retryAfterSec) },
+        );
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const username = String(body.username || "").trim();
+      const recoveryKey = String(body.recoveryKey || "").trim();
+      const newPassword = String(body.newPassword || "");
+
+      if (newPassword.length < 6) {
+        sendJson(res, 400, { ok: false, error: "New password must be at least 6 characters" });
+        return;
+      }
+
+      const user = this.store.findUserByUsername(username);
+      if (!user || user.role !== "admin" || user.disabled || !this.store.verifyRecoveryKey(recoveryKey)) {
+        this.recoverLimiter.recordFailure(ip);
+        sendJson(res, 401, { ok: false, error: "Invalid admin username or recovery key" });
+        return;
+      }
+
+      this.recoverLimiter.clear(ip);
+      await this.store.updateUser(user.id, { password: newPassword });
+      await this.store.rotateSessionSecret();
+      const freshRecoveryKey = generateRecoveryKey();
+      await this.store.setRecoveryKey(freshRecoveryKey);
+
+      const clearSession = buildCookieHeader(SESSION_COOKIE_NAME, "", {
+        maxAgeSeconds: 0,
+        secure: isHttpsRequest(req),
+      });
+      sendJson(
+        res,
+        200,
+        { ok: true, recoveryKey: freshRecoveryKey },
+        { "Set-Cookie": clearSession },
+      );
       return;
     }
 

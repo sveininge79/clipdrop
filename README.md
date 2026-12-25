@@ -46,7 +46,7 @@ ClipDrop supports two flexible, 100% self-hosted architectures using the exact s
 - **Full Original Resolution (Zero Resizing):** Streams untouched originals (12MP/48MP photos, RAW, PDFs, ZIPs, up to configurable `250 MB+`) directly to disk.
 - **Integrated Full-Res Desktop Photo Editor:** Non-destructive vector annotations (Pen, Highlighter, Blur/Redact, Magnifier, Shapes, Text, Callout, Auto-Steps, CAD Dimension, Angle, Crop/Canvas) loaded directly from full-res original files.
 - **2-Step Apple Share Sheet Shortcut:** Share photos, screenshots, or files from anywhere in iOS using the Apple-signed [Send to ClipDrop Shortcut](https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618).
-- **Privacy First:** Zero hardcoded personal IPs, room tokens, or default passwords. Background Windows clipboard auto-sync is **OFF by default** (opt-in only).
+- **Privacy First & Zero-SMTP Password Recovery:** Zero hardcoded personal IPs, room tokens, or default passwords. Background Windows clipboard auto-sync is **OFF by default** (opt-in only). Standalone server includes a one-time Admin Recovery Key (stored only as a salted `scrypt` hash) plus a built-in container CLI (`clipdrop-reset-password`) for emergency resets.
 - **Persistent Online / Asleep Devices & Disk-Level Delete Sync:** Paired devices remain visible even when sleeping; deleting an item removes it across connected clients and physically frees disk space.
 
 ---
