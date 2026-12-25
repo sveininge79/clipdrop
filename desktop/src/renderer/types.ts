@@ -64,6 +64,8 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
+  targetDeviceIds?: string[] | null;
+  targetDeviceNames?: string[];
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;
@@ -184,7 +186,7 @@ export interface ClipDropApi {
     name: string,
     type: "iphone" | "desktop" | "android" | "browser" | "shortcut",
   ) => Promise<RemoteAddDeviceResult>;
-  sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
+  sendClipboard: (targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
@@ -210,12 +212,13 @@ export interface ClipDropApi {
   togglePinHistory: (dropId: string) => Promise<AppSnapshot>;
   pickAndSendFiles: (
     kind?: "photos" | "files",
+    targetDeviceIds?: string[] | null,
   ) => Promise<{ ok: boolean; canceled?: boolean; sentCount: number; error?: string }>;
-  sendText: (text: string) => Promise<{ ok: boolean; error?: string }>;
+  sendText: (text: string, targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; error?: string }>;
   getPendingToast: () => Promise<DropToastPayload | null>;
   dismissToast: () => Promise<{ ok: boolean }>;
   onToastShow: (listener: (payload: DropToastPayload) => void) => () => void;
-  sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
+  sendFiles: (filePaths: string[], targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   getHistoryImageBytes: (

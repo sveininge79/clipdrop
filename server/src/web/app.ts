@@ -607,7 +607,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       </div>
 
       <input id="photoPicker" type="file" accept="image/*" multiple class="hidden" />
-      <input id="filePicker" type="file" multiple class="hidden" />
+      <input id="filePicker" type="file" accept="*/*" multiple class="hidden" />
+
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <div class="muted" style="font-size:11.5px; font-weight:600;">Send to:</div>
+        <div id="sendTargetChips" class="filter-pills"></div>
+      </div>
 
       <button id="pasteImageTile" class="sheet-tile-primary" type="button">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -831,6 +836,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       let items = [];
       let devices = [];
       let activeFilter = "all";
+      let selectedTargetIds = new Set(); // empty = All Devices
       let feedViewMode = "list";
       try {
         const savedView = localStorage.getItem("clipdrop_feed_view");
@@ -1091,7 +1097,46 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         if (name === "devices") { void loadDevices(); void refreshPushUi(); }
       }
 
+      function isHeicItem(it) {
+        const m = String(it?.mimeType || "").toLowerCase();
+        const f = String(it?.filename || "").toLowerCase();
+        return m.includes("heic") || m.includes("heif") || f.endsWith(".heic") || f.endsWith(".heif");
+      }
+
+      function renderSendTargetChips() {
+        const wrap = $("sendTargetChips");
+        if (!wrap) return;
+        wrap.innerHTML = "";
+        const selfId = me?.device?.id || "";
+        const others = (devices || []).filter((d) => d.id !== selfId);
+
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "filter-pill" + (selectedTargetIds.size === 0 ? " active" : "");
+        allBtn.textContent = (selectedTargetIds.size === 0 ? "✓ " : "") + "All";
+        allBtn.onclick = () => {
+          selectedTargetIds.clear();
+          renderSendTargetChips();
+        };
+        wrap.appendChild(allBtn);
+
+        for (const d of others) {
+          const isChecked = selectedTargetIds.has(d.id);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "filter-pill" + (isChecked ? " active" : "");
+          btn.textContent = (isChecked ? "✓ " : "") + d.name;
+          btn.onclick = () => {
+            if (selectedTargetIds.has(d.id)) selectedTargetIds.delete(d.id);
+            else selectedTargetIds.add(d.id);
+            renderSendTargetChips();
+          };
+          wrap.appendChild(btn);
+        }
+      }
+
       function openSendSheet() {
+        renderSendTargetChips();
         $("sendSheetBackdrop").classList.remove("hidden");
       }
       function closeSendSheet() {
@@ -1303,14 +1348,29 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               row.appendChild(cb);
             }
 
-            if (it.kind === "image") {
+            if (it.kind === "image" && !isHeicItem(it)) {
               const img = document.createElement("img");
               img.className = "list-thumb";
               img.loading = "lazy";
               img.src = it.thumbUrl || it.fileUrl;
               img.alt = it.filename;
+              img.onerror = () => {
+                const ph = document.createElement("div");
+                ph.className = "list-badge";
+                ph.style.cssText = "font-size:10px; font-weight:700;";
+                ph.textContent = "IMG";
+                ph.onclick = () => void openFileViewer(it);
+                img.replaceWith(ph);
+              };
               img.onclick = () => openPhotoViewer(it.id);
               row.appendChild(img);
+            } else if (it.kind === "image" && isHeicItem(it)) {
+              const badge = document.createElement("div");
+              badge.className = "list-badge";
+              badge.style.cssText = "font-size:10px; font-weight:700; color:#38bdf8;";
+              badge.textContent = "HEIC";
+              badge.onclick = () => void openFileViewer(it);
+              row.appendChild(badge);
             } else if (extUrl) {
               const badge = document.createElement("a");
               badge.className = "list-badge";
@@ -1339,8 +1399,8 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             } else {
               mainEl = document.createElement("div");
               mainEl.className = "list-main";
-              if (it.kind === "image") mainEl.onclick = () => openPhotoViewer(it.id);
-              else if (it.kind === "file") mainEl.onclick = () => void openFileViewer(it);
+              if (it.kind === "image" && !isHeicItem(it)) mainEl.onclick = () => openPhotoViewer(it.id);
+              else if (it.kind === "file" || isHeicItem(it)) mainEl.onclick = () => void openFileViewer(it);
             }
 
             const titleEl = document.createElement("div");
@@ -1387,14 +1447,30 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               div.textContent = it.textContent || it.filename;
               card.appendChild(div);
             }
-          } else if (it.kind === "image") {
+          } else if (it.kind === "image" && !isHeicItem(it)) {
             const img = document.createElement("img");
             img.className = "item-thumb";
             img.loading = "lazy";
             img.src = it.thumbUrl || it.fileUrl;
             img.alt = it.filename;
+            img.onerror = () => {
+              const box = document.createElement("div");
+              box.className = "item-file";
+              box.innerHTML = '<span class="pill" style="color:#38bdf8; border-color:rgba(56,189,248,0.45);">HEIC · Full Original</span><span class="muted"></span>';
+              box.querySelector(".muted").textContent = formatBytes(it.byteLength);
+              box.onclick = () => void openFileViewer(it);
+              img.replaceWith(box);
+            };
             img.onclick = () => openPhotoViewer(it.id);
             card.appendChild(img);
+          } else if (it.kind === "image" && isHeicItem(it)) {
+            const box = document.createElement("div");
+            box.className = "item-file";
+            box.innerHTML = '<span class="pill" style="color:#38bdf8; border-color:rgba(56,189,248,0.45);">HEIC · Full Original</span><strong style="font-size:12px; word-break:break-all;"></strong><span class="muted"></span>';
+            box.querySelector("strong").textContent = it.filename;
+            box.querySelector(".muted").textContent = formatBytes(it.byteLength);
+            box.onclick = () => void openFileViewer(it);
+            card.appendChild(box);
           } else {
             const box = document.createElement("div");
             box.className = "item-file";
@@ -1762,6 +1838,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         closeSendSheet();
         switchTab("feed");
         $("uploadStatus").classList.remove("hidden");
+        const targetsArr = Array.from(selectedTargetIds);
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
           $("uploadStatus").textContent = "Uploading " + f.name + " (" + (i + 1) + "/" + files.length + ")…";
@@ -1769,9 +1846,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           const fd = new FormData();
           fd.append("file", f, f.name);
           if (thumb) fd.append("thumbnail", thumb, "thumb.jpg");
+          if (targetsArr.length > 0) fd.append("targetDeviceIds", JSON.stringify(targetsArr));
+          const headers = { "X-Transfer-Id": "pwa_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) };
+          if (targetsArr.length > 0) headers["X-Target-Device-Ids"] = targetsArr.join(",");
           const res = await fetch("/api/upload", {
             method: "POST",
-            headers: { "X-Transfer-Id": "pwa_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) },
+            headers,
             body: fd,
           });
           const data = await res.json().catch(() => ({}));
@@ -1788,10 +1868,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       async function sendTextValue(val) {
         const text = (val || "").trim();
         if (!text) return;
+        const targetsArr = Array.from(selectedTargetIds);
+        const payload = targetsArr.length > 0 ? { text, targetDeviceIds: targetsArr } : { text };
         const res = await fetch("/api/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify(payload),
         });
         if (res.ok) {
           $("textInput").value = "";

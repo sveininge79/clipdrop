@@ -69,6 +69,8 @@ export interface DropHistoryItem {
   sha256: string;
   fromDeviceName: string;
   source: "mobile" | "desktop" | "shortcut";
+  targetDeviceIds?: string[] | null;
+  targetDeviceNames?: string[];
   pinned?: boolean;
   createdAt: number;
   savedPath?: string;

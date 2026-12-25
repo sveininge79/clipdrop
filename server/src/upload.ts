@@ -8,6 +8,7 @@ export interface StreamedUploadResult {
   filename?: string;
   mimeType?: string;
   transferId?: string;
+  targetDeviceIdsRaw?: string;
   thumbBytes?: Buffer;
 }
 
@@ -118,6 +119,7 @@ export function streamMultipartToDisk(
     let filename: string | undefined;
     let mimeType: string | undefined;
     let transferId: string | undefined;
+    let targetDeviceIdsRaw: string | undefined;
 
     const fail = (err: Error) => {
       if (settled) return;
@@ -181,7 +183,7 @@ export function streamMultipartToDisk(
             mimeType = ctMatch ? ctMatch[1].trim() : undefined;
             fileWritten = true;
             state = "file";
-          } else if (currentFieldName === "transferId") {
+          } else if (currentFieldName === "transferId" || currentFieldName === "targetDeviceIds") {
             fieldChunks = [];
             state = "field";
           } else {
@@ -205,6 +207,7 @@ export function streamMultipartToDisk(
               fieldChunks.push(Buffer.from(slice));
               const val = Buffer.concat(fieldChunks).toString("utf8").trim();
               if (currentFieldName === "transferId" && val) transferId = val;
+              else if (currentFieldName === "targetDeviceIds" && val) targetDeviceIdsRaw = val;
             }
             pending = pending.subarray(idx + crlfDashBoundary.length);
             if (pending[0] === 0x2d && pending[1] === 0x2d) {
@@ -263,6 +266,7 @@ export function streamMultipartToDisk(
         filename,
         mimeType,
         transferId,
+        targetDeviceIdsRaw,
         thumbBytes: thumbChunks.length > 0 ? Buffer.concat(thumbChunks) : undefined,
       });
     });
@@ -292,8 +296,11 @@ export function sniffMimeFromFileHead(filePath: string): string | null {
     if (bytesRead >= 5 && head.subarray(0, 5).toString("ascii") === "%PDF-") return "application/pdf";
     if (bytesRead >= 12 && head.subarray(4, 8).toString("ascii") === "ftyp") {
       const brand = head.subarray(8, 12).toString("ascii").toLowerCase();
-      if (brand === "heic" || brand === "heix" || brand === "mif1" || brand === "hevc") {
+      if (brand === "heic" || brand === "heix" || brand === "hevc" || brand === "hevx") {
         return "image/heic";
+      }
+      if (brand === "mif1" || brand === "msf1" || brand === "heif") {
+        return "image/heif";
       }
     }
     return null;
@@ -316,7 +323,8 @@ export function guessMimeFromFilename(filename?: string): string {
   if (ext === "png") return "image/png";
   if (ext === "webp") return "image/webp";
   if (ext === "gif") return "image/gif";
-  if (ext === "heic" || ext === "heif") return "image/heic";
+  if (ext === "heic") return "image/heic";
+  if (ext === "heif") return "image/heif";
   if (ext === "pdf") return "application/pdf";
   if (ext === "txt" || ext === "md") return "text/plain";
   return "application/octet-stream";
@@ -328,7 +336,8 @@ export function extFromMime(mimeType: string): string {
   if (lower.includes("png")) return ".png";
   if (lower.includes("webp")) return ".webp";
   if (lower.includes("gif")) return ".gif";
-  if (lower.includes("heic") || lower.includes("heif")) return ".heic";
+  if (lower.includes("heic")) return ".heic";
+  if (lower.includes("heif")) return ".heif";
   if (lower.includes("pdf")) return ".pdf";
   return ".bin";
 }

@@ -298,11 +298,17 @@ export class ServerStore {
   getPushTargetsForUser(
     userId: string,
     excludeDeviceId?: string,
+    targetDeviceIds?: string[] | null,
   ): Array<{ deviceId: string; subscription: PushSubscriptionRecord }> {
+    const allowedSet =
+      Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0
+        ? new Set(targetDeviceIds)
+        : null;
     const out: Array<{ deviceId: string; subscription: PushSubscriptionRecord }> = [];
     for (const d of this.state.devices) {
       if (d.userId !== userId || d.revokedAt) continue;
       if (excludeDeviceId && d.id === excludeDeviceId) continue;
+      if (allowedSet && !allowedSet.has(d.id)) continue;
       if (d.pushSubscription?.endpoint && d.pushSubscription?.keys?.p256dh && d.pushSubscription?.keys?.auth) {
         out.push({ deviceId: d.id, subscription: d.pushSubscription });
       }
@@ -615,15 +621,25 @@ export class ServerStore {
     return maxSeq;
   }
 
-  getActiveItemIdsForUser(userId: string): string[] {
-    return this.state.history.filter((h) => h.userId === userId).map((h) => h.id);
+  isItemVisibleToDevice(item: HistoryItemRecord, deviceId?: string | null): boolean {
+    if (!item.targetDeviceIds || item.targetDeviceIds.length === 0) return true;
+    if (!deviceId) return true;
+    return item.fromDeviceId === deviceId || item.targetDeviceIds.includes(deviceId);
+  }
+
+  getActiveItemIdsForUser(userId: string, deviceId?: string | null): string[] {
+    return this.state.history
+      .filter((h) => h.userId === userId && this.isItemVisibleToDevice(h, deviceId))
+      .map((h) => h.id);
   }
 
   getHistoryForUser(
     userId: string,
-    opts?: { since?: number; sinceSeq?: number; limit?: number },
+    opts?: { since?: number; sinceSeq?: number; limit?: number; deviceId?: string | null },
   ): HistoryItemRecord[] {
-    let items = this.state.history.filter((h) => h.userId === userId);
+    let items = this.state.history.filter(
+      (h) => h.userId === userId && this.isItemVisibleToDevice(h, opts?.deviceId),
+    );
     if (opts?.sinceSeq !== undefined && Number.isFinite(opts.sinceSeq) && opts.sinceSeq >= 0) {
       items = items.filter((h) => (h.seq || 0) > opts.sinceSeq!);
       items.sort((a, b) => (a.seq || 0) - (b.seq || 0));
@@ -646,6 +662,7 @@ export class ServerStore {
     const safeLastSeq = Number.isFinite(lastSeq) && lastSeq >= 0 ? lastSeq : 0;
     const missed = this.state.history.filter((h) => {
       if (h.userId !== userId) return false;
+      if (!this.isItemVisibleToDevice(h, deviceId)) return false;
       if (deviceId && h.fromDeviceId === deviceId) return false;
       const beyondSeq = (h.seq || 0) > safeLastSeq;
       const notDelivered = Boolean(deviceId && !h.deliveredDeviceIds?.includes(deviceId));
@@ -707,6 +724,8 @@ export class ServerStore {
         typeof item.textContent === "string" ? item.textContent.slice(0, 65536) : undefined,
       fromDeviceId: item.fromDeviceId,
       fromDeviceName: item.fromDeviceName,
+      targetDeviceIds: item.targetDeviceIds && item.targetDeviceIds.length > 0 ? [...item.targetDeviceIds] : null,
+      targetDeviceNames: item.targetDeviceNames && item.targetDeviceNames.length > 0 ? [...item.targetDeviceNames] : [],
       fileUrl: item.kind === "text" ? "" : `/api/files/${encodeURIComponent(item.id)}`,
       thumbUrl: item.thumbRelPath
         ? `/api/thumbs/${encodeURIComponent(item.id)}`

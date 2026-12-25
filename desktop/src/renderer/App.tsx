@@ -15,14 +15,45 @@ type AppView = "feed" | "editor" | "settings";
 type DirectionFilter = "all" | "sent" | "received";
 type KindFilter = "all" | "photos" | "files" | "text" | "pinned";
 
-function isHttpUrl(str?: string): boolean {
-  if (!str) return false;
-  try {
-    const u = new URL(str.trim());
-    return u.protocol === "http:" || u.protocol === "https:";
-  } catch {
-    return false;
+function normalizeExternalUrl(str?: string): string | null {
+  const text = (str || "").trim();
+  if (!text || /\s/.test(text) || text.length > 2048) return null;
+  if (/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(text)) {
+    try {
+      const u = new URL(text);
+      if (u.protocol === "http:" || u.protocol === "https:") return u.toString();
+    } catch {
+      return null;
+    }
   }
+  if (
+    /^(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,24}(?::\d{1,5})?(?:\/[^\s]*)?$/i.test(
+      text,
+    )
+  ) {
+    try {
+      return new URL(`https://${text}`).toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isHttpUrl(str?: string): boolean {
+  return Boolean(normalizeExternalUrl(str));
+}
+
+function isHeicItem(item: DropHistoryItem): boolean {
+  const m = (item.mimeType || "").toLowerCase();
+  const f = (item.filename || "").toLowerCase();
+  return m.includes("heic") || m.includes("heif") || f.endsWith(".heic") || f.endsWith(".heif");
+}
+
+function isPdfItem(item: DropHistoryItem): boolean {
+  const m = (item.mimeType || "").toLowerCase();
+  const f = (item.filename || "").toLowerCase();
+  return m === "application/pdf" || f.endsWith(".pdf");
 }
 
 function formatBytes(bytes: number): string {
@@ -75,18 +106,28 @@ export function App() {
 
   // Feed filters & selection
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("all");
+  const [sendTargetIds, setSendTargetIds] = useState<Set<string>>(() => new Set()); // empty = All Devices
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [dirFilter, setDirFilter] = useState<DirectionFilter>("all");
+  const [feedViewMode, setFeedViewMode] = useState<"list" | "grid">(() => {
+    try {
+      return localStorage.getItem("clipdrop_desktop_feed_view") === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedItemId, setSelectedItemId] = useState<string>("");
   const [inspectorImgSrc, setInspectorImgSrc] = useState<string | null>(null);
   const [inspectorImgFailed, setInspectorImgFailed] = useState(false);
+  const [inspectorNaturalDims, setInspectorNaturalDims] = useState<{ w: number; h: number } | null>(null);
   const [inspectorRetryTick, setInspectorRetryTick] = useState(0);
 
-  // Multi-select & safer Clear confirmation state
+  // Multi-select & bulk delete confirmation modal state
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [protectPinnedInBulk, setProtectPinnedInBulk] = useState(true);
 
   // Compose state
   const [composeText, setComposeText] = useState("");
@@ -314,8 +355,9 @@ export function App() {
     let active = true;
     let createdBlobUrl: string | null = null;
     setInspectorImgFailed(false);
+    setInspectorNaturalDims(null);
 
-    if (!selectedItem || selectedItem.kind === "text" || selectedItem.kind === "file") {
+    if (!selectedItem || selectedItem.kind === "text" || selectedItem.kind === "file" || isHeicItem(selectedItem)) {
       setInspectorImgSrc(null);
       return;
     }
@@ -378,6 +420,15 @@ export function App() {
 
   const localOnline = snapshot.serverRunning && Boolean(snapshot.localUrl);
   const activeServerUrl = snapshot.pairing.activeBaseUrl || snapshot.localUrl;
+  const activeTargetIds: string[] | null =
+    sendTargetIds.size > 0 ? Array.from(sendTargetIds) : null;
+  const activeTargetSummary = (() => {
+    if (sendTargetIds.size === 0) return "All Devices";
+    const names = devices
+      .filter((d) => sendTargetIds.has(d.deviceId))
+      .map((d) => d.deviceName);
+    return names.length > 0 ? names.join(", ") : "All Devices";
+  })();
 
   const handleFileDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -397,12 +448,12 @@ export function App() {
       showToast("Could not read dropped file path");
       return;
     }
-    const res = await window.clipdrop.sendFiles(paths);
+    const res = await window.clipdrop.sendFiles(paths, activeTargetIds);
     showToast(
       res.ok
         ? res.sentCount === 1
-          ? "Sent 1 file ✓"
-          : `Sent ${res.sentCount} files ✓`
+          ? `Sent 1 file to ${activeTargetSummary} ✓`
+          : `Sent ${res.sentCount} files to ${activeTargetSummary} ✓`
         : res.error || "Send failed",
     );
   };
@@ -411,8 +462,8 @@ export function App() {
     if (!composeText.trim()) return;
     const val = composeText;
     setComposeText("");
-    const res = await window.clipdrop.sendText(val);
-    showToast(res.ok ? "Text sent to devices ✓" : res.error || "Send failed");
+    const res = await window.clipdrop.sendText(val, activeTargetIds);
+    showToast(res.ok ? `Sent to ${activeTargetSummary} ✓` : res.error || "Send failed");
   };
 
   const handleGeneratePin = async () => {
@@ -669,9 +720,13 @@ export function App() {
               <button
                 className="btn btn-primary"
                 onClick={async () => {
-                  const res = await window.clipdrop.pickAndSendFiles("files");
+                  const res = await window.clipdrop.pickAndSendFiles("files", activeTargetIds);
                   if (!res.canceled) {
-                    showToast(res.ok ? `Sent ${res.sentCount} item(s) ✓` : res.error || "Send failed");
+                    showToast(
+                      res.ok
+                        ? `Sent ${res.sentCount} item(s) to ${activeTargetSummary} ✓`
+                        : res.error || "Send failed",
+                    );
                   }
                 }}
                 style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
@@ -752,6 +807,14 @@ export function App() {
                     onClick={() => setSelectedDeviceId("all")}
                   >
                     <span className="cc-nav-left">
+                      <input
+                        type="checkbox"
+                        checked={sendTargetIds.size === 0}
+                        title="Send to All Devices"
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => setSendTargetIds(new Set())}
+                        style={{ accentColor: "var(--accent)", cursor: "pointer", margin: 0 }}
+                      />
                       <span className="cc-dot cc-dot-online" />
                       <span className="cc-nav-label">All Devices</span>
                     </span>
@@ -759,20 +822,39 @@ export function App() {
                   </button>
                   {devices.map((dev) => {
                     const isOnline = dev.online !== false;
+                    const isSelfPc = dev.deviceId === config.deviceId;
+                    const isTargeted = sendTargetIds.has(dev.deviceId);
                     return (
                       <button
                         key={dev.deviceId}
                         type="button"
                         className={`cc-nav-item ${selectedDeviceId === dev.deviceId ? "active" : ""}`}
                         onClick={() => setSelectedDeviceId(dev.deviceId)}
-                        title={`${dev.deviceName} (${isOnline ? "Online" : "Asleep"})`}
+                        title={`${dev.deviceName} (${isOnline ? "Online" : "Asleep"}) — click row to filter, check box to target sends`}
                       >
                         <span className="cc-nav-left">
+                          {!isSelfPc && (
+                            <input
+                              type="checkbox"
+                              checked={isTargeted}
+                              title={`Send to ${dev.deviceName}`}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => {
+                                setSendTargetIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(dev.deviceId)) next.delete(dev.deviceId);
+                                  else next.add(dev.deviceId);
+                                  return next;
+                                });
+                              }}
+                              style={{ accentColor: "var(--accent)", cursor: "pointer", margin: 0 }}
+                            />
+                          )}
                           <span className={`cc-dot ${isOnline ? "cc-dot-online" : "cc-dot-offline"}`} />
                           <DeviceSvg role={dev.role} name={dev.deviceName} />
                           <span className="cc-nav-label">{dev.deviceName}</span>
                         </span>
-                        {dev.deviceId === config.deviceId && <span className="cc-nav-badge">PC</span>}
+                        {isSelfPc && <span className="cc-nav-badge">PC</span>}
                       </button>
                     );
                   })}
@@ -898,89 +980,56 @@ export function App() {
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 26, height: 26 }}
+                    title={feedViewMode === "list" ? "Switch to Boxes (Grid) View" : "Switch to List View"}
+                    onClick={() => {
+                      const next = feedViewMode === "list" ? "grid" : "list";
+                      setFeedViewMode(next);
+                      try {
+                        localStorage.setItem("clipdrop_desktop_feed_view", next);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {feedViewMode === "list" ? (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <rect x="3" y="3" width="7" height="7" rx="1" />
+                        <rect x="14" y="3" width="7" height="7" rx="1" />
+                        <rect x="3" y="14" width="7" height="7" rx="1" />
+                        <rect x="14" y="14" width="7" height="7" rx="1" />
+                      </svg>
+                    ) : (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <line x1="8" y1="6" x2="21" y2="6" />
+                        <line x1="8" y1="12" x2="21" y2="12" />
+                        <line x1="8" y1="18" x2="21" y2="18" />
+                        <circle cx="4" cy="6" r="1" />
+                        <circle cx="4" cy="12" r="1" />
+                        <circle cx="4" cy="18" r="1" />
+                      </svg>
+                    )}
+                  </button>
                   {history.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        className={`btn ${selectMode ? "btn-primary" : "btn-secondary"}`}
-                        style={{ padding: "3px 9px", fontSize: 11.5 }}
-                        onClick={() => {
-                          setSelectMode((m) => {
-                            if (m) setSelectedIds(new Set());
-                            return !m;
-                          });
-                          setClearConfirmOpen(false);
-                        }}
-                      >
-                        {selectMode ? "Done" : "Select"}
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => {
-                          setSelectMode(false);
-                          setSelectedIds(new Set());
-                          setClearConfirmOpen((v) => !v);
-                        }}
-                        title="Clear unpinned history (asks for confirmation)"
-                      >
-                        Clear
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className={`btn ${selectMode ? "btn-primary" : "btn-secondary"}`}
+                      style={{ padding: "3px 9px", fontSize: 11.5 }}
+                      onClick={() => {
+                        setSelectMode((m) => {
+                          if (m) setSelectedIds(new Set());
+                          return !m;
+                        });
+                      }}
+                    >
+                      {selectMode ? "Done" : "Select"}
+                    </button>
                   )}
                 </div>
               </div>
-
-              {/* Safer Clear Confirmation Bar */}
-              {clearConfirmOpen && (() => {
-                const unpinnedCount = history.filter((h) => !h.pinned).length;
-                return (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      padding: "8px 12px",
-                      borderRadius: 10,
-                      background: "rgba(248, 113, 113, 0.10)",
-                      border: "1px solid rgba(248, 113, 113, 0.35)",
-                      fontSize: 12,
-                    }}
-                  >
-                    <span style={{ color: "#fecaca" }}>
-                      {unpinnedCount > 0
-                        ? `Remove ${unpinnedCount} unpinned item(s)?${counts.pinned > 0 ? ` (${counts.pinned} pinned kept)` : ""}`
-                        : "All items are pinned — nothing to clear."}
-                    </span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      {unpinnedCount > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          style={{ padding: "4px 10px", fontSize: 11.5 }}
-                          onClick={async () => {
-                            const updated = await window.clipdrop.clearHistory();
-                            setSnapshot(updated);
-                            setClearConfirmOpen(false);
-                            showToast(`Cleared ${unpinnedCount} unpinned item(s)`);
-                          }}
-                        >
-                          Clear Unpinned ({unpinnedCount})
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{ padding: "4px 10px", fontSize: 11.5 }}
-                        onClick={() => setClearConfirmOpen(false)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
 
               {/* Multi-Select Action Bar */}
               {selectMode && (
@@ -1010,9 +1059,19 @@ export function App() {
                       type="button"
                       className="btn btn-secondary"
                       style={{ padding: "4px 9px", fontSize: 11.5 }}
+                      onClick={() =>
+                        setSelectedIds(new Set(filteredHistory.filter((h) => !h.pinned).map((h) => h.id)))
+                      }
+                    >
+                      Select Unpinned
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 9px", fontSize: 11.5 }}
                       onClick={() => setSelectedIds(new Set())}
                     >
-                      Clear Selection
+                      Deselect
                     </button>
                   </div>
                   <div style={{ display: "flex", gap: 6 }}>
@@ -1021,13 +1080,9 @@ export function App() {
                       className="btn btn-danger"
                       style={{ padding: "4px 10px", fontSize: 11.5 }}
                       disabled={selectedIds.size === 0}
-                      onClick={async () => {
-                        const ids = Array.from(selectedIds);
-                        const updated = await window.clipdrop.deleteHistoryItems(ids);
-                        setSnapshot(updated);
-                        setSelectedIds(new Set());
-                        setSelectMode(false);
-                        showToast(`Deleted ${ids.length} item(s)`);
+                      onClick={() => {
+                        setProtectPinnedInBulk(true);
+                        setBulkDeleteModalOpen(true);
                       }}
                     >
                       Delete Selected ({selectedIds.size})
@@ -1050,17 +1105,26 @@ export function App() {
               {/* Compact Compose Area */}
               <div className={`cc-compose ${isDragOver ? "dragover" : ""}`}>
                 <div className="cc-compose-row">
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    Drop files, paste image, or type text to send…
-                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span className="pill pill-blue" style={{ fontSize: 11 }}>
+                      Sending to: {activeTargetSummary}
+                    </span>
+                    <span className="muted" style={{ fontSize: 11.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      Drop files, paste, or type…
+                    </span>
+                  </div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
                       className="btn btn-secondary"
                       style={{ padding: "5px 9px", fontSize: 11.5 }}
                       onClick={async () => {
-                        const res = await window.clipdrop.pickAndSendFiles("photos");
+                        const res = await window.clipdrop.pickAndSendFiles("photos", activeTargetIds);
                         if (!res.canceled) {
-                          showToast(res.ok ? `Sent ${res.sentCount} photo(s) ✓` : res.error || "Send failed");
+                          showToast(
+                            res.ok
+                              ? `Sent ${res.sentCount} photo(s) to ${activeTargetSummary} ✓`
+                              : res.error || "Send failed",
+                          );
                         }
                       }}
                     >
@@ -1070,12 +1134,12 @@ export function App() {
                       className="btn btn-secondary"
                       style={{ padding: "5px 9px", fontSize: 11.5 }}
                       onClick={async () => {
-                        const res = await window.clipdrop.sendClipboard();
+                        const res = await window.clipdrop.sendClipboard(activeTargetIds);
                         showToast(
                           res.ok
                             ? res.kind === "text"
-                              ? "Sent clipboard text ✓"
-                              : "Sent clipboard image ✓"
+                              ? `Sent clipboard text to ${activeTargetSummary} ✓`
+                              : `Sent clipboard image to ${activeTargetSummary} ✓`
                             : res.error || "Clipboard empty",
                         );
                       }}
@@ -1086,9 +1150,13 @@ export function App() {
                       className="btn btn-secondary"
                       style={{ padding: "5px 9px", fontSize: 11.5 }}
                       onClick={async () => {
-                        const res = await window.clipdrop.pickAndSendFiles("files");
+                        const res = await window.clipdrop.pickAndSendFiles("files", activeTargetIds);
                         if (!res.canceled) {
-                          showToast(res.ok ? `Sent ${res.sentCount} file(s) ✓` : res.error || "Send failed");
+                          showToast(
+                            res.ok
+                              ? `Sent ${res.sentCount} file(s) to ${activeTargetSummary} ✓`
+                              : res.error || "Send failed",
+                          );
                         }
                       }}
                     >
@@ -1127,10 +1195,17 @@ export function App() {
                 )}
               </div>
 
-              {/* Scrollable Transfer Cards */}
-              <div className="cc-feed-list">
+              {/* Scrollable Transfer Cards (List or 2-Col Boxes Grid) */}
+              <div
+                className="cc-feed-list"
+                style={
+                  feedViewMode === "grid"
+                    ? { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", alignContent: "start", gap: 10 }
+                    : undefined
+                }
+              >
                 {filteredHistory.length === 0 ? (
-                  <div className="empty-state" style={{ marginTop: 32 }}>
+                  <div className="empty-state" style={{ marginTop: 32, gridColumn: "1 / -1" }}>
                     <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>No matching transfers</div>
                     <p className="muted">
                       Drop a file above, press <code>Win+Shift+S</code>, or send a photo from your phone.
@@ -1141,11 +1216,26 @@ export function App() {
                     const isSelected = selectedItem?.id === item.id;
                     const isText = item.kind === "text";
                     const isFile = item.kind === "file";
-                    const transportLabel = "Local Wi-Fi";
+                    const extUrl = isText ? normalizeExternalUrl(item.textContent) : null;
+                    const heic = isHeicItem(item);
+                    const pdf = isPdfItem(item);
+                    const targetLabel =
+                      item.targetDeviceNames && item.targetDeviceNames.length > 0
+                        ? item.targetDeviceNames.join(", ")
+                        : item.source === "desktop"
+                          ? "All Devices"
+                          : config.deviceName;
                     return (
                       <div
                         key={item.id}
                         className={`cc-transfer-card ${isSelected || (selectMode && selectedIds.has(item.id)) ? "selected" : ""}`}
+                        style={
+                          feedViewMode === "grid"
+                            ? { flexDirection: "column", alignItems: "stretch", padding: 0, overflow: "hidden", gap: 0 }
+                            : item.pinned
+                              ? { borderColor: "rgba(251, 191, 36, 0.35)" }
+                              : undefined
+                        }
                         onClick={() => {
                           if (selectMode) {
                             setSelectedIds((prev) => {
@@ -1156,10 +1246,13 @@ export function App() {
                             });
                           } else {
                             setSelectedItemId(item.id);
+                            if (extUrl) {
+                              void window.clipdrop.openExternal(extUrl);
+                            }
                           }
                         }}
                         onDoubleClick={() => {
-                          if (!selectMode && !isText && !isFile) void openPhotoInEditor(item);
+                          if (!selectMode && !isText && !isFile && !heic) void openPhotoInEditor(item);
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -1179,90 +1272,180 @@ export function App() {
                                 return next;
                               });
                             }}
-                            style={{ width: 16, height: 16, accentColor: "var(--accent)", cursor: "pointer", flexShrink: 0 }}
+                            style={
+                              feedViewMode === "grid"
+                                ? { position: "absolute", top: 8, left: 8, zIndex: 3, width: 16, height: 16, accentColor: "var(--accent)", cursor: "pointer" }
+                                : { width: 16, height: 16, accentColor: "var(--accent)", cursor: "pointer", flexShrink: 0 }
+                            }
                           />
                         )}
-                        {isText ? (
-                          <div className="cc-transfer-iconbox">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              {isHttpUrl(item.textContent) ? (
-                                <>
-                                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                                </>
-                              ) : (
-                                <>
-                                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                  <polyline points="14 2 14 8 20 8" />
-                                  <line x1="16" y1="13" x2="8" y2="13" />
-                                  <line x1="16" y1="17" x2="8" y2="17" />
-                                </>
-                              )}
-                            </svg>
-                          </div>
-                        ) : isFile ? (
-                          <div className="cc-transfer-iconbox">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                              <polyline points="14 2 14 8 20 8" />
-                            </svg>
-                          </div>
-                        ) : (
-                          <img src={item.thumbnailDataUrl} alt={item.filename} className="cc-transfer-thumb" />
-                        )}
 
-                        <div style={{ flex: 1, minWidth: 0 }}>
+                        {isText ? (
                           <div
-                            style={{
-                              fontWeight: 600,
-                              fontSize: 13,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 6,
-                            }}
+                            className="cc-transfer-iconbox"
+                            style={
+                              feedViewMode === "grid"
+                                ? { width: "100%", height: 116, borderRadius: 0, padding: 10, justifyContent: "flex-start", alignItems: "flex-start", overflow: "hidden" }
+                                : undefined
+                            }
                           >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {isText ? item.textContent || item.filename : item.filename}
-                            </span>
-                            {item.pinned && (
-                              <span style={{ color: "var(--amber)", fontSize: 11 }} title="Pinned favorite">
-                                ★
+                            {feedViewMode === "grid" ? (
+                              <span style={{ fontSize: 12, color: extUrl ? "#7dd3fc" : "#e2e8f0", wordBreak: "break-word", lineHeight: 1.4 }}>
+                                {(item.textContent || item.filename).slice(0, 140)}
+                                {extUrl ? " ↗" : ""}
                               </span>
+                            ) : (
+                              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke={extUrl ? "#38bdf8" : "currentColor"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                {extUrl ? (
+                                  <>
+                                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                                    <polyline points="15 3 21 3 21 9" />
+                                    <line x1="10" y1="14" x2="21" y2="3" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                    <polyline points="14 2 14 8 20 8" />
+                                    <line x1="16" y1="13" x2="8" y2="13" />
+                                    <line x1="16" y1="17" x2="8" y2="17" />
+                                  </>
+                                )}
+                              </svg>
                             )}
                           </div>
-                          <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-                            {item.fromDeviceName} • {formatTime(item.createdAt)} • {formatBytes(item.byteLength)} • {transportLabel}
-                          </div>
-                        </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <span className="pill pill-green" style={{ fontSize: 11 }}>
-                            Delivered ✓
-                          </span>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            style={{ width: 26, height: 26, color: "#94a3b8" }}
-                            title="Delete from history"
-                            aria-label="Delete from history"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const updated = await window.clipdrop.deleteHistoryItem(item.id);
-                              setSnapshot(updated);
-                              showToast("Item deleted");
-                            }}
+                        ) : isFile || heic ? (
+                          <div
+                            className="cc-transfer-iconbox"
+                            style={
+                              feedViewMode === "grid"
+                                ? { width: "100%", height: 116, borderRadius: 0, flexDirection: "column", gap: 4 }
+                                : { fontSize: 10, fontWeight: 700, color: pdf ? "#f87171" : "#38bdf8" }
+                            }
                           >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <polyline points="3 6 5 6 21 6" />
-                              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                              <path d="M10 11v6" />
-                              <path d="M14 11v6" />
-                              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                            </svg>
-                          </button>
+                            {heic ? (
+                              <span style={{ fontSize: 10.5, fontWeight: 700, color: "#38bdf8" }}>HEIC</span>
+                            ) : pdf ? (
+                              <span style={{ fontSize: 10.5, fontWeight: 700, color: "#f87171" }}>PDF</span>
+                            ) : (
+                              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                <polyline points="14 2 14 8 20 8" />
+                              </svg>
+                            )}
+                          </div>
+                        ) : (
+                          <img
+                            src={item.thumbnailDataUrl}
+                            alt={item.filename}
+                            className="cc-transfer-thumb"
+                            style={feedViewMode === "grid" ? { width: "100%", height: 126, borderRadius: 0 } : undefined}
+                          />
+                        )}
+
+                        <div
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: feedViewMode === "grid" ? "8px 10px" : 0,
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontWeight: 600,
+                                fontSize: 12.5,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                color: extUrl ? "#7dd3fc" : "var(--text)",
+                              }}
+                            >
+                              {isText ? (item.textContent || item.filename) + (extUrl ? " ↗" : "") : item.filename}
+                            </div>
+                            <div className="muted" style={{ fontSize: 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {item.fromDeviceName} · {formatBytes(item.byteLength)} · → {targetLabel} · {formatTime(item.createdAt)}
+                            </div>
+                          </div>
+
+                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{
+                                width: 25,
+                                height: 25,
+                                color: item.pinned ? "#fbbf24" : "#64748b",
+                                borderColor: item.pinned ? "rgba(251, 191, 36, 0.45)" : undefined,
+                              }}
+                              title={item.pinned ? "Unpin favorite" : "Pin favorite"}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                const updated = await window.clipdrop.togglePinHistory(item.id);
+                                setSnapshot(updated);
+                              }}
+                            >
+                              {item.pinned ? "★" : "☆"}
+                            </button>
+                            {!isFile && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ width: 25, height: 25, color: "#94a3b8" }}
+                                title="Copy to Clipboard"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  const res = await window.clipdrop.recopyHistory(item.id);
+                                  showToast(res.ok ? "Copied ✓" : res.error || "Copy failed");
+                                }}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                </svg>
+                              </button>
+                            )}
+                            {!isText && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ width: 25, height: 25, color: "#94a3b8" }}
+                                title="Save As…"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  const res = await window.clipdrop.saveHistoryAs(item.id);
+                                  if (!res.canceled) showToast(res.ok ? "Saved ✓" : res.error || "Save failed");
+                                }}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                  <polyline points="7 10 12 15 17 10" />
+                                  <line x1="12" y1="15" x2="12" y2="3" />
+                                </svg>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 25, height: 25, color: "#94a3b8" }}
+                              title="Delete"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                if (item.pinned && !window.confirm(`Delete pinned item "${item.filename}"?`)) return;
+                                const updated = await window.clipdrop.deleteHistoryItem(item.id);
+                                setSnapshot(updated);
+                                showToast("Item deleted");
+                              }}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <polyline points="3 6 5 6 21 6" />
+                                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                              </svg>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -1308,12 +1491,22 @@ export function App() {
                     >
                       {selectedItem.textContent}
                     </div>
-                  ) : selectedItem.kind === "file" ? (
+                  ) : selectedItem.kind === "file" || isHeicItem(selectedItem) ? (
                     <div className="cc-inspector-preview" style={{ flexDirection: "column", gap: 8, padding: 16 }}>
-                      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                        <polyline points="14 2 14 8 20 8" />
-                      </svg>
+                      {isHeicItem(selectedItem) ? (
+                        <span className="pill pill-blue" style={{ fontSize: 12, padding: "4px 10px" }}>
+                          HEIC · Full Original
+                        </span>
+                      ) : isPdfItem(selectedItem) ? (
+                        <span className="pill pill-red" style={{ fontSize: 12, padding: "4px 10px" }}>
+                          PDF Document
+                        </span>
+                      ) : (
+                        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                          <polyline points="14 2 14 8 20 8" />
+                        </svg>
+                      )}
                       <span className="muted" style={{ fontSize: 12, textAlign: "center", wordBreak: "break-all" }}>
                         {selectedItem.filename}
                       </span>
@@ -1330,6 +1523,12 @@ export function App() {
                         <img
                           src={inspectorImgSrc}
                           alt={selectedItem.filename}
+                          onLoad={(e) => {
+                            const im = e.currentTarget;
+                            if (im.naturalWidth > 0 && im.naturalHeight > 0 && inspectorImgSrc.startsWith("blob:")) {
+                              setInspectorNaturalDims({ w: im.naturalWidth, h: im.naturalHeight });
+                            }
+                          }}
                           onError={() => {
                             if (selectedItem.thumbnailDataUrl && inspectorImgSrc !== selectedItem.thumbnailDataUrl) {
                               setInspectorImgSrc(selectedItem.thumbnailDataUrl);
@@ -1367,11 +1566,14 @@ export function App() {
                         {selectedItem.filename}
                       </span>
                     </div>
-                    {selectedItem.width > 0 && selectedItem.height > 0 && (
+                    {((inspectorNaturalDims && inspectorNaturalDims.w > 0) ||
+                      (selectedItem.width > 0 && selectedItem.height > 0)) && (
                       <div className="cc-meta-row">
                         <span className="cc-meta-key">Dimensions</span>
                         <span className="cc-meta-val">
-                          {selectedItem.width} × {selectedItem.height}
+                          {inspectorNaturalDims
+                            ? `${inspectorNaturalDims.w} × ${inspectorNaturalDims.h}`
+                            : `${selectedItem.width} × ${selectedItem.height}`}
                         </span>
                       </div>
                     )}
@@ -1384,17 +1586,13 @@ export function App() {
                       <span className="cc-meta-val">{selectedItem.fromDeviceName}</span>
                     </div>
                     <div className="cc-meta-row">
-                      <span className="cc-meta-key">Transport</span>
-                      <span className="cc-meta-val">
-                        {selectedItem.kind === "text" || selectedItem.kind === "file"
-                          ? "Local Wi-Fi"
-                          : "Local Wi-Fi (Full Res)"}
-                      </span>
-                    </div>
-                    <div className="cc-meta-row">
                       <span className="cc-meta-key">Delivered To</span>
                       <span className="cc-meta-val">
-                        {selectedItem.source === "desktop" ? "Room Devices" : config.deviceName}
+                        {selectedItem.targetDeviceNames && selectedItem.targetDeviceNames.length > 0
+                          ? selectedItem.targetDeviceNames.join(", ")
+                          : selectedItem.source === "desktop"
+                            ? "All Devices"
+                            : config.deviceName}
                       </span>
                     </div>
                     <div className="cc-meta-row">
@@ -1405,7 +1603,7 @@ export function App() {
 
                   {/* Action Buttons */}
                   <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                    {selectedItem.kind !== "text" && selectedItem.kind !== "file" && (
+                    {selectedItem.kind !== "text" && selectedItem.kind !== "file" && !isHeicItem(selectedItem) && (
                       <button
                         className="btn btn-primary"
                         style={{ width: "100%" }}
@@ -1414,40 +1612,53 @@ export function App() {
                         Open in Photo Editor
                       </button>
                     )}
-                    {selectedItem.kind === "text" && isHttpUrl(selectedItem.textContent) && (
+                    {selectedItem.kind === "text" && normalizeExternalUrl(selectedItem.textContent) && (
                       <button
                         className="btn btn-primary"
                         style={{ width: "100%" }}
                         onClick={() => {
-                          if (selectedItem.textContent) {
-                            void window.clipdrop.openExternal(selectedItem.textContent);
-                          }
+                          const normalized = normalizeExternalUrl(selectedItem.textContent);
+                          if (normalized) void window.clipdrop.openExternal(normalized);
                         }}
                       >
                         Open Link in Browser ↗
                       </button>
                     )}
-                    <button
-                      className="btn btn-secondary"
-                      style={{ width: "100%" }}
-                      onClick={async () => {
-                        const res = await window.clipdrop.recopyHistory(selectedItem.id);
-                        showToast(res.ok ? "Copied to clipboard ✓" : res.error || "Copy failed");
-                      }}
-                    >
-                      Copy to Clipboard
-                    </button>
-                    {selectedItem.kind !== "text" && (
+                    {selectedItem.kind !== "file" && !isHeicItem(selectedItem) && (
                       <button
                         className="btn btn-secondary"
                         style={{ width: "100%" }}
                         onClick={async () => {
-                          const res = await window.clipdrop.showInFolder(selectedItem.id);
-                          if (!res.ok) showToast(res.error || "File not found on disk");
+                          const res = await window.clipdrop.recopyHistory(selectedItem.id);
+                          showToast(res.ok ? "Copied to clipboard ✓" : res.error || "Copy failed");
                         }}
                       >
-                        Show in File Explorer
+                        Copy to Clipboard
                       </button>
+                    )}
+                    {selectedItem.kind !== "text" && (
+                      <>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ width: "100%" }}
+                          onClick={async () => {
+                            const res = await window.clipdrop.saveHistoryAs(selectedItem.id);
+                            if (!res.canceled) showToast(res.ok ? "Saved ✓" : res.error || "Save failed");
+                          }}
+                        >
+                          Save As…
+                        </button>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ width: "100%" }}
+                          onClick={async () => {
+                            const res = await window.clipdrop.showInFolder(selectedItem.id);
+                            if (!res.ok) showToast(res.error || "File not found on disk");
+                          }}
+                        >
+                          Show in File Explorer
+                        </button>
+                      </>
                     )}
                     <button
                       className="btn btn-secondary"
@@ -1738,6 +1949,73 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* BULK DELETE CONFIRMATION MODAL (with Protect Pinned Clips default ON) */}
+      {bulkDeleteModalOpen && (() => {
+        const selectedItems = history.filter((h) => selectedIds.has(h.id));
+        const pinnedSelectedCount = selectedItems.filter((h) => h.pinned).length;
+        const toDeleteIds = selectedItems
+          .filter((h) => !(protectPinnedInBulk && h.pinned))
+          .map((h) => h.id);
+        return (
+          <div className="cc-modal-backdrop" onClick={() => setBulkDeleteModalOpen(false)}>
+            <div className="cc-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 400 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h3 style={{ margin: 0, fontSize: 15 }}>Confirm Bulk Delete</h3>
+                <button className="icon-btn" onClick={() => setBulkDeleteModalOpen(false)}>
+                  ✕
+                </button>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: 12.5, lineHeight: 1.45 }}>
+                This will permanently remove <strong>{toDeleteIds.length}</strong> item(s) from history
+                {snapshot.connectionMode === "client" ? " and the connected server" : ""}.
+              </p>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "8px 10px",
+                  borderRadius: 9,
+                  background: "rgba(251, 191, 36, 0.08)",
+                  border: "1px solid rgba(251, 191, 36, 0.3)",
+                  cursor: "pointer",
+                  fontSize: 12.5,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={protectPinnedInBulk}
+                  onChange={(e) => setProtectPinnedInBulk(e.target.checked)}
+                  style={{ accentColor: "var(--accent)", width: 15, height: 15 }}
+                />
+                <span>
+                  Protect Pinned Clips {pinnedSelectedCount > 0 ? `(${pinnedSelectedCount} pinned selected)` : ""}
+                </span>
+              </label>
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <button className="btn btn-secondary" onClick={() => setBulkDeleteModalOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn btn-danger"
+                  disabled={toDeleteIds.length === 0}
+                  onClick={async () => {
+                    const updated = await window.clipdrop.deleteHistoryItems(toDeleteIds);
+                    setSnapshot(updated);
+                    setBulkDeleteModalOpen(false);
+                    setSelectedIds(new Set());
+                    setSelectMode(false);
+                    showToast(`Deleted ${toDeleteIds.length} item(s)`);
+                  }}
+                >
+                  Delete {toDeleteIds.length} Item(s)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

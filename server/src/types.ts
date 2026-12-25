@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "0.3.6";
+export const SERVER_VERSION = "0.3.7";
 export const APPLE_SHORTCUT_INSTALL_URL =
   "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
 
@@ -54,6 +54,9 @@ export interface HistoryItemRecord {
   textContent?: string;
   fromDeviceId: string;
   fromDeviceName: string;
+  /** Optional target device IDs (null/empty = All Devices in workspace) */
+  targetDeviceIds?: string[] | null;
+  targetDeviceNames?: string[];
   /** Relative path under CLIPDROP_MEDIA_DIR (empty for text items) */
   mediaRelPath: string;
   /** Relative path under CLIPDROP_CONFIG_DIR/thumbs (empty if no thumbnail) */
@@ -124,6 +127,8 @@ export interface PublicHistoryItemDto {
   textContent?: string;
   fromDeviceId: string;
   fromDeviceName: string;
+  targetDeviceIds?: string[] | null;
+  targetDeviceNames?: string[];
   fileUrl: string;
   thumbUrl: string;
   createdAt: number;

@@ -261,11 +261,20 @@ export class ClipDropServer {
   // User-Scoped WebSocket Broadcasts
   // -------------------------------------------------------------------------
 
-  private broadcastToUser(userId: string, payload: unknown): string[] {
+  private broadcastToUser(
+    userId: string,
+    payload: unknown,
+    allowedDeviceIds?: string[] | null,
+  ): string[] {
     const text = JSON.stringify(payload);
+    const allowedSet =
+      Array.isArray(allowedDeviceIds) && allowedDeviceIds.length > 0
+        ? new Set(allowedDeviceIds)
+        : null;
     const deliveredDeviceIds: string[] = [];
     for (const [ws, meta] of this.sockets) {
       if (!meta.authenticated || meta.userId !== userId || ws.readyState !== WebSocket.OPEN) continue;
+      if (allowedSet && meta.deviceId && !allowedSet.has(meta.deviceId)) continue;
       try {
         ws.send(text);
         if (meta.deviceId && !deliveredDeviceIds.includes(meta.deviceId)) {
@@ -278,6 +287,52 @@ export class ClipDropServer {
     return deliveredDeviceIds;
   }
 
+  private resolveValidatedTargetDevices(
+    userId: string,
+    raw: unknown,
+  ): { ids: string[] | null; names: string[] } {
+    let rawIds: string[] = [];
+    if (Array.isArray(raw)) {
+      rawIds = raw.map((x) => String(x || "").trim()).filter(Boolean);
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed) {
+        if (trimmed.startsWith("[")) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+              rawIds = parsed.map((x) => String(x || "").trim()).filter(Boolean);
+            }
+          } catch {
+            // fallback to comma split
+          }
+        }
+        if (rawIds.length === 0) {
+          rawIds = trimmed
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+      }
+    }
+    if (rawIds.length === 0 || rawIds.some((id) => id.toLowerCase() === "all")) {
+      return { ids: null, names: [] };
+    }
+    const userDevices = this.store.getDevicesForUser(userId);
+    const byId = new Map(userDevices.map((d) => [d.id, d]));
+    const validIds: string[] = [];
+    const validNames: string[] = [];
+    for (const id of rawIds) {
+      const dev = byId.get(id);
+      if (dev && !validIds.includes(dev.id)) {
+        validIds.push(dev.id);
+        validNames.push(dev.name);
+      }
+    }
+    if (validIds.length === 0) return { ids: null, names: [] };
+    return { ids: validIds, names: validNames };
+  }
+
   private sendSyncToSocket(
     ws: WebSocket,
     userId: string,
@@ -287,7 +342,7 @@ export class ClipDropServer {
     if (ws.readyState !== WebSocket.OPEN) return;
     const latestSeq = this.store.getLatestSeqForUser(userId);
     const items = this.store
-      .getHistoryForUser(userId, { limit: 200 })
+      .getHistoryForUser(userId, { limit: 200, deviceId })
       .map((it) => this.store.toPublicItem(it));
     const missedItems = this.store
       .getMissedItemsForDevice(userId, deviceId, lastSeq)
@@ -480,7 +535,7 @@ export class ClipDropServer {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, POST, PATCH, DELETE, OPTIONS",
         "Access-Control-Allow-Headers":
-          "Authorization, Content-Type, X-Filename, X-Transfer-Id, X-Device-Name, X-Room-Id",
+          "Authorization, Content-Type, X-Filename, X-Transfer-Id, X-Device-Name, X-Room-Id, X-Target-Device-Ids",
       });
       res.end();
       return;
@@ -1144,11 +1199,12 @@ export class ClipDropServer {
           ? Math.floor(rawSinceSeq)
           : undefined;
       const limit = Number(url.searchParams.get("limit") || "200") || 200;
+      const viewerDeviceId = auth.device?.id || null;
       const items = this.store
-        .getHistoryForUser(auth.user.id, { since, sinceSeq, limit })
+        .getHistoryForUser(auth.user.id, { since, sinceSeq, limit, deviceId: viewerDeviceId })
         .map((it) => this.store.toPublicItem(it));
       const latestSeq = this.store.getLatestSeqForUser(auth.user.id);
-      const activeIds = this.store.getActiveItemIdsForUser(auth.user.id);
+      const activeIds = this.store.getActiveItemIdsForUser(auth.user.id, viewerDeviceId);
       sendJson(res, 200, { ok: true, latestSeq, activeIds, items });
       return;
     }
@@ -1327,14 +1383,16 @@ export class ClipDropServer {
         return;
       }
       let text = bodyBuf.toString("utf8");
+      let rawTargets: unknown = req.headers["x-target-device-ids"] || url.searchParams.get("targetDeviceIds") || undefined;
       if (lowerCt.includes("application/json")) {
         try {
-          const parsed = JSON.parse(text) as { text?: unknown };
+          const parsed = JSON.parse(text) as { text?: unknown; targetDeviceIds?: unknown };
           if (typeof parsed.text !== "string" || !parsed.text.trim()) {
             sendJson(res, 400, { ok: false, error: "JSON body must contain non-empty 'text'" });
             return;
           }
           text = parsed.text;
+          if (parsed.targetDeviceIds !== undefined) rawTargets = parsed.targetDeviceIds;
         } catch {
           sendJson(res, 400, { ok: false, error: "Invalid JSON body" });
           return;
@@ -1345,6 +1403,7 @@ export class ClipDropServer {
         sendJson(res, 400, { ok: false, error: "Empty text body" });
         return;
       }
+      const targets = this.resolveValidatedTargetDevices(auth.user.id, rawTargets);
       const textBuf = Buffer.from(trimmed, "utf8");
       const seq = this.store.nextSeqForUser(auth.user.id);
       const item: HistoryItemRecord = {
@@ -1361,12 +1420,15 @@ export class ClipDropServer {
         textContent: trimmed,
         fromDeviceId,
         fromDeviceName,
+        targetDeviceIds: targets.ids,
+        targetDeviceNames: targets.names,
         mediaRelPath: "",
         thumbRelPath: "",
         createdAt: Date.now(),
       };
       const dto = this.store.toPublicItem(item);
-      const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+      const wsAllowed = targets.ids ? [...targets.ids, ...(fromDeviceId ? [fromDeviceId] : [])] : null;
+      const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto }, wsAllowed);
       for (const devId of liveDelivered) {
         if (!item.deliveredDeviceIds.includes(devId)) item.deliveredDeviceIds.push(devId);
       }
@@ -1475,6 +1537,13 @@ export class ClipDropServer {
       thumbRelPath = path.relative(this.store.thumbsDir, thumbAbsPath).replace(/\\/g, "/");
     }
 
+    const targets = this.resolveValidatedTargetDevices(
+      auth.user.id,
+      streamed.targetDeviceIdsRaw ||
+        req.headers["x-target-device-ids"] ||
+        url.searchParams.get("targetDeviceIds"),
+    );
+
     const seq = this.store.nextSeqForUser(auth.user.id);
     const item: HistoryItemRecord = {
       id: dropId,
@@ -1489,13 +1558,16 @@ export class ClipDropServer {
       sha256: streamed.sha256,
       fromDeviceId,
       fromDeviceName,
+      targetDeviceIds: targets.ids,
+      targetDeviceNames: targets.names,
       mediaRelPath,
       thumbRelPath,
       createdAt: Date.now(),
     };
 
     const dto = this.store.toPublicItem(item);
-    const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+    const wsAllowed = targets.ids ? [...targets.ids, ...(fromDeviceId ? [fromDeviceId] : [])] : null;
+    const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto }, wsAllowed);
     for (const devId of liveDelivered) {
       if (!item.deliveredDeviceIds.includes(devId)) item.deliveredDeviceIds.push(devId);
     }
@@ -1521,7 +1593,7 @@ export class ClipDropServer {
     item: HistoryItemRecord,
     excludeDeviceId?: string,
   ): Promise<void> {
-    const targets = this.store.getPushTargetsForUser(userId, excludeDeviceId);
+    const targets = this.store.getPushTargetsForUser(userId, excludeDeviceId, item.targetDeviceIds);
     if (targets.length === 0) return;
 
     const vapid = this.store.getVapidKeys();

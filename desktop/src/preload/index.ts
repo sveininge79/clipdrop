@@ -11,7 +11,7 @@ export interface ClipDropBridge {
     name: string,
     type: "iphone" | "desktop" | "android" | "browser" | "shortcut",
   ) => Promise<unknown>;
-  sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
+  sendClipboard: (targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
@@ -37,12 +37,13 @@ export interface ClipDropBridge {
   togglePinHistory: (dropId: string) => Promise<unknown>;
   pickAndSendFiles: (
     kind?: "photos" | "files",
+    targetDeviceIds?: string[] | null,
   ) => Promise<{ ok: boolean; canceled?: boolean; sentCount: number; error?: string }>;
-  sendText: (text: string) => Promise<{ ok: boolean; error?: string }>;
+  sendText: (text: string, targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; error?: string }>;
   getPendingToast: () => Promise<unknown>;
   dismissToast: () => Promise<{ ok: boolean }>;
   onToastShow: (listener: (payload: unknown) => void) => () => void;
-  sendFiles: (filePaths: string[]) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
+  sendFiles: (filePaths: string[], targetDeviceIds?: string[] | null) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
   getFilePath: (file: File) => string;
   getHistoryImage: (dropId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   getHistoryImageBytes: (
@@ -84,7 +85,7 @@ const api: ClipDropBridge = {
   pairWithHub: (serverUrl, pin) => ipcRenderer.invoke("clipdrop:pair-with-hub", serverUrl, pin),
   disconnectHub: () => ipcRenderer.invoke("clipdrop:disconnect-hub"),
   addRemoteDevice: (name, type) => ipcRenderer.invoke("clipdrop:add-remote-device", name, type),
-  sendClipboard: () => ipcRenderer.invoke("clipdrop:send-clipboard"),
+  sendClipboard: (targetDeviceIds) => ipcRenderer.invoke("clipdrop:send-clipboard", targetDeviceIds),
   openExternal: (url) => ipcRenderer.invoke("clipdrop:open-external", url),
   openSetupGuide: () => ipcRenderer.invoke("clipdrop:open-setup-guide"),
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
@@ -104,8 +105,9 @@ const api: ClipDropBridge = {
   setWindowMaximized: (maximized, restoreBounds) =>
     ipcRenderer.invoke("clipdrop:set-window-maximized", maximized, restoreBounds),
   togglePinHistory: (dropId) => ipcRenderer.invoke("clipdrop:toggle-pin-history", dropId),
-  pickAndSendFiles: (kind) => ipcRenderer.invoke("clipdrop:pick-and-send-files", kind),
-  sendText: (text) => ipcRenderer.invoke("clipdrop:send-text", text),
+  pickAndSendFiles: (kind, targetDeviceIds) =>
+    ipcRenderer.invoke("clipdrop:pick-and-send-files", kind, targetDeviceIds),
+  sendText: (text, targetDeviceIds) => ipcRenderer.invoke("clipdrop:send-text", text, targetDeviceIds),
   getPendingToast: () => ipcRenderer.invoke("clipdrop:get-pending-toast"),
   dismissToast: () => ipcRenderer.invoke("clipdrop:dismiss-toast"),
   onToastShow: (listener) => {
@@ -117,7 +119,8 @@ const api: ClipDropBridge = {
       ipcRenderer.removeListener("clipdrop:toast-show", handler);
     };
   },
-  sendFiles: (filePaths) => ipcRenderer.invoke("clipdrop:send-files", filePaths),
+  sendFiles: (filePaths, targetDeviceIds) =>
+    ipcRenderer.invoke("clipdrop:send-files", filePaths, targetDeviceIds),
   getFilePath: (file: File) => {
     try {
       return webUtils.getPathForFile(file);

@@ -1047,6 +1047,8 @@ async function handleIncomingHubItem(
       sha256: remote.sha256 || "",
       fromDeviceName: remote.fromDeviceName || "Remote Device",
       source: isFromSelf ? "desktop" : "mobile",
+      targetDeviceIds: remote.targetDeviceIds || null,
+      targetDeviceNames: remote.targetDeviceNames || [],
       createdAt: remote.createdAt || Date.now(),
       localFilePath: "",
       thumbnailDataUrl: "",
@@ -1118,6 +1120,8 @@ async function handleIncomingHubItem(
     sha256: remote.sha256 || "",
     fromDeviceName: remote.fromDeviceName || "Remote Device",
     source: isFromSelf ? "desktop" : "mobile",
+    targetDeviceIds: remote.targetDeviceIds || null,
+    targetDeviceNames: remote.targetDeviceNames || [],
     createdAt: remote.createdAt || Date.now(),
     localFilePath,
     thumbnailDataUrl: thumbDataUrl,
@@ -1393,9 +1397,22 @@ function guessMimeFromPath(filePath: string): string {
   return map[ext] || "application/octet-stream";
 }
 
+function resolveTargetDeviceNames(targetDeviceIds?: string[] | null): string[] {
+  if (!Array.isArray(targetDeviceIds) || targetDeviceIds.length === 0) return [];
+  const all = getMergedDevices();
+  const byId = new Map(all.map((d) => [d.deviceId, d.deviceName]));
+  const names: string[] = [];
+  for (const id of targetDeviceIds) {
+    const n = byId.get(id);
+    if (n && !names.includes(n)) names.push(n);
+  }
+  return names;
+}
+
 async function sendFilesFromPaths(
   filePaths: string[],
   notifyOnComplete = false,
+  targetDeviceIds?: string[] | null,
 ): Promise<{ ok: boolean; sentCount: number; error?: string }> {
   const validPaths = filePaths
     .map((p) => stripWrappingQuotes(p))
@@ -1488,14 +1505,26 @@ async function sendFilesFromPaths(
         };
       }
 
+      const cleanTargets =
+        Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0 ? targetDeviceIds : null;
+      const targetNames = resolveTargetDeviceNames(cleanTargets);
+      historyItem.targetDeviceIds = cleanTargets;
+      historyItem.targetDeviceNames = targetNames;
+
       store.addHistoryItem(historyItem);
       if (cfg.connectionMode === "client") {
-        const upRes = await hubClient.uploadFile(filePath, cfg.deviceName, mimeType, historyItem.id);
+        const upRes = await hubClient.uploadFile(
+          filePath,
+          cfg.deviceName,
+          mimeType,
+          historyItem.id,
+          cleanTargets,
+        );
         if (!upRes.ok) {
           throw new Error(upRes.error || "Hub upload failed");
         }
       } else {
-        localServer.broadcastItemAdded(historyItem);
+        localServer.broadcastItemAdded(historyItem, cleanTargets);
       }
       deliveredCount += 1;
       sentCount += 1;
@@ -1757,12 +1786,17 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle("clipdrop:send-clipboard", async () => {
+  ipcMain.handle("clipdrop:send-clipboard", async (_event, targetDeviceIds?: string[] | null) => {
     const cfg = store.getConfig();
+    const cleanTargets =
+      Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0 ? targetDeviceIds : null;
+    const targetNames = resolveTargetDeviceNames(cleanTargets);
     const img = clipboard.readImage();
     if (!img.isEmpty()) {
       try {
         const processed = processLocalClipboardSnip(img, cfg, store.getHistoryImagesDir());
+        processed.historyItem.targetDeviceIds = cleanTargets;
+        processed.historyItem.targetDeviceNames = targetNames;
         clipboardWatcher.markCurrentAsSeen(img, processed.sha256);
         store.addHistoryItem(processed.historyItem);
         if (cfg.connectionMode === "client") {
@@ -1771,9 +1805,10 @@ function registerIpcHandlers(): void {
             cfg.deviceName,
             processed.historyItem.mimeType,
             processed.historyItem.id,
+            cleanTargets,
           );
         } else {
-          localServer.broadcastItemAdded(processed.historyItem);
+          localServer.broadcastItemAdded(processed.historyItem, cleanTargets);
         }
         lastTransferError = undefined;
         void broadcastSnapshot();
@@ -1789,11 +1824,13 @@ function registerIpcHandlers(): void {
     const text = clipboard.readText().trim();
     if (text.length > 0) {
       const processed = createLocalTextDrop(text, cfg);
+      processed.historyItem.targetDeviceIds = cleanTargets;
+      processed.historyItem.targetDeviceNames = targetNames;
       store.addHistoryItem(processed.historyItem);
       if (cfg.connectionMode === "client") {
-        void hubClient.uploadText(text, cfg.deviceName);
+        void hubClient.uploadText(text, cfg.deviceName, cleanTargets);
       } else {
-        localServer.broadcastItemAdded(processed.historyItem);
+        localServer.broadcastItemAdded(processed.historyItem, cleanTargets);
       }
       lastTransferError = undefined;
       void broadcastSnapshot();
@@ -2070,42 +2107,55 @@ function registerIpcHandlers(): void {
     return snapshot;
   });
 
-  ipcMain.handle("clipdrop:pick-and-send-files", async (_event, kind: "photos" | "files" = "files") => {
-    const filters =
-      kind === "photos"
-        ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "heic", "bmp"] }]
-        : [{ name: "All Files", extensions: ["*"] }];
-    const result = await dialog.showOpenDialog({
-      title: kind === "photos" ? "Select Photos to Send" : "Select Files to Send",
-      properties: ["openFile", "multiSelections"],
-      filters,
-    });
-    if (result.canceled || result.filePaths.length === 0) {
-      return { ok: false, canceled: true, sentCount: 0 };
-    }
-    const res = await sendFilesFromPaths(result.filePaths, false);
-    return { ...res, canceled: false };
-  });
+  ipcMain.handle(
+    "clipdrop:pick-and-send-files",
+    async (_event, kind: "photos" | "files" = "files", targetDeviceIds?: string[] | null) => {
+      const filters =
+        kind === "photos"
+          ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp"] }]
+          : [{ name: "All Files", extensions: ["*"] }];
+      const result = await dialog.showOpenDialog({
+        title: kind === "photos" ? "Select Photos to Send" : "Select Files to Send",
+        properties: ["openFile", "multiSelections"],
+        filters,
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: false, canceled: true, sentCount: 0 };
+      }
+      const res = await sendFilesFromPaths(result.filePaths, false, targetDeviceIds);
+      return { ...res, canceled: false };
+    },
+  );
 
-  ipcMain.handle("clipdrop:send-text", async (_event, rawText: string) => {
-    const text = (rawText || "").trim();
-    if (!text) return { ok: false, error: "Enter text or a link first" };
-    const cfg = store.getConfig();
-    const created = createLocalTextDrop(text, cfg);
-    store.addHistoryItem(created.historyItem);
-    if (cfg.connectionMode === "client") {
-      const res = await hubClient.uploadText(text, cfg.deviceName);
-      if (!res.ok) return { ok: false, error: res.error };
-    } else {
-      localServer.broadcastItemAdded(created.historyItem);
-    }
-    void broadcastSnapshot();
-    return { ok: true };
-  });
+  ipcMain.handle(
+    "clipdrop:send-text",
+    async (_event, rawText: string, targetDeviceIds?: string[] | null) => {
+      const text = (rawText || "").trim();
+      if (!text) return { ok: false, error: "Enter text or a link first" };
+      const cfg = store.getConfig();
+      const cleanTargets =
+        Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0 ? targetDeviceIds : null;
+      const created = createLocalTextDrop(text, cfg);
+      created.historyItem.targetDeviceIds = cleanTargets;
+      created.historyItem.targetDeviceNames = resolveTargetDeviceNames(cleanTargets);
+      store.addHistoryItem(created.historyItem);
+      if (cfg.connectionMode === "client") {
+        const res = await hubClient.uploadText(text, cfg.deviceName, cleanTargets);
+        if (!res.ok) return { ok: false, error: res.error };
+      } else {
+        localServer.broadcastItemAdded(created.historyItem, cleanTargets);
+      }
+      void broadcastSnapshot();
+      return { ok: true };
+    },
+  );
 
-  ipcMain.handle("clipdrop:send-files", async (_event, filePaths: string[]) => {
-    return sendFilesFromPaths(filePaths, false);
-  });
+  ipcMain.handle(
+    "clipdrop:send-files",
+    async (_event, filePaths: string[], targetDeviceIds?: string[] | null) => {
+      return sendFilesFromPaths(filePaths, false, targetDeviceIds);
+    },
+  );
 
   ipcMain.handle(
     "clipdrop:pick-category-folder",

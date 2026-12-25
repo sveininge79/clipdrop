@@ -348,8 +348,11 @@ export class LocalLanServer extends EventEmitter {
   // Live Event Broadcasts (Desktop <-> Mobile PWA)
   // -------------------------------------------------------------------------
 
-  broadcastItemAdded(item: DropHistoryItem): number {
-    return this.broadcastJson({ type: "item:added", item: serializeItemForClient(item) });
+  broadcastItemAdded(item: DropHistoryItem, targetDeviceIds?: string[] | null): number {
+    return this.broadcastJson(
+      { type: "item:added", item: serializeItemForClient(item) },
+      targetDeviceIds,
+    );
   }
 
   broadcastItemUpdated(item: DropHistoryItem): number {
@@ -371,11 +374,16 @@ export class LocalLanServer extends EventEmitter {
     });
   }
 
-  private broadcastJson(payload: unknown): number {
+  private broadcastJson(payload: unknown, targetDeviceIds?: string[] | null): number {
     const text = JSON.stringify(payload);
+    const allowedSet =
+      Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0
+        ? new Set(targetDeviceIds)
+        : null;
     let sent = 0;
     for (const [ws, meta] of this.sockets) {
       if (!meta.authenticated || ws.readyState !== WebSocket.OPEN) continue;
+      if (allowedSet && meta.deviceId && !allowedSet.has(meta.deviceId)) continue;
       try {
         ws.send(text);
         sent += 1;

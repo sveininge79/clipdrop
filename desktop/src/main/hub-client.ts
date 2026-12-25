@@ -16,6 +16,8 @@ export interface HubRemoteItem {
   textContent?: string;
   fromDeviceId?: string;
   fromDeviceName: string;
+  targetDeviceIds?: string[] | null;
+  targetDeviceNames?: string[];
   fileUrl?: string;
   thumbUrl?: string;
   createdAt: number;
@@ -397,11 +399,13 @@ export class HubClient extends EventEmitter {
     deviceName: string,
     mimeType: string,
     transferId?: string,
+    targetDeviceIds?: string[] | null,
   ): Promise<{ ok: boolean; error?: string; dropId?: string }> {
     if (!this.serverUrl || !this.token) return { ok: false, error: "Not connected to hub" };
     try {
       const bytes = fs.readFileSync(filePath);
       const filename = path.basename(filePath);
+      const hasTargets = Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0;
       const res = await fetch(`${this.serverUrl}/api/upload`, {
         method: "POST",
         headers: {
@@ -410,6 +414,7 @@ export class HubClient extends EventEmitter {
           "X-Filename": encodeURIComponent(filename),
           "X-Device-Name": encodeURIComponent(deviceName),
           ...(transferId ? { "X-Transfer-Id": transferId } : {}),
+          ...(hasTargets ? { "X-Target-Device-Ids": targetDeviceIds.join(",") } : {}),
         },
         body: bytes,
       });
@@ -423,9 +428,14 @@ export class HubClient extends EventEmitter {
     }
   }
 
-  async uploadText(text: string, deviceName: string): Promise<{ ok: boolean; error?: string }> {
+  async uploadText(
+    text: string,
+    deviceName: string,
+    targetDeviceIds?: string[] | null,
+  ): Promise<{ ok: boolean; error?: string }> {
     if (!this.serverUrl || !this.token) return { ok: false, error: "Not connected to hub" };
     try {
+      const hasTargets = Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0;
       const res = await fetch(`${this.serverUrl}/api/upload`, {
         method: "POST",
         headers: {
@@ -433,7 +443,7 @@ export class HubClient extends EventEmitter {
           "Content-Type": "application/json",
           "X-Device-Name": encodeURIComponent(deviceName),
         },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(hasTargets ? { text, targetDeviceIds } : { text }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${res.status}` };

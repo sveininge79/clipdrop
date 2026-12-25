@@ -628,6 +628,69 @@ async function run() {
     conn3.sock.close();
     console.log("PASS [10] Offline auto-delivery (seq, missedItems on WS connect, ack, zero re-notify, delete prune) verified");
 
+    // 11. Target Device Routing & Raw .HEIC Preservation Test
+    const addDevCRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: freshUserACookie },
+      body: JSON.stringify({ name: "OfflineTest iPad", type: "iphone" }),
+    });
+    assert.equal(addDevCRes.status, 201);
+    const devC = await addDevCRes.json();
+
+    // Phone uploads a raw .HEIC file targeted ONLY to Desktop (deskDev), NOT iPad (devC)
+    const heicBytes = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]),
+      crypto.randomBytes(8 * 1024),
+    ]);
+    const fdHeic = new FormData();
+    fdHeic.append("file", new Blob([heicBytes], { type: "image/heic" }), "IMG_9999.HEIC");
+    fdHeic.append("targetDeviceIds", JSON.stringify([deskDev.device.id]));
+    const heicRes = await fetch(`${baseUrl}/api/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${phoneDev.token}` },
+      body: fdHeic,
+    });
+    assert.equal(heicRes.status, 200);
+    const heicJson = await heicRes.json();
+    assert.equal(heicJson.item.filename, "IMG_9999.HEIC", "Original .HEIC filename must be preserved");
+    assert.equal(heicJson.item.byteLength, heicBytes.byteLength, "Original .HEIC byteLength must be preserved untouched");
+    assert.equal(heicJson.item.mimeType, "image/heic", "Original image/heic MIME must be preserved");
+    assert.deepEqual(heicJson.item.targetDeviceIds, [deskDev.device.id]);
+    assert.deepEqual(heicJson.item.targetDeviceNames, ["OfflineTest Desktop"]);
+
+    // Desktop (target) MUST see the targeted .HEIC in sync.missedItems and GET /api/history
+    const deskTargetConn = await connectAndSync(deskDev.token, 0);
+    assert.ok(
+      deskTargetConn.sync.missedItems.some((m) => m.id === heicJson.dropId),
+      "Targeted Desktop must receive targeted .HEIC in sync.missedItems",
+    );
+    deskTargetConn.sock.close();
+
+    // Device C (NOT targeted) MUST NOT see the targeted .HEIC in sync.items, sync.missedItems, or GET /api/history
+    const devCConn = await connectAndSync(devC.token, 0);
+    assert.equal(
+      devCConn.sync.items.some((it) => it.id === heicJson.dropId),
+      false,
+      "Non-targeted Device C must NOT see item targeted only to Desktop in sync.items",
+    );
+    assert.equal(
+      devCConn.sync.missedItems.some((it) => it.id === heicJson.dropId),
+      false,
+      "Non-targeted Device C must NOT receive item in sync.missedItems",
+    );
+    devCConn.sock.close();
+
+    const devCHistRes = await fetch(`${baseUrl}/api/history`, {
+      headers: { Authorization: `Bearer ${devC.token}` },
+    });
+    const devCHistJson = await devCHistRes.json();
+    assert.equal(
+      (devCHistJson.items || []).some((it) => it.id === heicJson.dropId),
+      false,
+      "Non-targeted Device C must NOT see targeted item in GET /api/history",
+    );
+    console.log("PASS [11] Target device routing isolation & untouched raw .HEIC upload preservation verified");
+
     console.log("\nALL CLIPDROP STANDALONE SERVER SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
