@@ -1,0 +1,17 @@
+services:
+  clipdrop-server:
+    image: ghcr.io/sveininge79/clipdrop-server:latest
+    container_name: clipdrop-server
+    environment:
+      - PUID=99
+      - PGID=100
+      - CLIPDROP_CONFIG_DIR=/config
+      - CLIPDROP_MEDIA_DIR=/media
+      # Optional: override auto-detected Tailscale / reverse-proxy URL
+      # - CLIPDROP_PUBLIC_URL=https://clipdrop.your-tailnet.ts.net
+    ports:
+      - "47821:47821"
+    volumes:
+      - ./config:/config
+      - ./media:/media
+    restart: unless-stopped

@@ -1,0 +1,353 @@
+/**
+ * ClipDrop Standalone Multi-User Server Smoke Test
+ *
+ * Verifies:
+ *  0. Rendered WebGUI inline <script> & /sw.js JS syntax validity
+ *  1. GET and HEAD /api/health return HTTP 200
+ *  2. Admin first-run setup + creating two isolated local users (User A and User B)
+ *  3. User A creates a device & pairs via PIN; X-Forwarded-Proto: https + X-Forwarded-Host
+ *     generates HTTPS URLs and sets Secure on cookies (while plain HTTP omits Secure)
+ *  4. User A uploads full-res JPEG via POST /api/shortcut (raw binary) and POST /api/upload
+ *     (multipart with thumbnail), verifying exact bytes in CLIPDROP_MEDIA_DIR and thumb in CLIPDROP_CONFIG_DIR
+ *  5. User B cannot read or delete User A's files (403 Forbidden)
+ *  6. User A deleting an item broadcasts WS item_deleted and physically removes both media & thumb files
+ *  7. Revoking User A's device rejects subsequent calls immediately (401 Unauthorized)
+ */
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { WebSocket } = require("ws");
+const { ServerStore } = require("../dist/store.js");
+const { ClipDropServer } = require("../dist/server.js");
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-srv-smoke-"));
+const configDir = path.join(tmpRoot, "config");
+const mediaDir = path.join(tmpRoot, "media");
+
+function extractCookie(res, name) {
+  const raw = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  for (const c of raw) {
+    if (c.startsWith(`${name}=`)) return c;
+  }
+  const single = res.headers.get("set-cookie") || "";
+  if (single.includes(`${name}=`)) return single;
+  return "";
+}
+
+function cookiePair(setCookieStr) {
+  return (setCookieStr || "").split(";")[0].trim();
+}
+
+async function run() {
+  const store = new ServerStore({ configDir, mediaDir });
+  const server = new ClipDropServer(store);
+  const port = await server.start(0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}`;
+  console.log(`Server started at ${baseUrl}`);
+
+  try {
+    // 0. Rendered Admin WebGUI (`/`), Mobile PWA (`/app`), manifest, icons & `/sw.js` syntax
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes("Admin WebGUI"), "GET / must render Server Admin WebGUI");
+    assert.ok(!html.includes('id="dropZone"') && !html.includes('id="feedGrid"'), "GET / Admin WebGUI must NOT contain transfer feed or upload dropzone");
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.ok(scripts.length >= 1, "Expected inline <script> in Admin WebGUI");
+    for (const m of scripts) {
+      new vm.Script(m[1], { filename: "admin-webgui-inline.js" });
+    }
+
+    const appRes = await fetch(`${baseUrl}/app`);
+    assert.equal(appRes.status, 200);
+    const appHtml = await appRes.text();
+    assert.ok(appHtml.includes('id="dropZone"') && appHtml.includes('id="feedGrid"'), "GET /app must render Mobile PWA transfer client");
+    const appScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.ok(appScripts.length >= 1, "Expected inline <script> in Mobile PWA /app");
+    for (const m of appScripts) {
+      new vm.Script(m[1], { filename: "mobile-pwa-inline.js" });
+    }
+
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.start_url, "/app");
+    assert.equal(manifest.scope, "/");
+    assert.equal(manifest.display, "standalone");
+    assert.ok(manifest.icons.some((i) => i.sizes === "192x192" && i.src === "/icon-192.png"));
+    assert.ok(manifest.icons.some((i) => i.sizes === "512x512" && i.src === "/icon-512.png"));
+
+    const icon512Res = await fetch(`${baseUrl}/icon-512.png`);
+    assert.equal(icon512Res.status, 200);
+    assert.equal(icon512Res.headers.get("content-type"), "image/png");
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    new vm.Script(await swRes.text(), { filename: "sw.js" });
+    console.log("PASS [0] Admin WebGUI (/), Mobile PWA (/app), manifest (/app + 192/512 PNG), & /sw.js syntax valid");
+
+    // 1. GET & HEAD /api/health
+    const hGet = await fetch(`${baseUrl}/api/health`);
+    assert.equal(hGet.status, 200);
+    const hJson = await hGet.json();
+    assert.equal(hJson.ok, true);
+    assert.equal(hJson.mode, "server");
+    assert.equal(hJson.setupRequired, true);
+
+    const hHead = await fetch(`${baseUrl}/api/health`, { method: "HEAD" });
+    assert.equal(hHead.status, 200);
+    console.log("PASS [1] GET & HEAD /api/health return HTTP 200");
+
+    // 2. Admin setup + create User A and User B
+    const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serverName: "Smoke Unraid ClipDrop",
+        username: "admin",
+        displayName: "Admin",
+        password: "admin-password-123",
+      }),
+    });
+    assert.equal(setupRes.status, 201);
+    const adminSetCookie = extractCookie(setupRes, "clipdrop_session");
+    assert.ok(adminSetCookie && !/;\s*Secure\b/i.test(adminSetCookie), "Plain HTTP cookie must NOT set Secure");
+    const adminCookie = cookiePair(adminSetCookie);
+
+    const createARes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      body: JSON.stringify({
+        username: "usera",
+        displayName: "User A",
+        password: "usera-password-123",
+        role: "user",
+        quotaMb: 500,
+      }),
+    });
+    assert.equal(createARes.status, 201);
+    const { user: userA } = await createARes.json();
+
+    const createBRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      body: JSON.stringify({
+        username: "userb",
+        displayName: "User B",
+        password: "userb-password-123",
+        role: "user",
+      }),
+    });
+    assert.equal(createBRes.status, 201);
+    console.log("PASS [2] Admin setup & multi-user creation (User A, User B) verified");
+
+    // 3. User A login, create device behind Tailscale Serve proxy headers, pair via PIN
+    const loginARes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "clipdrop.example.ts.net",
+      },
+      body: JSON.stringify({ username: "usera", password: "usera-password-123" }),
+    });
+    assert.equal(loginARes.status, 200);
+    const userASetCookie = extractCookie(loginARes, "clipdrop_session");
+    assert.ok(/;\s*Secure\b/i.test(userASetCookie), "X-Forwarded-Proto: https MUST set Secure on session cookie");
+    const userACookie = cookiePair(userASetCookie);
+
+    const addDevRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: userACookie,
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "clipdrop.example.ts.net",
+      },
+      body: JSON.stringify({ name: "User A iPhone", type: "iphone" }),
+    });
+    assert.equal(addDevRes.status, 201);
+    const devData = await addDevRes.json();
+    assert.equal(devData.publicOrigin, "https://clipdrop.example.ts.net");
+    assert.ok(devData.pwaPairUrl.startsWith("https://clipdrop.example.ts.net/app?pair="));
+    assert.ok(devData.shortcutEndpoint.startsWith("https://clipdrop.example.ts.net/api/shortcut?"));
+    assert.equal(devData.pin.length, 6);
+
+    // Verify localhost Host auto-substitutes LAN IPv4 (never emits localhost in pairing QR when LAN IP exists)
+    const ovRes = await fetch(`${baseUrl}/api/overview`, { headers: { Cookie: adminCookie } });
+    assert.equal(ovRes.status, 200);
+    const ovJson = await ovRes.json();
+    assert.equal(ovJson.ok, true);
+    assert.ok(ovJson.pwaUrl.endsWith("/app"), "Overview pwaUrl must end with /app");
+    assert.ok(!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(ovJson.publicOrigin) || !ovJson.lanUrl || ovJson.lanUrl.includes("127.0.0.1"), "localhost Host should substitute LAN IPv4 when available");
+
+    const pairRes = await fetch(`${baseUrl}/api/pair`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "clipdrop.example.ts.net",
+      },
+      body: JSON.stringify({ pin: devData.pin }),
+    });
+    assert.equal(pairRes.status, 200);
+    const pairCookie = extractCookie(pairRes, "clipdrop_device");
+    assert.ok(/;\s*Secure\b/i.test(pairCookie), "X-Forwarded-Proto: https MUST set Secure on device cookie");
+    const pairJson = await pairRes.json();
+    assert.equal(pairJson.token, devData.token);
+    console.log("PASS [3] PIN pairing & Tailscale Serve X-Forwarded-Proto/Host HTTPS URLs + Secure cookie verified");
+
+    // 4. User A uploads via POST /api/shortcut (raw binary JPEG) & POST /api/upload (multipart + thumb)
+    const jpegBytes = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      crypto.randomBytes(64 * 1024),
+    ]);
+    const expectedSha = crypto.createHash("sha256").update(jpegBytes).digest("hex");
+
+    const scRes = await fetch(
+      `${baseUrl}/api/shortcut?room=${encodeURIComponent(userA.roomId)}&token=${encodeURIComponent(devData.token)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: jpegBytes,
+      },
+    );
+    assert.equal(scRes.status, 200);
+    const scJson = await scRes.json();
+    assert.equal(scJson.ok, true);
+    assert.equal(scJson.item.mimeType, "image/jpeg");
+    assert.equal(scJson.item.sha256, expectedSha);
+
+    const scRecord = store.findHistoryItem(scJson.dropId);
+    const scAbsMedia = store.resolveMediaAbsPath(scRecord.mediaRelPath);
+    assert.ok(scAbsMedia && fs.existsSync(scAbsMedia), "Shortcut media file must exist in CLIPDROP_MEDIA_DIR");
+    assert.equal(fs.statSync(scAbsMedia).size, jpegBytes.byteLength);
+
+    // Multipart upload with thumbnail
+    const fd = new FormData();
+    fd.append("file", new Blob([jpegBytes], { type: "image/jpeg" }), "fullres-photo.jpg");
+    fd.append("thumbnail", new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" }), "thumb.jpg");
+    const upRes = await fetch(`${baseUrl}/api/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${devData.token}` },
+      body: fd,
+    });
+    assert.equal(upRes.status, 200);
+    const upJson = await upRes.json();
+    const upRecord = store.findHistoryItem(upJson.dropId);
+    const upAbsMedia = store.resolveMediaAbsPath(upRecord.mediaRelPath);
+    const upAbsThumb = store.resolveThumbAbsPath(upRecord.thumbRelPath);
+    assert.ok(upAbsMedia && fs.existsSync(upAbsMedia), "Multipart original must exist in CLIPDROP_MEDIA_DIR");
+    assert.ok(upAbsThumb && fs.existsSync(upAbsThumb), "Thumbnail must exist in CLIPDROP_CONFIG_DIR/thumbs");
+    console.log("PASS [4] POST /api/shortcut & multipart POST /api/upload split storage verified");
+
+    // 5. User B cannot read or delete User A's files (403)
+    const loginBRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "userb", password: "userb-password-123" }),
+    });
+    assert.equal(loginBRes.status, 200);
+    const userBCookie = cookiePair(extractCookie(loginBRes, "clipdrop_session"));
+
+    const bReadFile = await fetch(`${baseUrl}/api/files/${encodeURIComponent(upJson.dropId)}`, {
+      headers: { Cookie: userBCookie },
+    });
+    assert.equal(bReadFile.status, 403, "User B must get 403 reading User A's file");
+
+    const bDelFile = await fetch(`${baseUrl}/api/history/${encodeURIComponent(upJson.dropId)}`, {
+      method: "DELETE",
+      headers: { Cookie: userBCookie },
+    });
+    assert.equal(bDelFile.status, 403, "User B must get 403 deleting User A's item");
+
+    // Verify paired non-admin device token can call POST/DELETE /api/devices for its OWN workspace
+    // while /api/admin/users remains strictly 403 Forbidden for device tokens & non-admins
+    const devTokenAdminRes = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(devTokenAdminRes.status, 403, "Paired device token must get 403 on /api/admin/users");
+
+    const devTokenAddRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${devData.token}` },
+      body: JSON.stringify({ name: "User A iPad via Desktop", type: "iphone" }),
+    });
+    assert.equal(devTokenAddRes.status, 201, "Paired device token must be allowed to add device to own workspace");
+    const dev2 = await devTokenAddRes.json();
+    assert.ok(dev2.pwaPairUrl.includes("/app?pair="));
+    const devTokenRevRes = await fetch(`${baseUrl}/api/devices/${encodeURIComponent(dev2.device.id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(devTokenRevRes.status, 200, "Paired device token must be allowed to revoke own workspace device");
+    console.log("PASS [5] Multi-user isolation (403) + client-scoped /api/devices + admin-only /api/admin/* verified");
+
+    // 6. User A connects WS, deletes item -> WS item_deleted received & physical files deleted from disk
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("WS auth timeout")), 4000);
+      ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token: devData.token })));
+      ws.on("message", (d) => {
+        const msg = JSON.parse(d.toString("utf8"));
+        if (msg.type === "auth:ok") {
+          clearTimeout(t);
+          resolve();
+        }
+      });
+      ws.on("error", reject);
+    });
+
+    const deletedPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("WS item_deleted timeout")), 4000);
+      ws.on("message", (d) => {
+        const msg = JSON.parse(d.toString("utf8"));
+        if (msg.type === "item_deleted" && msg.ids?.includes(upJson.dropId)) {
+          clearTimeout(t);
+          resolve(msg);
+        }
+      });
+    });
+
+    const aDelRes = await fetch(`${baseUrl}/api/history/${encodeURIComponent(upJson.dropId)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(aDelRes.status, 200);
+    await deletedPromise;
+    assert.equal(fs.existsSync(upAbsMedia), false, "Original media file must be physically deleted from disk");
+    assert.equal(fs.existsSync(upAbsThumb), false, "Thumbnail file must be physically deleted from disk");
+    console.log("PASS [6] Client deletion physically removed media + thumb & broadcast WS item_deleted");
+
+    // 7. Revoke device -> subsequent calls immediately return 401
+    const revRes = await fetch(`${baseUrl}/api/devices/${encodeURIComponent(devData.device.id)}`, {
+      method: "DELETE",
+      headers: { Cookie: userACookie },
+    });
+    assert.equal(revRes.status, 200);
+
+    const afterRevRes = await fetch(`${baseUrl}/api/history`, {
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(afterRevRes.status, 401, "Revoked device token must immediately return 401");
+    ws.close();
+    console.log("PASS [7] Revoked device rejected immediately with 401");
+
+    console.log("\nALL CLIPDROP STANDALONE SERVER SMOKE TESTS PASSED!");
+  } finally {
+    await server.stop();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+run().catch((err) => {
+  console.error("SERVER SMOKE TEST FAILED:", err);
+  process.exit(1);
+});

@@ -1,6 +1,12 @@
 export type SaveDateGrouping = "month" | "day" | "flat";
+export type ConnectionMode = "local-server" | "client";
 
 export interface AppConfig {
+  connectionMode: ConnectionMode;
+  remoteServerUrl: string;
+  remoteDeviceToken: string;
+  remoteDeviceId: string;
+  remoteRoomId: string;
   roomId: string;
   token: string;
   deviceId: string;
@@ -127,8 +133,23 @@ export interface SystemCheckReport {
   redactedReport: string;
 }
 
+export interface RemoteAddDeviceResult {
+  ok: boolean;
+  error?: string;
+  device?: { id: string; name: string; type: string };
+  pin?: string;
+  pinExpiresAt?: number;
+  qrDataUrl?: string;
+  pwaPairUrl?: string;
+  shortcutEndpoint?: string;
+  publicOrigin?: string;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
+  connectionMode: ConnectionMode;
+  hubConnected: boolean;
+  hubStatusMessage?: string;
   serverRunning: boolean;
   serverPort: number;
   localUrl: string;
@@ -151,6 +172,15 @@ export interface ClipDropApi {
   getState: () => Promise<AppSnapshot>;
   updateConfig: (patch: Partial<AppConfig>) => Promise<AppSnapshot>;
   generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
+  pairWithHub: (
+    serverUrl: string,
+    pin: string,
+  ) => Promise<{ ok: boolean; error?: string; snapshot?: AppSnapshot }>;
+  disconnectHub: () => Promise<AppSnapshot>;
+  addRemoteDevice: (
+    name: string,
+    type: "iphone" | "desktop" | "android" | "browser" | "shortcut",
+  ) => Promise<RemoteAddDeviceResult>;
   sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;

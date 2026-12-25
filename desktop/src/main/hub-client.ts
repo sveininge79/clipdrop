@@ -1,0 +1,395 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import WebSocket from "ws";
+import type { DeviceInfo } from "./protocol";
+
+export interface HubRemoteItem {
+  id: string;
+  transferId?: string;
+  kind: "image" | "text" | "file";
+  filename: string;
+  mimeType: string;
+  byteLength: number;
+  sha256: string;
+  textContent?: string;
+  fromDeviceId?: string;
+  fromDeviceName: string;
+  fileUrl?: string;
+  createdAt: number;
+}
+
+export interface HubPairResult {
+  ok: boolean;
+  error?: string;
+  serverUrl?: string;
+  token?: string;
+  roomId?: string;
+  deviceId?: string;
+}
+
+export interface HubAddDeviceResult {
+  ok: boolean;
+  error?: string;
+  device?: { id: string; name: string; type: string };
+  pin?: string;
+  pinExpiresAt?: number;
+  qrDataUrl?: string;
+  pwaPairUrl?: string;
+  shortcutEndpoint?: string;
+  publicOrigin?: string;
+}
+
+/**
+ * Lightweight Client Mode connector for Windows Desktop.
+ * Pairs and connects to EITHER:
+ *  - An Unraid / Docker `clipdrop-server`, OR
+ *  - Another Windows PC running ClipDrop in Local Server Mode.
+ */
+export class HubClient extends EventEmitter {
+  private serverUrl = "";
+  private token = "";
+  private ws: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectAttempt = 0;
+  private running = false;
+  private connected = false;
+  private statusMessage = "Not paired";
+  private devices: DeviceInfo[] = [];
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  getStatusMessage(): string {
+    return this.statusMessage;
+  }
+
+  getDevices(): DeviceInfo[] {
+    return [...this.devices];
+  }
+
+  static normalizeServerUrl(raw: string): string {
+    const trimmed = (raw || "").trim().replace(/\/+$/, "");
+    if (!trimmed) return "";
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `http://${trimmed}`;
+  }
+
+  async pairWithPin(rawServerUrl: string, rawPin: string): Promise<HubPairResult> {
+    const baseUrl = HubClient.normalizeServerUrl(rawServerUrl);
+    if (!baseUrl) return { ok: false, error: "Enter a valid Server URL" };
+    const pin = (rawPin || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (pin.length !== 6) return { ok: false, error: "Enter a 6-character pairing PIN" };
+
+    try {
+      const res = await fetch(`${baseUrl}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        token?: string;
+        roomId?: string;
+        device?: { id?: string; deviceId?: string };
+      };
+      if (!res.ok || !data.ok || !data.token) {
+        return { ok: false, error: data.error || `Pairing failed (HTTP ${res.status})` };
+      }
+      return {
+        ok: true,
+        serverUrl: baseUrl,
+        token: data.token,
+        roomId: data.roomId || "",
+        deviceId: data.device?.id || data.device?.deviceId || "",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not reach server",
+      };
+    }
+  }
+
+  start(rawServerUrl: string, token: string): void {
+    this.stop();
+    const baseUrl = HubClient.normalizeServerUrl(rawServerUrl);
+    if (!baseUrl || !token) {
+      this.statusMessage = "Not paired";
+      this.emit("status", false, this.statusMessage);
+      return;
+    }
+    this.serverUrl = baseUrl;
+    this.token = token;
+    this.running = true;
+    this.reconnectAttempt = 0;
+    this.connect();
+  }
+
+  stop(): void {
+    this.running = false;
+    this.connected = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close(1000, "Client stopped");
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    this.devices = [];
+    this.statusMessage = "Disconnected";
+  }
+
+  private connect(): void {
+    if (!this.running || !this.serverUrl || !this.token) return;
+    if (this.ws) {
+      try {
+        this.ws.close(1000, "Reconnect");
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+
+    const wsUrl = this.serverUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:") + "/ws";
+    this.statusMessage = "Connecting…";
+    this.emit("status", false, this.statusMessage);
+
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(wsUrl);
+    } catch (err) {
+      this.statusMessage = err instanceof Error ? err.message : "WebSocket error";
+      this.scheduleReconnect();
+      return;
+    }
+    this.ws = sock;
+
+    sock.on("open", () => {
+      if (this.ws !== sock) return;
+      try {
+        sock.send(JSON.stringify({ type: "auth", token: this.token }));
+      } catch {
+        // ignore
+      }
+      if (this.pingTimer) clearInterval(this.pingTimer);
+      this.pingTimer = setInterval(() => {
+        if (sock.readyState === WebSocket.OPEN) {
+          try {
+            sock.ping();
+          } catch {
+            // ignore
+          }
+        }
+      }, 15_000);
+    });
+
+    sock.on("message", (raw) => {
+      if (this.ws !== sock) return;
+      const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
+      if (text === "pong") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === "auth:ok") {
+        this.connected = true;
+        this.reconnectAttempt = 0;
+        this.statusMessage = `Connected to ${this.serverUrl}`;
+        if (Array.isArray(msg.devices)) {
+          this.devices = normalizeRemoteDevices(msg.devices);
+        }
+        this.emit("status", true, this.statusMessage);
+        this.emit("presence", this.getDevices());
+      } else if (msg.type === "auth:error") {
+        this.connected = false;
+        this.statusMessage = String(msg.message || "Authentication rejected");
+        this.emit("status", false, this.statusMessage);
+      } else if (msg.type === "presence" && Array.isArray(msg.devices)) {
+        this.devices = normalizeRemoteDevices(msg.devices);
+        this.emit("presence", this.getDevices());
+      } else if ((msg.type === "item_added" || msg.type === "item:added") && msg.item) {
+        this.emit("item_added", msg.item as HubRemoteItem);
+      } else if ((msg.type === "item_deleted" || msg.type === "item:deleted") && Array.isArray(msg.ids)) {
+        this.emit(
+          "item_deleted",
+          msg.ids.filter((x): x is string => typeof x === "string"),
+        );
+      }
+    });
+
+    sock.on("close", () => {
+      if (this.ws !== sock) return;
+      this.ws = null;
+      this.connected = false;
+      if (this.pingTimer) {
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
+      this.statusMessage = "Reconnecting…";
+      this.emit("status", false, this.statusMessage);
+      this.scheduleReconnect();
+    });
+
+    sock.on("error", () => {
+      // close event handles reconnect
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.running) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const delay = Math.min(12_000, 800 * Math.pow(2, this.reconnectAttempt++));
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
+  }
+
+  async downloadFileToPath(fileUrl: string, destPath: string): Promise<boolean> {
+    if (!this.serverUrl || !this.token || !fileUrl) return false;
+    const fullUrl = /^https?:\/\//i.test(fileUrl)
+      ? fileUrl
+      : `${this.serverUrl}${fileUrl.startsWith("/") ? "" : "/"}${fileUrl}`;
+    const res = await fetch(fullUrl, {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!res.ok) return false;
+    const buf = Buffer.from(await res.arrayBuffer());
+    fs.writeFileSync(destPath, buf);
+    return true;
+  }
+
+  async uploadFile(
+    filePath: string,
+    deviceName: string,
+    mimeType: string,
+    transferId?: string,
+  ): Promise<{ ok: boolean; error?: string; dropId?: string }> {
+    if (!this.serverUrl || !this.token) return { ok: false, error: "Not connected to hub" };
+    try {
+      const bytes = fs.readFileSync(filePath);
+      const filename = path.basename(filePath);
+      const res = await fetch(`${this.serverUrl}/api/upload`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": mimeType || "application/octet-stream",
+          "X-Filename": encodeURIComponent(filename),
+          "X-Device-Name": encodeURIComponent(deviceName),
+          ...(transferId ? { "X-Transfer-Id": transferId } : {}),
+        },
+        body: bytes,
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; dropId?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `Upload failed (HTTP ${res.status})` };
+      }
+      return { ok: true, dropId: data.dropId };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Upload failed" };
+    }
+  }
+
+  async uploadText(text: string, deviceName: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.serverUrl || !this.token) return { ok: false, error: "Not connected to hub" };
+    try {
+      const res = await fetch(`${this.serverUrl}/api/upload`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+          "X-Device-Name": encodeURIComponent(deviceName),
+        },
+        body: JSON.stringify({ text }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) return { ok: false, error: data.error || `HTTP ${res.status}` };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Send failed" };
+    }
+  }
+
+  async deleteItems(ids: string[]): Promise<void> {
+    if (!this.serverUrl || !this.token || ids.length === 0) return;
+    try {
+      await fetch(`${this.serverUrl}/api/history/bulk-delete`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ids }),
+      });
+    } catch {
+      // ignore network failure on delete sync
+    }
+  }
+
+  /**
+   * Direct `+ Add Device` from Desktop Client Mode:
+   * Calls `POST /api/devices` on the connected hub using our paired device token.
+   */
+  async addDevice(
+    name: string,
+    type: "iphone" | "desktop" | "android" | "browser" | "shortcut",
+  ): Promise<HubAddDeviceResult> {
+    if (!this.serverUrl || !this.token) {
+      return { ok: false, error: "Connect to a server first" };
+    }
+    try {
+      const res = await fetch(`${this.serverUrl}/api/devices`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name, type }),
+      });
+      const data = (await res.json().catch(() => ({}))) as HubAddDeviceResult;
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `Add device failed (HTTP ${res.status})` };
+      }
+      return data;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not reach server" };
+    }
+  }
+}
+
+function normalizeRemoteDevices(raw: unknown[]): DeviceInfo[] {
+  const out: DeviceInfo[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const r = entry as Record<string, unknown>;
+    const deviceId = String(r.deviceId || r.id || "").trim();
+    const deviceName = String(r.deviceName || r.name || "Device").trim();
+    if (!deviceId) continue;
+    const rawType = String(r.role || r.type || "mobile").toLowerCase();
+    const role: "desktop" | "mobile" = rawType === "desktop" ? "desktop" : "mobile";
+    out.push({
+      deviceId,
+      deviceName,
+      role,
+      platform: String(r.platform || r.type || role),
+      paused: Boolean(r.paused),
+      connectedAt: Number(r.connectedAt || r.createdAt || Date.now()),
+      lastSeenAt: Number(r.lastSeenAt || Date.now()),
+      online: Boolean(r.online),
+    });
+  }
+  return out;
+}

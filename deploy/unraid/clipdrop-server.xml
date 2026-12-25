@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>ClipDrop-Server</Name>
+  <Repository>ghcr.io/sveininge79/clipdrop-server:latest</Repository>
+  <Registry>https://ghcr.io</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/sveininge79/clipdrop/issues</Support>
+  <Project>https://github.com/sveininge79/clipdrop</Project>
+  <ReadMe>https://github.com/sveininge79/clipdrop/blob/main/deploy/unraid/README.md</ReadMe>
+  <Overview>ClipDrop standalone multi-user photo, file, screenshot, and clipboard sync server with full original resolution uploads, per-user workspaces, optional storage quotas, dedicated Mobile PWA (/app), Apple Share Sheet Shortcut support, and native Unraid Tailscale Serve compatibility.</Overview>
+  <Category>Productivity: Cloud: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:47821]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/sveininge79/clipdrop/main/deploy/unraid/clipdrop-server.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/sveininge79/clipdrop/main/deploy/unraid/clipdrop-icon-256.png</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <TailscaleStateDir>/config/.tailscale_state</TailscaleStateDir>
+  <Config Name="WebUI &amp; API Port" Target="47821" Default="47821" Mode="tcp" Description="HTTP, WebSocket, and Mobile PWA port." Type="Port" Display="always" Required="true" Mask="false">47821</Config>
+  <Config Name="Config &amp; State Directory" Target="/config" Default="/mnt/user/appdata/clipdrop" Mode="rw" Description="Stores state.json, lightweight thumbnails, and Unraid Tailscale state." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/clipdrop</Config>
+  <Config Name="Media Storage Directory" Target="/media" Default="/mnt/user/clipdrop" Mode="rw" Description="Stores full-resolution original photos and files organized per user." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/clipdrop</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID for file ownership (Unraid default: 99 / nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID for file ownership (Unraid default: 100 / users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Public / Tailscale URL (Optional)" Target="CLIPDROP_PUBLIC_URL" Default="" Mode="" Description="Optional external URL override (e.g. https://clipdrop.your-tailnet.ts.net). Leave blank to auto-detect from Tailscale Serve / reverse proxy headers." Type="Variable" Display="always" Required="false" Mask="false"/>
+</Container>

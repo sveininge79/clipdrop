@@ -5,8 +5,15 @@ import os from "node:os";
 import path from "node:path";
 
 export type SaveDateGrouping = "month" | "day" | "flat";
+export type ConnectionMode = "local-server" | "client";
 
 export interface AppConfig {
+  /** Dual-mode selector: "local-server" (embedded LAN server, default) or "client" (connect to Unraid/Docker or another PC hub) */
+  connectionMode: ConnectionMode;
+  remoteServerUrl: string;
+  remoteDeviceToken: string;
+  remoteDeviceId: string;
+  remoteRoomId: string;
   roomId: string;
   token: string;
   deviceId: string;
@@ -286,6 +293,11 @@ export class ClipDropStore {
     }
 
     const defaults: AppConfig = {
+      connectionMode: "local-server",
+      remoteServerUrl: "",
+      remoteDeviceToken: "",
+      remoteDeviceId: "",
+      remoteRoomId: "",
       roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
       token: crypto.randomBytes(24).toString("base64url"),
       deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
@@ -329,6 +341,11 @@ export class ClipDropStore {
       const merged: AppConfig = {
         ...defaults,
         ...raw,
+        connectionMode: raw.connectionMode === "client" ? "client" : "local-server",
+        remoteServerUrl: typeof raw.remoteServerUrl === "string" ? raw.remoteServerUrl.trim().replace(/\/+$/, "") : "",
+        remoteDeviceToken: typeof raw.remoteDeviceToken === "string" ? raw.remoteDeviceToken.trim() : "",
+        remoteDeviceId: typeof raw.remoteDeviceId === "string" ? raw.remoteDeviceId.trim() : "",
+        remoteRoomId: typeof raw.remoteRoomId === "string" ? raw.remoteRoomId.trim() : "",
         serverPort:
           Number.isInteger(portNum) && portNum >= 1024 && portNum <= 65535
             ? portNum

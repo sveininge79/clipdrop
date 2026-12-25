@@ -1,74 +1,72 @@
 <p align="center">
-  <img src="desktop/build/icon.png" alt="ClipDrop Icon" width="108" height="108" />
+  <img src="deploy/unraid/clipdrop-icon-256.png" alt="ClipDrop Icon" width="96" height="96" />
 </p>
 
 <h1 align="center">ClipDrop</h1>
 
 <p align="center">
-  <strong>Fast, 100% local-Wi-Fi photo, file, screenshot, and link transfers between your iPhone, iPad, Android, and Windows 11 PC — full original quality, zero cloud accounts, and zero static IP required.</strong>
+  Fast, private, self-hosted photo, screenshot, file, and clipboard sync between iPhone, iPad, Android, Windows 11, and Unraid/Docker — in <strong>full original resolution</strong> with zero cloud accounts.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sveininge79/clipdrop/releases/latest">
-    <img src="https://img.shields.io/github/v/release/sveininge79/clipdrop?label=Latest%20Windows%20Release&color=0ea5e9&style=for-the-badge" alt="Latest Windows Release" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT License" />
-  </a>
+  <a href="https://github.com/sveininge79/clipdrop/releases/latest"><strong>Download Windows Installer (.exe)</strong></a>
+  &nbsp;•&nbsp;
+  <a href="desktop/README.md">Desktop App Guide</a>
+  &nbsp;•&nbsp;
+  <a href="server/README.md">Docker Server Guide</a>
+  &nbsp;•&nbsp;
+  <a href="deploy/unraid/README.md">Unraid &amp; Tailscale Guide</a>
 </p>
 
 ---
 
-## Why ClipDrop?
+## Choose Your Setup
 
-Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
+ClipDrop supports two flexible, 100% self-hosted architectures using the exact same protocol:
 
-## Key Features (`v0.2.4`)
+1. **Standalone Windows Desktop (Local Server Mode — Default)**
+   - Install `ClipDrop-Setup.exe` on Windows 11.
+   - Runs a built-in local HTTP/WebSocket server on port `47821` with zero-config `.local` mDNS.
+   - Scan the QR code from your iPhone, iPad, or Android to open the Mobile PWA (`/app`) and transfer full-resolution photos, files, and links straight into your Windows clipboard and `Pictures\ClipDrop\` folders.
+   - Zero Docker, zero cloud accounts, zero static IP required.
 
-- **100% Local Wi-Fi Server (Full Original Quality & Multi-Server Ports):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, with quick port presets `:47821`–`:47824` and automatic port stepping for multiple servers on the same network) streams raw photos and files up to `250 MB` straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
-- **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.
-- **Offline-Resilient Mobile & Tablet PWA:** Scan the QR code (or enter a 6-character PIN) on iPhone, iPad, or Android to open the responsive dark-mode PWA directly from your PC — with live WebSocket sync, 15s heartbeat, cached history + offline banner when your PC sleeps, and an automatic `/sw.js` App Shell Service Worker when served over HTTPS.
-- **Modern 3-Column Desktop Command Center:**
-  - Resizable & maximizable dark-mode window with persistent bounds + **Low-RAM Tray Mode** (destroys the Chromium window when closed to the system tray while keeping the local server & mDNS responder active).
-  - Live **Devices** sidebar, **Photos / Files / Links & Text / Pinned Clips** filters, global `Ctrl+F` search, right-hand **Inspector** preview, per-card trashcan, multi-select **`Select`** batch delete, and guarded **`Clear Unpinned`**.
-  - **Auto-Sync Clipboard is OFF by default** — zero background clipboard snooping; only sends when you click **Paste** / **Send**, drop files, or explicitly enable opt-in clipboard watching.
-- **Integrated Technical Photo Editor:**
-  - Full-resolution canvas editing (with HiDPI support, PNG / JPG / WEBP export, Rotate 90° / Flip H / Flip V, Crop & Outward Canvas Expansion, and Canvas Padding) in Normal Split Studio or **Full-Window Mode (`F` / `F11`)**.
-  - Sleek 2-column vertical Left Tool Dock + truly tool-specific Top Properties Bar: Pen (Solid/Dashed), Highlighter (neon swatches + Straight Snap), Destructive Blur / Pixelate / Blackout Redact, Loupe (Circle/Rect 1.5×–3×), Line, Smart Arrow (Single/Double/Elbow 90° + draggable bend handle), Rect (Corner Radius + Fill), Circle, Text (Bold/Italic/Pill Background), Callout (Leader Line / Speech Bubble), Auto-Steps (`S/M/L`, Filled/Outlined), Stamps (`✓`, `✕`, `!`, `★`, `i`), **Manual CAD Dimension Lines** (Arrows/Ticks), and **Manual Angle Tool**.
-- **Organized Local Save Folders & Explorer Integration:**
-  - Automatically sorts drops into `Photos/`, `Screenshots/`, and `Files/` with optional date subfolders (`YYYY-MM`, `YYYY-MM-DD`, or `Flat`).
-  - Right-click any file in Windows Explorer → **Send to ClipDrop** (toggleable in Settings) + Drag-and-Drop onto the app window.
-- **Built-In System Health & 1-Click Network/Firewall Fix:** One-click diagnostics verifying the local server, mDNS (`.local`) responder, Windows `Public` vs `Private` Wi-Fi profile, Windows Firewall rules (`TCP 47821–47840` + `UDP 5353`), storage write access, and Explorer integration — plus a 1-click **`Fix Network & Firewall`** button.
-- **2-Step Apple Share Sheet Shortcut:** Inside the mobile PWA's **Shortcut** tab, tap **1. Copy Shortcut Endpoint** (prefers your `.local` mDNS URL, with a Direct IPv4 fallback) → **2. Install Apple Shortcut** to add the clean Apple-signed iCloud Shortcut template and paste your endpoint during setup *(installing from iCloud requires internet once; all subsequent transfers stay 100% on local Wi-Fi)*.
+2. **Always-On Unraid / Docker Hub + Desktop Client Mode**
+   - Run `ghcr.io/sveininge79/clipdrop-server:latest` on Unraid, Synology, or any Docker host.
+   - **Multi-user workspaces & quotas:** First-run Admin setup, per-user isolated storage (`/media/<userId>`), optional per-user storage quotas, and retention policies.
+   - **Clean Separation of Concerns:**
+     - **`/` (Server Admin WebGUI):** Server status, uptime, storage usage, user management, device pairing, and settings.
+     - **`/app` (Mobile PWA Client):** Dedicated mobile-first dark-mode client for live transfers, full-res uploads, lightbox preview, bulk delete, Apple Shortcut setup, and in-app `+ Add Device`.
+   - **Native Unraid Tailscale Serve Support:** Flip Tailscale Serve on in Unraid for automatic HTTPS (`https://clipdrop.<tailnet>.ts.net`), secure cookies, and remote 5G access without port-forwarding.
+   - Switch ClipDrop Desktop to **Settings → Connection Mode → Client Mode**, enter your Server URL + 6-character PIN, and add phones/tablets directly from Desktop using **`+ Add Device`**.
 
 ---
 
-## Quick Start (3 Steps)
+## Key Features
 
-1. **Install ClipDrop on Windows 11:** Download and run `ClipDrop-Setup-*.exe` from [GitHub Releases](https://github.com/sveininge79/clipdrop/releases/latest) (if Windows SmartScreen appears, click **More info → Run anyway**).
-2. **Allow Private Network Access:** When Windows Firewall prompts, allow ClipDrop on **Private networks** (or run the copyable PowerShell rule in **Settings → System Health**).
-3. **Scan the QR Code on Your Phone:** Click the green **`● Local Server`** pill in the ClipDrop header and scan the **`Stable .local (Recommended)`** QR code with your iPhone, iPad, or Android camera (on the same Wi-Fi). Add it to your Home Screen for 1-tap access.
+- **Full Original Resolution (Zero Resizing):** Streams untouched originals (12MP/48MP photos, RAW, PDFs, ZIPs, up to configurable `250 MB+`) directly to disk.
+- **Integrated Full-Res Desktop Photo Editor:** Non-destructive vector annotations (Pen, Highlighter, Blur/Redact, Magnifier, Shapes, Text, Callout, Auto-Steps, CAD Dimension, Angle, Crop/Canvas) loaded directly from full-res original files.
+- **2-Step Apple Share Sheet Shortcut:** Share photos, screenshots, or files from anywhere in iOS using the Apple-signed [Send to ClipDrop Shortcut](https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618).
+- **Privacy First:** Zero hardcoded personal IPs, room tokens, or default passwords. Background Windows clipboard auto-sync is **OFF by default** (opt-in only).
+- **Persistent Online / Asleep Devices & Disk-Level Delete Sync:** Paired devices remain visible even when sleeping; deleting an item removes it across connected clients and physically frees disk space.
 
 ---
 
 ## Repository Structure
 
-```text
-clipdrop/
-├── desktop/                  # Active Windows 11 Electron + Vite + React + TypeScript app
-│   ├── src/main/             # Main process, local HTTP/WS server, mDNS responder, same-origin PWA, file pipeline
-│   ├── src/preload/          # Context-isolated IPC bridge
-│   ├── src/renderer/         # 3-column Command Center UI, Photo Editor, Settings, Setup Wizard
-│   ├── resources/            # Bundled offline illustrated Setup Guide (setup-guide.html)
-│   └── scripts/              # Icon generator & local smoke test suite
-└── legacy/
-    └── cloudflare-worker/    # Archived pre-v0.2.0 Cloudflare Worker relay (not part of active build)
-```
+Each top-level component is **100% self-contained** (no npm workspaces, no cross-folder imports):
+
+| Directory | Description |
+| :--- | :--- |
+| [`desktop/`](desktop/README.md) | Windows 11 Electron tray & Command Center app (Dual-Mode Local Server / Hub Client + Photo Editor) |
+| [`server/`](server/README.md) | Pure-TypeScript multi-user Node 26 Docker server (`/` Admin WebGUI + `/app` Mobile PWA) |
+| [`deploy/unraid/`](deploy/unraid/README.md) | Unraid Community Applications XML template, maintainer profile, icons, and setup guide |
+| `docker-compose.yml` | Ready-to-run Docker Compose stack for self-hosting `clipdrop-server` |
 
 ---
 
-## Local Development
+## Quick Start (Development)
 
+### Windows Desktop (`desktop/`)
 ```bash
 cd desktop
 npm install
@@ -77,35 +75,22 @@ npm run build
 npm start
 ```
 
-### Run the Local Server Smoke Test
-
-Verifies the rendered PWA script syntax, mDNS (`.local`) DNS codec, `/health`, 6-character PIN pairing, a **25 MB full-resolution streamed upload** with exact SHA-256 byte-match verification, `transferId` deduplication, live WebSocket events + heartbeat, pin preservation on clear, and single/multi delete:
-
+### Standalone Docker Server (`server/`)
 ```bash
-cd desktop
+cd server
+npm install
+npm run typecheck
 npm run build
-node scripts/smoke-test-local.mjs
+npm start
 ```
 
-### Build the Windows NSIS Installer
-
+Or run with Docker Compose:
 ```bash
-cd desktop
-npm run dist:win
+docker compose up -d
 ```
-
-The installer is output to `desktop/release/ClipDrop-Setup-<version>.exe`.
-
----
-
-## Privacy & Security
-
-- **100% Local:** All photos, files, and clipboard items stay strictly on your local Wi-Fi network.
-- **Private Room Token:** A random per-install `roomId` and `token` are stored locally in `%APPDATA%\ClipDrop\config.json` and can be rotated anytime from **Settings → Local Server & Pairing**.
-- **Zero Hardcoded Credentials:** No personal URLs, IPs, hostnames, or tokens exist anywhere in the repository.
 
 ---
 
 ## License
 
-[MIT](LICENSE)
+MIT — see [LICENSE](LICENSE).

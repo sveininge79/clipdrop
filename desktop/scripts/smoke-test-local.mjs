@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.2.4";
+const APP_VERSION = "0.3.0";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");
@@ -203,14 +203,20 @@ async function run() {
   console.log(`Server started at ${baseUrl}`);
 
   try {
-    // 1. GET /health
+    // 1. GET & HEAD /health + /api/health + GET /app
     const healthRes = await fetch(`${baseUrl}/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.ok, true);
-    assert.equal(health.mode, "lan");
+    assert.equal(health.mode, "local-server");
     assert.equal(health.version, APP_VERSION);
-    console.log("PASS [1] GET /health verified:", JSON.stringify(health));
+
+    const apiHealthHead = await fetch(`${baseUrl}/api/health`, { method: "HEAD" });
+    assert.equal(apiHealthHead.status, 200);
+
+    const appRouteRes = await fetch(`${baseUrl}/app`);
+    assert.equal(appRouteRes.status, 200);
+    console.log("PASS [1] GET/HEAD /health & /api/health + GET /app verified");
 
     // 2. PIN generation & claim
     const pinRes = await fetch(`${baseUrl}/api/pin`, {
@@ -524,7 +530,32 @@ async function run() {
     const remembered = (devJson.devices || []).find((d) => d.deviceId === "mob-smoke-1");
     assert.ok(remembered, "Closed mobile device must remain in remembered devices list");
     assert.equal(remembered.online, false, "Closed mobile device must have online === false");
-    console.log("PASS [10] Remembered offline paired device persistence verified");
+
+    // 11. Protocol parity with standalone server: POST /api/devices -> POST /api/pair + GET /api/history
+    const addDevRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ name: "Second PC", type: "desktop" }),
+    });
+    assert.equal(addDevRes.status, 201);
+    const addDevJson = await addDevRes.json();
+    assert.equal(addDevJson.pin.length, 6);
+    assert.ok(addDevJson.pwaPairUrl.includes("/app?pair="));
+
+    const pairRes = await fetch(`${baseUrl}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: addDevJson.pin }),
+    });
+    assert.equal(pairRes.status, 200);
+    const pairJson = await pairRes.json();
+    assert.equal(pairJson.token, TOKEN);
+
+    const histAliasRes = await fetch(`${baseUrl}/api/history`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    assert.equal(histAliasRes.status, 200);
+    console.log("PASS [10-11] Offline device persistence & server protocol parity (/api/devices, /api/pair, /api/history) verified");
 
     console.log("\nALL CLIPDROP v0.2.4 LOCAL SMOKE TESTS PASSED!");
   } finally {

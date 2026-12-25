@@ -13,6 +13,14 @@ release/
 .dev.vars.*
 config.json
 history.json
+*.pem
+*.key
+
+# Local server runtime data & volumes
+data/
+server/data/
+config/
+media/
 
 # Logs & OS junk
 *.log

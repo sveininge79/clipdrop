@@ -5,6 +5,12 @@ export interface ClipDropBridge {
   getState: () => Promise<unknown>;
   updateConfig: (patch: Record<string, unknown>) => Promise<unknown>;
   generatePin: () => Promise<{ ok: boolean; pin: string; expiresAt: number }>;
+  pairWithHub: (serverUrl: string, pin: string) => Promise<{ ok: boolean; error?: string; snapshot?: unknown }>;
+  disconnectHub: () => Promise<unknown>;
+  addRemoteDevice: (
+    name: string,
+    type: "iphone" | "desktop" | "android" | "browser" | "shortcut",
+  ) => Promise<unknown>;
   sendClipboard: () => Promise<{ ok: boolean; kind?: "image" | "text"; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
@@ -75,6 +81,9 @@ const api: ClipDropBridge = {
   getState: () => ipcRenderer.invoke("clipdrop:get-state"),
   updateConfig: (patch) => ipcRenderer.invoke("clipdrop:update-config", patch),
   generatePin: () => ipcRenderer.invoke("clipdrop:generate-pin"),
+  pairWithHub: (serverUrl, pin) => ipcRenderer.invoke("clipdrop:pair-with-hub", serverUrl, pin),
+  disconnectHub: () => ipcRenderer.invoke("clipdrop:disconnect-hub"),
+  addRemoteDevice: (name, type) => ipcRenderer.invoke("clipdrop:add-remote-device", name, type),
   sendClipboard: () => ipcRenderer.invoke("clipdrop:send-clipboard"),
   openExternal: (url) => ipcRenderer.invoke("clipdrop:open-external", url),
   openSetupGuide: () => ipcRenderer.invoke("clipdrop:open-setup-guide"),

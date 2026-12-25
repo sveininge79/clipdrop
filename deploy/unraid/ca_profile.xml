@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Maintainer>
+  <Icon>https://raw.githubusercontent.com/sveininge79/clipdrop/main/deploy/unraid/clipdrop-icon-256.png</Icon>
+  <Profile>Maintainer of ClipDrop — a fast, private, self-hosted photo, screenshot, file, and clipboard sync ecosystem for Windows 11, iOS, iPadOS, Android, and Unraid/Docker.</Profile>
+  <WebPage>https://github.com/sveininge79/clipdrop</WebPage>
+</Maintainer>

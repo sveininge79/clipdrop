@@ -109,6 +109,18 @@ export function App() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
 
+  // Client Mode direct "+ Add Device" modal state
+  const [remoteDevName, setRemoteDevName] = useState("");
+  const [remoteDevType, setRemoteDevType] = useState<"iphone" | "desktop" | "android" | "browser" | "shortcut">("iphone");
+  const [remoteDevBusy, setRemoteDevBusy] = useState(false);
+  const [remoteDevResult, setRemoteDevResult] = useState<{
+    deviceName: string;
+    pin: string;
+    qrDataUrl: string;
+    pwaPairUrl: string;
+    shortcutEndpoint: string;
+  } | null>(null);
+
   const [toast, setToast] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composeInputRef = useRef<HTMLInputElement | null>(null);
@@ -1439,24 +1451,152 @@ export function App() {
           {/* Bottom Status Bar */}
           <footer className="cc-statusbar">
             <span>
-              {localOnline ? `Ready • Local Server (${activeServerUrl})` : "Local Server Offline"}
+              {snapshot.connectionMode === "client"
+                ? snapshot.hubConnected
+                  ? `Ready • Connected to Hub (${snapshot.config.remoteServerUrl})`
+                  : `Client Mode • ${snapshot.hubStatusMessage || "Not Paired"}`
+                : localOnline
+                  ? `Ready • Local Server (${activeServerUrl})`
+                  : "Local Server Offline"}
             </span>
             <span>ClipDrop v{snapshot.appVersion} • Ctrl+Shift+Alt+V to Toggle</span>
           </footer>
         </>
       )}
 
-      {/* QR PAIRING & 6-CHAR PIN MODAL */}
+      {/* QR PAIRING & + ADD DEVICE MODAL (Works in both Local Server Mode & Client Mode) */}
       {pairModalOpen && (
         <div className="cc-modal-backdrop" onClick={() => setPairModalOpen(false)}>
           <div className="cc-modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0, fontSize: 15 }}>Pair New Device (Local Wi-Fi)</h3>
+              <h3 style={{ margin: 0, fontSize: 15 }}>
+                {snapshot.connectionMode === "client"
+                  ? "+ Add Device to Connected Hub"
+                  : "Pair New Device (Local Wi-Fi)"}
+              </h3>
               <button className="icon-btn" onClick={() => setPairModalOpen(false)}>
                 ✕
               </button>
             </div>
 
+            {snapshot.connectionMode === "client" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Add an iPhone, iPad, Android, or another Windows PC directly to{" "}
+                  <code>{snapshot.config.remoteServerUrl || "your server"}</code> without opening the Server WebGUI.
+                </p>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Device name (e.g. My iPhone, iPad)"
+                    value={remoteDevName}
+                    onChange={(e) => setRemoteDevName(e.target.value)}
+                    style={{ flex: 2 }}
+                  />
+                  <select
+                    className="input"
+                    value={remoteDevType}
+                    onChange={(e) =>
+                      setRemoteDevType(
+                        e.target.value as "iphone" | "desktop" | "android" | "browser" | "shortcut",
+                      )
+                    }
+                    style={{ flex: 1 }}
+                  >
+                    <option value="iphone">iPhone / iPad</option>
+                    <option value="desktop">Windows PC</option>
+                    <option value="android">Android</option>
+                    <option value="browser">Browser</option>
+                    <option value="shortcut">Shortcut</option>
+                  </select>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  disabled={remoteDevBusy}
+                  onClick={async () => {
+                    setPinError(null);
+                    setRemoteDevBusy(true);
+                    try {
+                      const res = await window.clipdrop.addRemoteDevice(
+                        remoteDevName.trim() || "New Device",
+                        remoteDevType,
+                      );
+                      if (!res.ok) {
+                        setPinError(res.error || "Could not add device");
+                      } else {
+                        setRemoteDevName("");
+                        setRemoteDevResult({
+                          deviceName: res.device?.name || "New Device",
+                          pin: res.pin || "",
+                          qrDataUrl: res.qrDataUrl || "",
+                          pwaPairUrl: res.pwaPairUrl || "",
+                          shortcutEndpoint: res.shortcutEndpoint || "",
+                        });
+                        showToast("Device created on Hub ✓");
+                      }
+                    } finally {
+                      setRemoteDevBusy(false);
+                    }
+                  }}
+                >
+                  {remoteDevBusy ? "Generating…" : "Generate QR Code & 6-Char PIN"}
+                </button>
+
+                {remoteDevResult && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                      <img
+                        src={remoteDevResult.qrDataUrl}
+                        alt="Hub Pairing QR Code"
+                        style={{ width: 196, height: 196, borderRadius: 12, background: "#ffffff", padding: 8 }}
+                      />
+                    </div>
+                    <div
+                      style={{
+                        fontFamily: 'Consolas, "Cascadia Code", monospace',
+                        fontSize: 26,
+                        fontWeight: 700,
+                        letterSpacing: "0.26em",
+                        color: "#38bdf8",
+                        background: "#0a0e16",
+                        border: "1px solid var(--border)",
+                        borderRadius: 10,
+                        padding: "6px 12px",
+                        textAlign: "center",
+                        userSelect: "text",
+                      }}
+                    >
+                      {remoteDevResult.pin}
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ flex: 1 }}
+                        onClick={async () => {
+                          await window.clipdrop.copyText(remoteDevResult.pwaPairUrl);
+                          showToast("Mobile PWA pair link copied ✓");
+                        }}
+                      >
+                        Copy /app Pair Link
+                      </button>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ flex: 1 }}
+                        onClick={async () => {
+                          await window.clipdrop.copyText(remoteDevResult.shortcutEndpoint);
+                          showToast("Apple Shortcut URL copied ✓");
+                        }}
+                      >
+                        Copy Shortcut URL
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {pinError && <div style={{ color: "var(--red)", fontSize: 12 }}>{pinError}</div>}
+              </div>
+            ) : (
+              <>
             {snapshot.pairing.activeBaseUrl !== snapshot.pairing.localBaseUrl && (
               <div className="cc-seg-pills" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
                 <button
@@ -1559,6 +1699,8 @@ export function App() {
               </div>
             )}
             {pinError && <div style={{ color: "var(--red)", fontSize: 12 }}>{pinError}</div>}
+              </>
+            )}
           </div>
         </div>
       )}

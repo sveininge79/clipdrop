@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import QRCode from "qrcode";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   LOCAL_APPLE_TOUCH_B64,
@@ -67,7 +68,7 @@ export interface LocalServerCallbacks {
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
     "Authorization, Content-Type, X-Room-Id, X-Target-Device, X-Device-Id, X-Device-Name, X-Source, X-Filename, X-Transfer-Id, X-Drop-Id",
   "Access-Control-Expose-Headers": "X-Transfer-Id, X-Drop-Id",
@@ -402,21 +403,35 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    if (method === "GET" && url.pathname === "/health") {
-      sendJson(res, 200, {
+    if ((method === "GET" || method === "HEAD") && (url.pathname === "/health" || url.pathname === "/api/health")) {
+      const payload = JSON.stringify({
         ok: true,
         service: "clipdrop-local",
-        mode: "lan",
+        mode: "local-server",
         version: this.appVersion,
         deviceName: this.config.deviceName,
         port: this.port,
         maxUploadMb: this.config.maxUploadMb || 250,
         timestamp: Date.now(),
       });
+      res.writeHead(200, {
+        ...CORS_HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(Buffer.byteLength(payload)),
+        "Cache-Control": "no-store",
+      });
+      if (method === "HEAD") res.end();
+      else res.end(payload);
       return;
     }
 
-    if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+    if (
+      method === "GET" &&
+      (url.pathname === "/" ||
+        url.pathname === "/index.html" ||
+        url.pathname === "/app" ||
+        url.pathname === "/app/")
+    ) {
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "public, max-age=60, stale-while-revalidate=86400, stale-if-error=604800",
@@ -492,7 +507,7 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    if (method === "POST" && url.pathname === "/api/pin/claim") {
+    if (method === "POST" && (url.pathname === "/api/pin/claim" || url.pathname === "/api/pair")) {
       const bodyBuf = await readSmallBody(req, 16 * 1024);
       if (!bodyBuf) {
         sendJson(res, 413, { ok: false, error: "Payload too large" });
@@ -513,15 +528,18 @@ export class LocalLanServer extends EventEmitter {
         return;
       }
       this.pins.delete(normalized);
+      const base = this.getEffectiveShareUrl() || this.getLocalUrl() || `http://127.0.0.1:${this.port || 47821}`;
       sendJson(res, 200, {
         ok: true,
         roomId: entry.roomId,
         token: entry.token,
+        publicOrigin: base,
+        shortcutEndpoint: `${base}/api/shortcut?room=${encodeURIComponent(entry.roomId)}&token=${encodeURIComponent(entry.token)}`,
       });
       return;
     }
 
-    // Authenticated Devices list
+    // Authenticated Devices list & + Add Device (protocol parity with standalone server)
     if (method === "GET" && url.pathname === "/api/devices") {
       if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
@@ -531,8 +549,48 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
+    if (method === "POST" && url.pathname === "/api/devices") {
+      if (!this.isAuthorizedRequest(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      const bodyBuf = await readSmallBody(req, 16 * 1024);
+      let parsed: { name?: string; type?: string } = {};
+      if (bodyBuf) {
+        try {
+          parsed = JSON.parse(bodyBuf.toString("utf8")) as { name?: string; type?: string };
+        } catch {
+          // ignore
+        }
+      }
+      const generated = this.generateLocalPin();
+      const base = this.getEffectiveShareUrl() || this.getLocalUrl() || `http://127.0.0.1:${this.port || 47821}`;
+      const pwaPairUrl = `${base}/app?pair=${encodeURIComponent(generated.pin)}`;
+      const shortcutEndpoint = `${base}/api/shortcut?room=${encodeURIComponent(this.config.roomId)}&token=${encodeURIComponent(this.config.token)}`;
+      const qrDataUrl = await QRCode.toDataURL(pwaPairUrl, {
+        width: 240,
+        margin: 2,
+        color: { dark: "#0b0f17", light: "#ffffff" },
+      });
+      sendJson(res, 201, {
+        ok: true,
+        device: {
+          id: `dev_${crypto.randomBytes(4).toString("hex")}`,
+          name: String(parsed.name || "New Device").trim().slice(0, 48),
+          type: String(parsed.type || "iphone"),
+        },
+        pin: generated.pin,
+        pinExpiresAt: generated.expiresAt,
+        publicOrigin: base,
+        pwaPairUrl,
+        qrDataUrl,
+        shortcutEndpoint,
+      });
+      return;
+    }
+
     // Authenticated History list / pagination / HTTP catch-up (?since=<ms>&limit=<n>&offset=<n>)
-    if (method === "GET" && url.pathname === "/api/items") {
+    if (method === "GET" && (url.pathname === "/api/items" || url.pathname === "/api/history")) {
       if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
         return;
@@ -550,14 +608,14 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    // Raw file download: GET /api/items/:id/file
-    const fileMatch = /^\/api\/items\/([^/]+)\/file$/.exec(url.pathname);
+    // Raw file download: GET /api/items/:id/file OR GET /api/files/:id
+    const fileMatch = /^\/api\/(?:items\/([^/]+)\/file|files\/([^/]+))$/.exec(url.pathname);
     if (method === "GET" && fileMatch) {
       if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
         return;
       }
-      const itemId = decodeURIComponent(fileMatch[1]);
+      const itemId = decodeURIComponent(fileMatch[1] || fileMatch[2]);
       const item = this.callbacks.findHistoryItem(itemId);
       if (!item) {
         sendJson(res, 404, { ok: false, error: "Item not found" });
@@ -608,8 +666,8 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    // Single item delete: DELETE /api/items/:id
-    const delMatch = /^\/api\/items\/([^/]+)$/.exec(url.pathname);
+    // Single item delete: DELETE /api/items/:id OR DELETE /api/history/:id
+    const delMatch = /^\/api\/(?:items|history)\/([^/]+)$/.exec(url.pathname);
     if (method === "DELETE" && delMatch) {
       if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
@@ -622,8 +680,8 @@ export class LocalLanServer extends EventEmitter {
       return;
     }
 
-    // Multi-item delete: POST /api/items/delete
-    if (method === "POST" && url.pathname === "/api/items/delete") {
+    // Multi-item delete: POST /api/items/delete OR POST /api/history/bulk-delete
+    if (method === "POST" && (url.pathname === "/api/items/delete" || url.pathname === "/api/history/bulk-delete")) {
       if (!this.isAuthorizedRequest(req, url)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
         return;

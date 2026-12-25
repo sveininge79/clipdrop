@@ -1,0 +1,10 @@
+node_modules
+dist
+desktop
+legacy
+.git
+data
+*.pem
+*.key
+.env
+.dev.vars

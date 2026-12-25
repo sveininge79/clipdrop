@@ -29,6 +29,10 @@ export function SettingsPage({
   const [portDraft, setPortDraft] = useState(String(config.serverPort || 47821));
   const [maxUploadDraft, setMaxUploadDraft] = useState(String(config.maxUploadMb || 250));
   const [customShareUrlDraft, setCustomShareUrlDraft] = useState(config.customShareUrl || "");
+  const [hubUrlDraft, setHubUrlDraft] = useState(config.remoteServerUrl || "");
+  const [hubPinDraft, setHubPinDraft] = useState("");
+  const [hubPairing, setHubPairing] = useState(false);
+  const [hubPairError, setHubPairError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState("Saved");
   const [systemCheckReport, setSystemCheckReport] = useState<SystemCheckReport | null>(null);
   const [systemChecking, setSystemChecking] = useState(false);
@@ -68,7 +72,7 @@ export function SettingsPage({
     },
     {
       id: "server",
-      label: "Local Server & Pairing",
+      label: "Connection Mode & Server",
       icon: (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M5 12.55a11 11 0 0 1 14.08 0" />
@@ -458,6 +462,139 @@ export function SettingsPage({
 
           {section === "server" && (
             <div className="cc-settings-grid">
+              {/* First-Class Connection Mode Selector */}
+              <div className="cc-settings-card" style={{ gridColumn: "1 / -1" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <h3>Connection Mode</h3>
+                  <span
+                    className={`pill ${
+                      config.connectionMode === "client"
+                        ? snapshot.hubConnected
+                          ? "pill-green"
+                          : "pill-amber"
+                        : snapshot.serverRunning
+                          ? "pill-green"
+                          : "pill-amber"
+                    }`}
+                  >
+                    ●{" "}
+                    {config.connectionMode === "client"
+                      ? snapshot.hubConnected
+                        ? "Client Mode — Connected to Hub"
+                        : snapshot.hubStatusMessage || "Client Mode — Not Paired"
+                      : snapshot.serverRunning
+                        ? `Local Server Mode — Listening :${snapshot.serverPort}`
+                        : "Local Server Stopped"}
+                  </span>
+                </div>
+
+                <div className="cc-seg-pills" style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                  <button
+                    type="button"
+                    className={`cc-seg-pill ${config.connectionMode !== "client" ? "active" : ""}`}
+                    onClick={() =>
+                      void savePatch(
+                        { connectionMode: "local-server" },
+                        "Switched to Local Server Mode (Standalone)",
+                      )
+                    }
+                  >
+                    Local Server Mode (Default — Standalone)
+                  </button>
+                  <button
+                    type="button"
+                    className={`cc-seg-pill ${config.connectionMode === "client" ? "active" : ""}`}
+                    onClick={() =>
+                      void savePatch(
+                        { connectionMode: "client" },
+                        "Switched to Client Mode (Local server stopped)",
+                      )
+                    }
+                  >
+                    Client Mode (Connect to Hub)
+                  </button>
+                </div>
+
+                {config.connectionMode === "client" ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <p className="muted" style={{ margin: 0 }}>
+                      Connect this PC to an Unraid/Docker <code>clipdrop-server</code> or another Windows PC running ClipDrop in Local Server Mode. The embedded server on port 47821 is stopped while in Client Mode.
+                    </p>
+                    <div>
+                      <label className="field-label">Hub Server URL (LAN IP, .local, or Tailscale Serve HTTPS)</label>
+                      <input
+                        type="url"
+                        className="input"
+                        placeholder="https://clipdrop.your-tailnet.ts.net or http://192.168.1.50:47821"
+                        value={hubUrlDraft}
+                        onChange={(e) => setHubUrlDraft(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label">6-Character Pairing PIN (from Server Admin or Hub PC)</label>
+                      <div className="join-row">
+                        <input
+                          type="text"
+                          className="input"
+                          maxLength={6}
+                          placeholder="ABC234"
+                          style={{ textTransform: "uppercase", letterSpacing: "0.2em", fontWeight: 700 }}
+                          value={hubPinDraft}
+                          onChange={(e) => setHubPinDraft(e.target.value.toUpperCase())}
+                        />
+                        <button
+                          className="btn btn-primary"
+                          disabled={hubPairing}
+                          onClick={async () => {
+                            setHubPairError(null);
+                            setHubPairing(true);
+                            try {
+                              const res = await window.clipdrop.pairWithHub(hubUrlDraft, hubPinDraft);
+                              if (!res.ok) {
+                                setHubPairError(res.error || "Pairing failed");
+                              } else {
+                                setHubPinDraft("");
+                                if (res.snapshot) onSnapshotUpdate(res.snapshot);
+                                onToast("Paired with Hub ✓");
+                              }
+                            } finally {
+                              setHubPairing(false);
+                            }
+                          }}
+                        >
+                          {hubPairing ? "Pairing…" : "Pair & Connect"}
+                        </button>
+                      </div>
+                    </div>
+                    {hubPairError && <div style={{ color: "var(--red)", fontSize: 12 }}>{hubPairError}</div>}
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      {config.remoteDeviceToken && (
+                        <>
+                          <button className="btn btn-primary" onClick={onOpenPairModal}>
+                            + Add Device to Hub
+                          </button>
+                          <button
+                            className="btn btn-danger"
+                            onClick={async () => {
+                              const next = await window.clipdrop.disconnectHub();
+                              onSnapshotUpdate(next);
+                              onToast("Disconnected from Hub");
+                            }}
+                          >
+                            Disconnect / Unpair
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="muted" style={{ margin: 0 }}>
+                    Running standalone embedded server on port <code>{snapshot.serverPort}</code>. Phones, tablets, and other PCs in Client Mode can connect directly to this PC.
+                  </p>
+                )}
+              </div>
+
+              {config.connectionMode !== "client" && (
               <div className="cc-settings-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <h3>Local Server &amp; Pairing</h3>
@@ -648,6 +785,7 @@ export function SettingsPage({
                   </button>
                 </div>
               </div>
+              )}
 
               <div className="cc-settings-card">
                 <h3>Room Credentials</h3>
