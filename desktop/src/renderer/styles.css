@@ -1153,8 +1153,8 @@ body.toast-mode #root {
 }
 
 .cc-dot-online {
-  background: var(--green);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
 }
 
 .cc-dot-offline {

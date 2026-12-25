@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.3.1";
+const APP_VERSION = "0.3.2";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");

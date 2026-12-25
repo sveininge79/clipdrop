@@ -580,15 +580,49 @@ export function App() {
               <img src={appIconUrl} alt="ClipDrop" className="app-logo-img" />
               <strong style={{ fontSize: 15, letterSpacing: "-0.02em" }}>ClipDrop</strong>
               <span className="pill pill-slate">v{snapshot.appVersion}</span>
-              <button
-                type="button"
-                className={`pill ${localOnline ? "pill-green" : "pill-amber"}`}
-                onClick={() => setPairModalOpen(true)}
-                title="Click to show Pairing QR & PIN"
-                style={{ cursor: "pointer", border: "none", fontFamily: "inherit" }}
-              >
-                {localOnline ? `● Local Server (${activeServerUrl})` : "● Local Server Offline"}
-              </button>
+              {(() => {
+                if (snapshot.connectionMode === "client") {
+                  let fallbackHost = "";
+                  try {
+                    if (config.remoteServerUrl) fallbackHost = new URL(config.remoteServerUrl).host;
+                  } catch {
+                    fallbackHost = config.remoteServerUrl || "";
+                  }
+                  const hubLabel = snapshot.hubServerName || fallbackHost || "Hub";
+                  const pillClass = snapshot.hubConnected
+                    ? "pill-green"
+                    : snapshot.hubState === "reconnecting"
+                      ? "pill-amber"
+                      : "pill-red";
+                  const pillText = snapshot.hubConnected
+                    ? `● Connected · ${hubLabel}`
+                    : snapshot.hubState === "reconnecting"
+                      ? `● Reconnecting · ${hubLabel}`
+                      : `● Server Offline · ${hubLabel}`;
+                  return (
+                    <button
+                      type="button"
+                      className={`pill ${pillClass}`}
+                      onClick={() => (snapshot.hubConnected ? setPairModalOpen(true) : setView("settings"))}
+                      title={config.remoteServerUrl || "Configure Hub Server in Settings"}
+                      style={{ cursor: "pointer", border: "none", fontFamily: "inherit" }}
+                    >
+                      {pillText}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    className={`pill ${localOnline ? "pill-green" : "pill-amber"}`}
+                    onClick={() => setPairModalOpen(true)}
+                    title={localOnline ? `Local Server: ${activeServerUrl}` : "Local Server Offline"}
+                    style={{ cursor: "pointer", border: "none", fontFamily: "inherit" }}
+                  >
+                    {localOnline ? "● Local Server Online" : "● Local Server Offline"}
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="cc-topbar-center">

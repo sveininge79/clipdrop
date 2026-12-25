@@ -89,6 +89,8 @@ interface AppSnapshot {
   config: AppConfig;
   connectionMode: AppConfig["connectionMode"];
   hubConnected: boolean;
+  hubState?: "connected" | "reconnecting" | "offline";
+  hubServerName?: string;
   hubStatusMessage?: string;
   serverRunning: boolean;
   serverPort: number;
@@ -1465,6 +1467,8 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     config,
     connectionMode: config.connectionMode,
     hubConnected: Boolean(hubClient?.isConnected()),
+    hubState: hubClient?.getConnectionState() || "offline",
+    hubServerName: hubClient?.getServerName() || "",
     hubStatusMessage: hubClient?.getStatusMessage(),
     serverRunning: Boolean(localServer?.getPort()),
     serverPort: port,

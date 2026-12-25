@@ -55,11 +55,27 @@ export class HubClient extends EventEmitter {
   private reconnectAttempt = 0;
   private running = false;
   private connected = false;
+  private connectionState: "connected" | "reconnecting" | "offline" = "offline";
+  private serverName = "";
   private statusMessage = "Not paired";
   private devices: DeviceInfo[] = [];
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  getConnectionState(): "connected" | "reconnecting" | "offline" {
+    return this.connectionState;
+  }
+
+  getServerName(): string {
+    if (this.serverName) return this.serverName;
+    if (!this.serverUrl) return "";
+    try {
+      return new URL(this.serverUrl).host;
+    } catch {
+      return this.serverUrl;
+    }
   }
 
   getStatusMessage(): string {
@@ -126,12 +142,32 @@ export class HubClient extends EventEmitter {
     this.token = token;
     this.running = true;
     this.reconnectAttempt = 0;
+    this.connectionState = "reconnecting";
+    void this.fetchServerName();
     this.connect();
+  }
+
+  private async fetchServerName(): Promise<void> {
+    if (!this.serverUrl) return;
+    try {
+      const res = await fetch(`${this.serverUrl}/api/health`);
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as { serverName?: string; deviceName?: string };
+      const name = (data.serverName || data.deviceName || "").trim();
+      if (name) {
+        this.serverName = name;
+        this.emit("status", this.connected, this.statusMessage);
+      }
+    } catch {
+      // fallback to host from URL
+    }
   }
 
   stop(): void {
     this.running = false;
     this.connected = false;
+    this.connectionState = "offline";
+    this.serverName = "";
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -209,6 +245,7 @@ export class HubClient extends EventEmitter {
 
       if (msg.type === "auth:ok") {
         this.connected = true;
+        this.connectionState = "connected";
         this.reconnectAttempt = 0;
         this.statusMessage = `Connected to ${this.serverUrl}`;
         if (Array.isArray(msg.devices)) {
@@ -218,6 +255,7 @@ export class HubClient extends EventEmitter {
         this.emit("presence", this.getDevices());
       } else if (msg.type === "auth:error") {
         this.connected = false;
+        this.connectionState = "offline";
         this.statusMessage = String(msg.message || "Authentication rejected");
         this.emit("status", false, this.statusMessage);
       } else if (msg.type === "presence" && Array.isArray(msg.devices)) {
@@ -237,11 +275,12 @@ export class HubClient extends EventEmitter {
       if (this.ws !== sock) return;
       this.ws = null;
       this.connected = false;
+      this.connectionState = this.running ? "reconnecting" : "offline";
       if (this.pingTimer) {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
-      this.statusMessage = "Reconnecting…";
+      this.statusMessage = this.running ? "Reconnecting…" : "Server Offline";
       this.emit("status", false, this.statusMessage);
       this.scheduleReconnect();
     });

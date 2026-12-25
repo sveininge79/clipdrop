@@ -149,6 +149,8 @@ export interface AppSnapshot {
   config: AppConfig;
   connectionMode: ConnectionMode;
   hubConnected: boolean;
+  hubState?: "connected" | "reconnecting" | "offline";
+  hubServerName?: string;
   hubStatusMessage?: string;
   serverRunning: boolean;
   serverPort: number;

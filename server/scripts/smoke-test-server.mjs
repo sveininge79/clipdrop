@@ -71,6 +71,10 @@ async function run() {
     assert.equal(appRes.status, 200);
     const appHtml = await appRes.text();
     assert.ok(appHtml.includes('id="dropZone"') && appHtml.includes('id="feedGrid"'), "GET /app must render Mobile PWA transfer client");
+    assert.ok(appHtml.includes("env(safe-area-inset-top)"), "GET /app must include env(safe-area-inset-top) for Dynamic Island safe area");
+    assert.ok(!appHtml.includes("Sign Out"), "GET /app header must NOT render a Sign Out button");
+    assert.ok(appHtml.includes("<title>ClipDrop</title>"), "GET /app title must be clean ClipDrop without server name");
+    assert.ok(appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must style online device dots bright green (#22c55e)");
     const appScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(appScripts.length >= 1, "Expected inline <script> in Mobile PWA /app");
     for (const m of appScripts) {

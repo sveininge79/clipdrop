@@ -24,7 +24,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-  <title>ClipDrop — ${escapeAttr(opts.serverName)}</title>
+  <title>ClipDrop</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -34,7 +34,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       --text: #eef2f9;
       --muted: #8b98b2;
       --accent: #38bdf8;
-      --green: #34d399;
+      --green: #22c55e;
       --amber: #fbbf24;
       --red: #f87171;
     }
@@ -45,25 +45,33 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       min-height: 100vh;
-      padding-bottom: env(safe-area-inset-bottom, 0px);
+      padding-top: max(14px, env(safe-area-inset-top));
+      padding-right: env(safe-area-inset-right, 0px);
+      padding-bottom: max(16px, env(safe-area-inset-bottom));
+      padding-left: env(safe-area-inset-left, 0px);
     }
-    .app { max-width: 960px; margin: 0 auto; padding: 12px 12px 48px; display: flex; flex-direction: column; gap: 12px; }
+    .app { max-width: 960px; margin: 0 auto; padding: 0 12px 48px; display: flex; flex-direction: column; gap: 12px; }
     .topbar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      flex-wrap: wrap;
+      padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
-    .logo { width: 34px; height: 34px; border-radius: 9px; display: block; }
-    .title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.02em; }
+    .logo { width: 32px; height: 32px; border-radius: 9px; display: block; }
+    .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
     .pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
-      font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
     }
-    .pill-green { color: var(--green); border-color: rgba(52,211,153,0.4); background: rgba(52,211,153,0.12); }
+    .pill-green { color: #22c55e; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.14); }
     .pill-amber { color: var(--amber); border-color: rgba(251,191,36,0.4); background: rgba(251,191,36,0.12); }
     .pill-red { color: var(--red); border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.12); }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex-shrink: 0; }
+    .status-line { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 2px; }
+    .status-online { color: #22c55e; font-weight: 600; }
+    .status-offline { color: var(--muted); }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .status-dot-online { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.55); }
+    .status-dot-offline { background: #64748b; }
     .nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .tab-btn {
       padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
@@ -139,17 +147,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     <header class="topbar">
       <div class="brand">
         <img src="/icon-192.png" alt="ClipDrop" class="logo" />
-        <div>
-          <div class="title"><span id="serverNameHeading">${escapeAttr(opts.serverName)}</span> <span class="pill">v${escapeAttr(opts.version)}</span></div>
-          <div class="row" style="margin-top:3px;">
-            <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Connecting…</span></span>
-            <span id="deviceSelfPill" class="pill hidden"></span>
-          </div>
-        </div>
+        <div class="title">ClipDrop</div>
       </div>
-      <div id="topActions" class="row hidden">
-        <button id="logoutBtn" class="btn btn-sm" type="button">Sign Out</button>
-      </div>
+      <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Reconnecting</span></span>
     </header>
 
     <!-- Not Connected / Reconnecting Banner -->
@@ -260,6 +260,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         <div class="card">
           <h2>Your Paired Devices</h2>
           <div id="devicesList" style="display:flex; flex-direction:column; gap:8px;"></div>
+          <div style="padding-top:8px; border-top:1px solid var(--border); display:flex; justify-content:flex-end;">
+            <button id="unpairDeviceBtn" class="btn btn-sm" type="button">Unpair This Device</button>
+          </div>
         </div>
       </section>
 
@@ -513,9 +516,15 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               const row = document.createElement("div");
               row.className = "table-row";
               const left = document.createElement("div");
-              left.innerHTML = '<div style="font-weight:600; font-size:13px;"></div><div class="muted"></div>';
-              left.querySelector("div").textContent = d.name + " (" + d.type + ")";
-              left.querySelector(".muted").textContent = d.online ? "● Online" : "○ Asleep";
+              const titleEl = document.createElement("div");
+              titleEl.style.cssText = "font-weight:600; font-size:13px;";
+              titleEl.textContent = d.name + " (" + d.type + ")";
+              const statusEl = document.createElement("div");
+              statusEl.className = "status-line " + (d.online ? "status-online" : "status-offline");
+              const dotEl = document.createElement("span");
+              dotEl.className = "status-dot " + (d.online ? "status-dot-online" : "status-dot-offline");
+              statusEl.append(dotEl, document.createTextNode(d.online ? "Online" : "Asleep / Offline"));
+              left.append(titleEl, statusEl);
               const right = document.createElement("div");
               right.className = "row";
 
@@ -635,7 +644,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         sock.onclose = () => {
           if (ws !== sock) return;
           ws = null;
-          setConn("amber", "Not Connected");
+          setConn("amber", "Offline");
           reconnectTimer = setTimeout(connectWs, Math.min(10000, 700 * Math.pow(2, reconnectAttempt++)));
         };
       }
@@ -681,10 +690,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         try {
           const res = await fetch("/api/auth/me", { cache: "no-store" });
           const data = await res.json();
-          if (data.settings?.serverName) $("serverNameHeading").textContent = data.settings.serverName;
 
           if (!data.authenticated) {
-            setConn("amber", "Not Paired");
+            setConn("amber", "Offline");
             $("authView").classList.remove("hidden");
             $("mainView").classList.add("hidden");
             return;
@@ -693,15 +701,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           me = data;
           $("authView").classList.add("hidden");
           $("mainView").classList.remove("hidden");
-          $("topActions").classList.remove("hidden");
-          $("deviceSelfPill").classList.remove("hidden");
-          $("deviceSelfPill").textContent = data.device ? data.device.name : ("@" + data.user.username);
 
           void loadHistory();
           void loadDevices();
           connectWs();
         } catch {
-          setConn("amber", "Not Connected");
+          setConn("amber", "Offline");
           if (items.length > 0) {
             me = { offline: true };
             $("mainView").classList.remove("hidden");
@@ -745,7 +750,8 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         location.reload();
       };
 
-      $("logoutBtn").onclick = async () => {
+      $("unpairDeviceBtn").onclick = async () => {
+        if (!confirm("Unpair this device from ClipDrop?")) return;
         await fetch("/api/auth/logout", { method: "POST" });
         location.reload();
       };
