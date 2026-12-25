@@ -14,6 +14,8 @@ export interface AppConfig {
   remoteDeviceToken: string;
   remoteDeviceId: string;
   remoteRoomId: string;
+  /** Last acknowledged workspace seq from the connected Hub server */
+  hubLastSeq: number;
   roomId: string;
   token: string;
   deviceId: string;
@@ -284,6 +286,34 @@ export class ClipDropStore {
     return this.getHistory();
   }
 
+  /**
+   * Removes any local history items whose ID is not in `activeIds` (used when reconciling
+   * Client Mode against the connected Hub's authoritative workspace history).
+   */
+  pruneHistoryNotIn(activeIds: Set<string>): boolean {
+    let changed = false;
+    const kept: DropHistoryItem[] = [];
+    for (const item of this.history) {
+      if (activeIds.has(item.id)) {
+        kept.push(item);
+      } else {
+        changed = true;
+        if (item.localFilePath && item.localFilePath !== item.savedPath) {
+          try {
+            if (fs.existsSync(item.localFilePath)) fs.unlinkSync(item.localFilePath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    if (changed) {
+      this.history = kept;
+      this.saveHistory();
+    }
+    return changed;
+  }
+
   private loadOrCreateConfig(): AppConfig {
     let defaultSaveDir = path.join(os.homedir(), "Pictures", "ClipDrop");
     try {
@@ -298,6 +328,7 @@ export class ClipDropStore {
       remoteDeviceToken: "",
       remoteDeviceId: "",
       remoteRoomId: "",
+      hubLastSeq: 0,
       roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
       token: crypto.randomBytes(24).toString("base64url"),
       deviceId: `pc_${crypto.randomBytes(6).toString("hex")}`,
@@ -346,6 +377,10 @@ export class ClipDropStore {
         remoteDeviceToken: typeof raw.remoteDeviceToken === "string" ? raw.remoteDeviceToken.trim() : "",
         remoteDeviceId: typeof raw.remoteDeviceId === "string" ? raw.remoteDeviceId.trim() : "",
         remoteRoomId: typeof raw.remoteRoomId === "string" ? raw.remoteRoomId.trim() : "",
+        hubLastSeq:
+          typeof raw.hubLastSeq === "number" && Number.isFinite(raw.hubLastSeq) && raw.hubLastSeq >= 0
+            ? Math.floor(raw.hubLastSeq)
+            : 0,
         serverPort:
           Number.isInteger(portNum) && portNum >= 1024 && portNum <= 65535
             ? portNum

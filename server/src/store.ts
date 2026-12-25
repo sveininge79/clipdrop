@@ -61,6 +61,7 @@ export class ServerStore {
       recoveryKeyHash: null,
       vapidPublicKey: generatedVapid.publicKey,
       vapidPrivateKey: generatedVapid.privateKey,
+      userSeqs: {},
       settings: {
         serverName: "ClipDrop Server",
         publicUrl: (process.env.CLIPDROP_PUBLIC_URL || "").trim().replace(/\/+$/, ""),
@@ -97,6 +98,10 @@ export class ServerStore {
           typeof raw.vapidPrivateKey === "string" && raw.vapidPrivateKey.length >= 16
             ? raw.vapidPrivateKey
             : fallback.vapidPrivateKey,
+        userSeqs:
+          raw.userSeqs && typeof raw.userSeqs === "object" && !Array.isArray(raw.userSeqs)
+            ? { ...(raw.userSeqs as Record<string, number>) }
+            : {},
         settings: {
           serverName: raw.settings?.serverName || fallback.settings.serverName,
           publicUrl: typeof raw.settings?.publicUrl === "string" ? raw.settings.publicUrl.trim() : "",
@@ -110,9 +115,50 @@ export class ServerStore {
         devices: Array.isArray(raw.devices) ? raw.devices : [],
         history: Array.isArray(raw.history) ? raw.history : [],
       };
-      const needsVapidPersist =
-        !raw.vapidPublicKey || !raw.vapidPrivateKey;
-      if (needsVapidPersist) {
+      // Backfill monotonic seq & deliveredDeviceIds for any pre-v0.3.5 history items
+      // Pre-populate deliveredDeviceIds with already-existing paired devices so upgrades
+      // don't re-notify old history as "missed".
+      let needsMigration = !raw.vapidPublicKey || !raw.vapidPrivateKey || !raw.userSeqs;
+      const existingDeviceIdsByUser = new Map<string, string[]>();
+      for (const d of merged.devices) {
+        if (d.revokedAt) continue;
+        const arr = existingDeviceIdsByUser.get(d.userId) || [];
+        arr.push(d.id);
+        existingDeviceIdsByUser.set(d.userId, arr);
+      }
+      const byUserAsc = new Map<string, HistoryItemRecord[]>();
+      for (const h of merged.history) {
+        if (!Array.isArray(h.deliveredDeviceIds)) {
+          const seeded = new Set<string>(existingDeviceIdsByUser.get(h.userId) || []);
+          if (h.fromDeviceId) seeded.add(h.fromDeviceId);
+          h.deliveredDeviceIds = Array.from(seeded);
+          needsMigration = true;
+        }
+        const list = byUserAsc.get(h.userId) || [];
+        list.push(h);
+        byUserAsc.set(h.userId, list);
+      }
+      for (const [uid, list] of byUserAsc) {
+        list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        let maxSeq = Math.max(0, Number(merged.userSeqs[uid]) || 0);
+        for (const h of list) {
+          if (typeof h.seq === "number" && h.seq > 0) {
+            if (h.seq > maxSeq) maxSeq = h.seq;
+          }
+        }
+        for (const h of list) {
+          if (typeof h.seq !== "number" || h.seq <= 0) {
+            maxSeq += 1;
+            h.seq = maxSeq;
+            needsMigration = true;
+          }
+        }
+        if ((merged.userSeqs[uid] || 0) < maxSeq) {
+          merged.userSeqs[uid] = maxSeq;
+          needsMigration = true;
+        }
+      }
+      if (needsMigration) {
         this.writeStateSync(merged);
       } else {
         this.stateMtimeMs = this.readStateMtimeMs();
@@ -554,14 +600,86 @@ export class ServerStore {
     return abs;
   }
 
-  getHistoryForUser(userId: string, opts?: { since?: number; limit?: number }): HistoryItemRecord[] {
+  nextSeqForUser(userId: string): number {
+    const cur = Math.max(0, Number(this.state.userSeqs[userId]) || 0);
+    const next = cur + 1;
+    this.state.userSeqs[userId] = next;
+    return next;
+  }
+
+  getLatestSeqForUser(userId: string): number {
+    let maxSeq = Math.max(0, Number(this.state.userSeqs[userId]) || 0);
+    for (const h of this.state.history) {
+      if (h.userId === userId && (h.seq || 0) > maxSeq) maxSeq = h.seq;
+    }
+    return maxSeq;
+  }
+
+  getActiveItemIdsForUser(userId: string): string[] {
+    return this.state.history.filter((h) => h.userId === userId).map((h) => h.id);
+  }
+
+  getHistoryForUser(
+    userId: string,
+    opts?: { since?: number; sinceSeq?: number; limit?: number },
+  ): HistoryItemRecord[] {
     let items = this.state.history.filter((h) => h.userId === userId);
+    if (opts?.sinceSeq !== undefined && Number.isFinite(opts.sinceSeq) && opts.sinceSeq >= 0) {
+      items = items.filter((h) => (h.seq || 0) > opts.sinceSeq!);
+      items.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+      const limit = Math.max(1, Math.min(500, opts?.limit || 200));
+      return items.slice(0, limit);
+    }
     if (opts?.since && opts.since > 0) {
       items = items.filter((h) => h.createdAt > opts.since!);
     }
-    items.sort((a, b) => b.createdAt - a.createdAt);
+    items.sort((a, b) => (b.seq || 0) - (a.seq || 0) || b.createdAt - a.createdAt);
     const limit = Math.max(1, Math.min(500, opts?.limit || 100));
     return items.slice(0, limit);
+  }
+
+  getMissedItemsForDevice(
+    userId: string,
+    deviceId: string | null,
+    lastSeq: number,
+  ): HistoryItemRecord[] {
+    const safeLastSeq = Number.isFinite(lastSeq) && lastSeq >= 0 ? lastSeq : 0;
+    const missed = this.state.history.filter((h) => {
+      if (h.userId !== userId) return false;
+      if (deviceId && h.fromDeviceId === deviceId) return false;
+      const beyondSeq = (h.seq || 0) > safeLastSeq;
+      const notDelivered = Boolean(deviceId && !h.deliveredDeviceIds?.includes(deviceId));
+      return beyondSeq || notDelivered;
+    });
+    missed.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+    return missed;
+  }
+
+  async ackHistoryForDevice(
+    userId: string,
+    deviceId: string,
+    opts: { upToSeq?: number; itemIds?: string[] },
+  ): Promise<number> {
+    if (!deviceId) return 0;
+    const upToSeq =
+      opts.upToSeq !== undefined && Number.isFinite(opts.upToSeq) ? opts.upToSeq : undefined;
+    const idSet = Array.isArray(opts.itemIds) && opts.itemIds.length > 0 ? new Set(opts.itemIds) : null;
+    let acked = 0;
+    for (const h of this.state.history) {
+      if (h.userId !== userId) continue;
+      const matchesSeq = upToSeq !== undefined && (h.seq || 0) <= upToSeq;
+      const matchesId = Boolean(idSet && idSet.has(h.id));
+      if (!matchesSeq && !matchesId) continue;
+      if (!Array.isArray(h.deliveredDeviceIds)) h.deliveredDeviceIds = [];
+      if (!h.deliveredDeviceIds.includes(deviceId)) {
+        h.deliveredDeviceIds.push(deviceId);
+        acked += 1;
+      }
+    }
+    if (acked > 0) {
+      await this.scheduleSave();
+    }
+    return acked;
   }
 
   findHistoryItem(itemId: string): HistoryItemRecord | undefined {
@@ -578,6 +696,7 @@ export class ServerStore {
   toPublicItem(item: HistoryItemRecord): PublicHistoryItemDto {
     return {
       id: item.id,
+      seq: item.seq || 0,
       transferId: item.transferId,
       kind: item.kind,
       filename: item.filename,

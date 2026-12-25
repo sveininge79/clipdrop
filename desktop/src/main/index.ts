@@ -26,7 +26,7 @@ import {
   registerExplorerContextMenu,
   unregisterExplorerContextMenu,
 } from "./context-menu-reg";
-import { HubClient, type HubRemoteItem } from "./hub-client";
+import { HubClient, type HubRemoteItem, type HubSyncPayload } from "./hub-client";
 import {
   ClipboardHashGuard,
   createLocalTextDrop,
@@ -467,7 +467,10 @@ if (!gotLock) {
       void broadcastSnapshot();
     });
     hubClient.on("item_added", (remote: HubRemoteItem) => {
-      void handleIncomingHubItem(remote);
+      void handleIncomingHubItem(remote, { notify: true, applyAutoActions: true });
+    });
+    hubClient.on("sync", (payload: HubSyncPayload) => {
+      void handleHubSync(payload);
     });
     hubClient.on("item_deleted", (ids: string[]) => {
       if (ids.length > 0) {
@@ -971,7 +974,7 @@ async function applyConnectionMode(cfg: AppConfig): Promise<void> {
     }
     await localServer.stop();
     if (cfg.remoteServerUrl && cfg.remoteDeviceToken) {
-      hubClient.start(cfg.remoteServerUrl, cfg.remoteDeviceToken);
+      hubClient.start(cfg.remoteServerUrl, cfg.remoteDeviceToken, cfg.hubLastSeq || 0);
     } else {
       hubClient.stop();
     }
@@ -985,15 +988,25 @@ async function applyConnectionMode(cfg: AppConfig): Promise<void> {
   }
 }
 
-async function handleIncomingHubItem(remote: HubRemoteItem): Promise<void> {
+async function handleIncomingHubItem(
+  remote: HubRemoteItem,
+  opts?: { notify?: boolean; applyAutoActions?: boolean; isSyncHydration?: boolean },
+): Promise<DropHistoryItem | undefined> {
   const cfg = store.getConfig();
-  if (cfg.paused) return;
-  if (remote.fromDeviceId && cfg.remoteDeviceId && remote.fromDeviceId === cfg.remoteDeviceId) {
-    return;
+  if (cfg.paused && !opts?.isSyncHydration) return undefined;
+  if (
+    !opts?.isSyncHydration &&
+    remote.fromDeviceId &&
+    cfg.remoteDeviceId &&
+    remote.fromDeviceId === cfg.remoteDeviceId
+  ) {
+    return undefined;
   }
   const transferId = (remote.transferId || remote.id || "").trim();
-  if (transferId && store.findHistoryByTransferId(transferId)) return;
+  const existing = store.findHistoryItem(remote.id) || (transferId ? store.findHistoryByTransferId(transferId) : undefined);
+  if (existing) return existing;
 
+  const isFromSelf = Boolean(remote.fromDeviceId && cfg.remoteDeviceId && remote.fromDeviceId === cfg.remoteDeviceId);
   const meta: RelayedDropStartMessage = {
     type: "drop:start",
     dropId: remote.id,
@@ -1005,36 +1018,166 @@ async function handleIncomingHubItem(remote: HubRemoteItem): Promise<void> {
     sha256: remote.sha256 || "",
     fromDeviceId: remote.fromDeviceId || "hub",
     fromDeviceName: remote.fromDeviceName || "Remote Device",
-    source: "mobile",
+    source: isFromSelf ? "desktop" : "mobile",
     createdAt: remote.createdAt || Date.now(),
   };
 
+  const applyAutoActions = opts?.applyAutoActions !== false && !isFromSelf;
+  const shouldNotify = opts?.notify !== false && !isFromSelf;
+
   if (remote.kind === "text") {
-    await processIncomingTextUnified(Buffer.from(remote.textContent || "", "utf8"), meta);
-    return;
+    if (applyAutoActions) {
+      const res = await processIncomingTextUnified(Buffer.from(remote.textContent || "", "utf8"), meta);
+      if (remote.seq) {
+        store.updateConfig({ hubLastSeq: Math.max(cfg.hubLastSeq || 0, remote.seq) });
+        void hubClient.sendAck(remote.seq, [remote.id]);
+      }
+      return res.item;
+    }
+    const item: DropHistoryItem = {
+      id: remote.id,
+      transferId: transferId || undefined,
+      kind: "text",
+      textContent: remote.textContent || "",
+      filename: remote.filename || "clip.txt",
+      mimeType: "text/plain; charset=utf-8",
+      width: 0,
+      height: 0,
+      byteLength: remote.byteLength || Buffer.byteLength(remote.textContent || "", "utf8"),
+      sha256: remote.sha256 || "",
+      fromDeviceName: remote.fromDeviceName || "Remote Device",
+      source: isFromSelf ? "desktop" : "mobile",
+      createdAt: remote.createdAt || Date.now(),
+      localFilePath: "",
+      thumbnailDataUrl: "",
+    };
+    store.addHistoryItem(item);
+    if (shouldNotify) showDropNotification(cfg, item.fromDeviceName, "text", item, false);
+    void broadcastSnapshot();
+    return item;
   }
 
-  const tmpDir = path.join(os.tmpdir(), "clipdrop-hub-dl");
-  fs.mkdirSync(tmpDir, { recursive: true });
-  const tmpPath = path.join(tmpDir, `hub_${crypto.randomUUID()}.tmp`);
-  try {
-    const ok = await hubClient.downloadFileToPath(
-      remote.fileUrl || `/api/files/${encodeURIComponent(remote.id)}`,
-      tmpPath,
-    );
-    if (!ok || !fs.existsSync(tmpPath)) return;
-    const stat = fs.statSync(tmpPath);
-    const sha256 =
-      remote.sha256 ||
-      crypto.createHash("sha256").update(fs.readFileSync(tmpPath)).digest("hex");
-    await processIncomingStreamedFileUnified(tmpPath, sha256, stat.size, meta);
-  } catch {
+  // If this is a missed item with auto-actions enabled, download full-res file & run full pipeline
+  if (applyAutoActions) {
+    const tmpDir = path.join(os.tmpdir(), "clipdrop-hub-dl");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpPath = path.join(tmpDir, `hub_${crypto.randomUUID()}.tmp`);
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      const ok = await hubClient.downloadFileToPath(
+        remote.fileUrl || `/api/files/${encodeURIComponent(remote.id)}`,
+        tmpPath,
+      );
+      if (!ok || !fs.existsSync(tmpPath)) return undefined;
+      const stat = fs.statSync(tmpPath);
+      const sha256 =
+        remote.sha256 ||
+        crypto.createHash("sha256").update(fs.readFileSync(tmpPath)).digest("hex");
+      const res = await processIncomingStreamedFileUnified(tmpPath, sha256, stat.size, meta);
+      if (remote.seq) {
+        store.updateConfig({ hubLastSeq: Math.max(cfg.hubLastSeq || 0, remote.seq) });
+        void hubClient.sendAck(remote.seq, [remote.id]);
+      }
+      return res.item;
     } catch {
-      // ignore
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      return undefined;
     }
   }
+
+  // Lightweight feed hydration: cache thumbnail & local file without overwriting clipboard or spamming notifications
+  const thumbDataUrl =
+    remote.kind === "image" && (remote.thumbUrl || remote.fileUrl)
+      ? await hubClient.fetchThumbnailDataUrl(remote.thumbUrl || remote.fileUrl || "")
+      : "";
+  let localFilePath = "";
+  if (remote.fileUrl) {
+    const safeId = remote.id.replace(/[^a-zA-Z0-9_-]/g, "");
+    const rawExt = path.extname(remote.filename || "").replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".bin";
+    const dest = path.join(store.getHistoryImagesDir(), `${safeId}${rawExt}`);
+    if (fs.existsSync(dest)) {
+      localFilePath = dest;
+    } else {
+      const ok = await hubClient.downloadFileToPath(remote.fileUrl, dest);
+      if (ok) localFilePath = dest;
+    }
+  }
+  const hydrated: DropHistoryItem = {
+    id: remote.id,
+    transferId: transferId || undefined,
+    kind: remote.kind === "image" ? "image" : "file",
+    category: remote.kind === "image" ? "Photos" : "Files",
+    filename: remote.filename || "clipdrop-file",
+    mimeType: remote.mimeType || "application/octet-stream",
+    width: 0,
+    height: 0,
+    byteLength: remote.byteLength || 0,
+    sha256: remote.sha256 || "",
+    fromDeviceName: remote.fromDeviceName || "Remote Device",
+    source: isFromSelf ? "desktop" : "mobile",
+    createdAt: remote.createdAt || Date.now(),
+    localFilePath,
+    thumbnailDataUrl: thumbDataUrl,
+  };
+  store.addHistoryItem(hydrated);
+  if (shouldNotify) {
+    showDropNotification(cfg, hydrated.fromDeviceName, hydrated.kind === "image" ? "image" : "file", hydrated, false);
+  }
+  void broadcastSnapshot();
+  return hydrated;
+}
+
+async function handleHubSync(payload: HubSyncPayload): Promise<void> {
+  const cfg = store.getConfig();
+  if (cfg.connectionMode !== "client") return;
+
+  // 1. Reconcile deletions & clear stale Local-Server-Mode items
+  const activeIds = new Set(payload.items.map((it) => it.id));
+  store.pruneHistoryNotIn(activeIds);
+
+  // 2. Hydrate any missing workspace items (oldest-first so newest lands on top)
+  const missedIds = new Set(payload.missedItems.map((m) => m.id));
+  const nonMissedAsc = payload.items
+    .filter((it) => !missedIds.has(it.id))
+    .slice()
+    .reverse();
+  for (const item of nonMissedAsc) {
+    if (!store.findHistoryItem(item.id)) {
+      await handleIncomingHubItem(item, { notify: false, applyAutoActions: false, isSyncHydration: true });
+    }
+  }
+
+  // 3. Process missed items chronologically; apply auto-save/clipboard cleanly to newest missed item
+  const missed = payload.missedItems || [];
+  if (missed.length > 0) {
+    const individualNotifications = missed.length <= 3;
+    for (let i = 0; i < missed.length; i++) {
+      const m = missed[i];
+      const isNewest = i === missed.length - 1;
+      await handleIncomingHubItem(m, {
+        notify: individualNotifications,
+        applyAutoActions: isNewest,
+        isSyncHydration: true,
+      });
+    }
+    if (!individualNotifications && cfg.notifications) {
+      showWindowsNotification(
+        "ClipDrop",
+        `${missed.length} new items arrived while offline`,
+      );
+    }
+  }
+
+  // 4. Persist hubLastSeq & send delivery ack back to server
+  const nextSeq = Math.max(cfg.hubLastSeq || 0, payload.latestSeq || 0);
+  if (nextSeq > (cfg.hubLastSeq || 0)) {
+    store.updateConfig({ hubLastSeq: nextSeq });
+  }
+  await hubClient.sendAck(nextSeq, missed.map((m) => m.id));
+  void broadcastSnapshot();
 }
 
 function getMergedDevices(): DeviceInfo[] {
@@ -1431,7 +1574,12 @@ function wirePowerMonitor(): void {
 
   powerMonitor.on("resume", () => {
     clipboardWatcher.setSuspended(false);
-    mdnsResponder?.announce();
+    const cfg = store.getConfig();
+    if (cfg.connectionMode === "client" && cfg.remoteServerUrl && cfg.remoteDeviceToken) {
+      hubClient.forceReconnect();
+    } else {
+      mdnsResponder?.announce();
+    }
     updateTrayVisuals();
     void broadcastSnapshot();
   });
@@ -1529,6 +1677,15 @@ function registerIpcHandlers(): void {
       sanitizedPatch.deviceName = sanitizedPatch.deviceName.trim().slice(0, 48) || "Windows PC";
     }
 
+    if (
+      (typeof sanitizedPatch.remoteServerUrl === "string" &&
+        sanitizedPatch.remoteServerUrl.trim() !== prevCfg.remoteServerUrl) ||
+      (typeof sanitizedPatch.remoteDeviceToken === "string" &&
+        sanitizedPatch.remoteDeviceToken.trim() !== prevCfg.remoteDeviceToken)
+    ) {
+      sanitizedPatch.hubLastSeq = 0;
+    }
+
     const updated = store.updateConfig(sanitizedPatch);
     if (typeof sanitizedPatch.autoStart === "boolean") {
       applyAutoStart(updated.autoStart);
@@ -1570,6 +1727,7 @@ function registerIpcHandlers(): void {
       remoteDeviceToken: res.token,
       remoteDeviceId: res.deviceId || "",
       remoteRoomId: res.roomId || "",
+      hubLastSeq: 0,
     });
     await applyConnectionMode(updated);
     updateTrayVisuals();
@@ -1584,6 +1742,7 @@ function registerIpcHandlers(): void {
       remoteDeviceToken: "",
       remoteDeviceId: "",
       remoteRoomId: "",
+      hubLastSeq: 0,
     });
     updateTrayVisuals();
     const snapshot = await buildSnapshot();

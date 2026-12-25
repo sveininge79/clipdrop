@@ -6,6 +6,7 @@ import type { DeviceInfo } from "./protocol";
 
 export interface HubRemoteItem {
   id: string;
+  seq?: number;
   transferId?: string;
   kind: "image" | "text" | "file";
   filename: string;
@@ -16,7 +17,14 @@ export interface HubRemoteItem {
   fromDeviceId?: string;
   fromDeviceName: string;
   fileUrl?: string;
+  thumbUrl?: string;
   createdAt: number;
+}
+
+export interface HubSyncPayload {
+  latestSeq: number;
+  items: HubRemoteItem[];
+  missedItems: HubRemoteItem[];
 }
 
 export interface HubPairResult {
@@ -58,6 +66,7 @@ export class HubClient extends EventEmitter {
   private connectionState: "connected" | "reconnecting" | "offline" = "offline";
   private serverName = "";
   private statusMessage = "Not paired";
+  private lastSeq = 0;
   private devices: DeviceInfo[] = [];
 
   isConnected(): boolean {
@@ -130,7 +139,7 @@ export class HubClient extends EventEmitter {
     }
   }
 
-  start(rawServerUrl: string, token: string): void {
+  start(rawServerUrl: string, token: string, initialLastSeq = 0): void {
     this.stop();
     const baseUrl = HubClient.normalizeServerUrl(rawServerUrl);
     if (!baseUrl || !token) {
@@ -140,10 +149,27 @@ export class HubClient extends EventEmitter {
     }
     this.serverUrl = baseUrl;
     this.token = token;
+    this.lastSeq = Number.isFinite(initialLastSeq) && initialLastSeq >= 0 ? Math.floor(initialLastSeq) : 0;
     this.running = true;
     this.reconnectAttempt = 0;
     this.connectionState = "reconnecting";
     void this.fetchServerName();
+    this.connect();
+  }
+
+  setLastSeq(seq: number): void {
+    if (Number.isFinite(seq) && seq >= 0) {
+      this.lastSeq = Math.max(this.lastSeq, Math.floor(seq));
+    }
+  }
+
+  forceReconnect(): void {
+    if (!this.running || !this.serverUrl || !this.token) return;
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.connect();
   }
 
@@ -199,7 +225,9 @@ export class HubClient extends EventEmitter {
       this.ws = null;
     }
 
-    const wsUrl = this.serverUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:") + "/ws";
+    const wsUrl =
+      this.serverUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:") +
+      `/ws?lastSeq=${encodeURIComponent(String(this.lastSeq))}`;
     this.statusMessage = "Connecting…";
     this.emit("status", false, this.statusMessage);
 
@@ -216,7 +244,7 @@ export class HubClient extends EventEmitter {
     sock.on("open", () => {
       if (this.ws !== sock) return;
       try {
-        sock.send(JSON.stringify({ type: "auth", token: this.token }));
+        sock.send(JSON.stringify({ type: "auth", token: this.token, lastSeq: this.lastSeq }));
       } catch {
         // ignore
       }
@@ -258,6 +286,14 @@ export class HubClient extends EventEmitter {
         this.connectionState = "offline";
         this.statusMessage = String(msg.message || "Authentication rejected");
         this.emit("status", false, this.statusMessage);
+      } else if (msg.type === "sync") {
+        const latestSeq =
+          typeof msg.latestSeq === "number" && Number.isFinite(msg.latestSeq) ? msg.latestSeq : 0;
+        const items = Array.isArray(msg.items) ? (msg.items as HubRemoteItem[]) : [];
+        const missedItems = Array.isArray(msg.missedItems)
+          ? (msg.missedItems as HubRemoteItem[])
+          : [];
+        this.emit("sync", { latestSeq, items, missedItems } satisfies HubSyncPayload);
       } else if (msg.type === "presence" && Array.isArray(msg.devices)) {
         this.devices = normalizeRemoteDevices(msg.devices);
         this.emit("presence", this.getDevices());
@@ -295,6 +331,51 @@ export class HubClient extends EventEmitter {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     const delay = Math.min(12_000, 800 * Math.pow(2, this.reconnectAttempt++));
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
+  }
+
+  async sendAck(upToSeq: number, itemIds?: string[]): Promise<void> {
+    if (Number.isFinite(upToSeq) && upToSeq >= 0) {
+      this.lastSeq = Math.max(this.lastSeq, Math.floor(upToSeq));
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: "ack", upToSeq: this.lastSeq, itemIds }));
+        return;
+      } catch {
+        // fall through to HTTP ack
+      }
+    }
+    if (!this.serverUrl || !this.token) return;
+    try {
+      await fetch(`${this.serverUrl}/api/history/ack`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ upToSeq: this.lastSeq, itemIds }),
+      });
+    } catch {
+      // ignore network failure
+    }
+  }
+
+  async fetchThumbnailDataUrl(thumbUrl: string): Promise<string> {
+    if (!this.serverUrl || !this.token || !thumbUrl) return "";
+    const fullUrl = /^https?:\/\//i.test(thumbUrl)
+      ? thumbUrl
+      : `${this.serverUrl}${thumbUrl.startsWith("/") ? "" : "/"}${thumbUrl}`;
+    try {
+      const res = await fetch(fullUrl, {
+        headers: { Authorization: `Bearer ${this.token}` },
+      });
+      if (!res.ok) return "";
+      const ct = res.headers.get("content-type") || "image/jpeg";
+      const buf = Buffer.from(await res.arrayBuffer());
+      return `data:${ct};base64,${buf.toString("base64")}`;
+    } catch {
+      return "";
+    }
   }
 
   async downloadFileToPath(fileUrl: string, destPath: string): Promise<boolean> {

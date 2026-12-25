@@ -669,6 +669,67 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       const INITIAL_ORIGIN = ${publicOriginJson};
       const CACHE_KEY = "clipdrop_pwa_history_cache_v3";
       const SHORTCUT_KEY = "clipdrop_pwa_shortcut_url_v3";
+      let lastSeq = 0;
+
+      function getLastSeqStorageKey() {
+        const devPart = me?.device?.id || me?.user?.id || "anon";
+        return "clipdrop_pwa_last_seq_v1:" + location.host + ":" + devPart;
+      }
+
+      function loadStoredLastSeq() {
+        try {
+          const n = Number(localStorage.getItem(getLastSeqStorageKey()) || "0");
+          return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+        } catch {
+          return 0;
+        }
+      }
+
+      function persistLastSeq(seq) {
+        if (!Number.isFinite(seq) || seq < 0) return;
+        const next = Math.max(lastSeq, Math.floor(seq));
+        lastSeq = next;
+        try { localStorage.setItem(getLastSeqStorageKey(), String(next)); } catch {}
+      }
+
+      function sendAck(upToSeq, itemIds) {
+        if (Number.isFinite(upToSeq) && upToSeq >= 0) persistLastSeq(upToSeq);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: "ack", upToSeq: lastSeq, itemIds }));
+            return;
+          } catch {}
+        }
+        fetch("/api/history/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ upToSeq: lastSeq, itemIds }),
+        }).catch(() => {});
+      }
+
+      function showGroupedArrivalPill(missed) {
+        if (!Array.isArray(missed) || missed.length === 0) return;
+        if (missed.length === 1) {
+          showArrivalPill(missed[0]);
+          return;
+        }
+        const newest = missed[missed.length - 1];
+        lastArrivalItem = newest;
+        $("arrivalTitle").textContent = missed.length + " new items while away";
+        $("arrivalSub").textContent = "Latest from " + (newest.fromDeviceName || "another device");
+        const th = $("arrivalThumb");
+        if (newest.kind === "image" && (newest.thumbUrl || newest.fileUrl)) {
+          th.src = newest.thumbUrl || newest.fileUrl;
+          th.classList.remove("hidden");
+        } else {
+          th.classList.add("hidden");
+        }
+        $("arrivalPill").classList.remove("hidden");
+        unreadCount += missed.length;
+        if (typeof navigator.setAppBadge === "function") navigator.setAppBadge(unreadCount).catch(() => {});
+        clearTimeout(arrivalTimer);
+        arrivalTimer = setTimeout(() => $("arrivalPill").classList.add("hidden"), 6000);
+      }
 
       const $ = (id) => document.getElementById(id);
       let me = null;
@@ -1366,12 +1427,44 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         return false;
       }
 
+      async function catchUpViaHttp() {
+        if (!me || me.offline) return;
+        try {
+          const res = await fetch("/api/history?sinceSeq=" + encodeURIComponent(String(lastSeq)) + "&limit=200", {
+            cache: "no-store",
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data.ok) return;
+          if (Array.isArray(data.activeIds)) {
+            const activeSet = new Set(data.activeIds);
+            items = items.filter((it) => activeSet.has(it.id));
+          }
+          const newlyFetched = Array.isArray(data.items) ? data.items : [];
+          const missedFromOthers = [];
+          for (const it of newlyFetched) {
+            const existed = items.some((x) => x.id === it.id);
+            items = [it, ...items.filter((x) => x.id !== it.id)];
+            const isFromOther = !me?.device?.id || it.fromDeviceId !== me.device.id;
+            if (!existed && isFromOther) missedFromOthers.push(it);
+          }
+          try { localStorage.setItem(CACHE_KEY, JSON.stringify(items.slice(0, 40))); } catch {}
+          renderFeed();
+          if (missedFromOthers.length > 0) {
+            showGroupedArrivalPill(missedFromOthers);
+          }
+          if (typeof data.latestSeq === "number" && data.latestSeq > lastSeq) {
+            sendAck(data.latestSeq, newlyFetched.map((x) => x.id));
+          }
+        } catch {}
+      }
+
       function connectWs() {
         if (!me) return;
         clearTimeout(reconnectTimer);
         if (ws) { try { ws.close(1000, "reconnect"); } catch {} ws = null; }
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const sock = new WebSocket(proto + "//" + location.host + "/ws");
+        const sock = new WebSocket(proto + "//" + location.host + "/ws?lastSeq=" + encodeURIComponent(String(lastSeq)));
         ws = sock;
         setConn("amber", "Reconnecting");
         sock.onmessage = (ev) => {
@@ -1383,15 +1476,28 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             reconnectAttempt = 0;
             devices = msg.devices || [];
             setConn("green", "Connected");
-            void loadHistory();
+          } else if (msg.type === "sync") {
+            if (Array.isArray(msg.items)) {
+              items = msg.items;
+              try { localStorage.setItem(CACHE_KEY, JSON.stringify(items.slice(0, 40))); } catch {}
+              renderFeed();
+            }
+            const missed = Array.isArray(msg.missedItems) ? msg.missedItems : [];
+            if (missed.length > 0) {
+              showGroupedArrivalPill(missed);
+            }
+            const latest = typeof msg.latestSeq === "number" ? msg.latestSeq : lastSeq;
+            sendAck(latest, missed.map((m) => m.id));
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
           } else if (msg.type === "item_added" && msg.item) {
             const existed = items.some((x) => x.id === msg.item.id);
             items = [msg.item, ...items.filter((x) => x.id !== msg.item.id)];
+            try { localStorage.setItem(CACHE_KEY, JSON.stringify(items.slice(0, 40))); } catch {}
             renderFeed();
             const isFromOtherDevice = !me?.device?.id || msg.item.fromDeviceId !== me.device.id;
             if (!existed && isFromOtherDevice) showArrivalPill(msg.item);
+            if (typeof msg.item.seq === "number") sendAck(msg.item.seq, [msg.item.id]);
           } else if (msg.type === "item_deleted" && Array.isArray(msg.ids)) {
             const delSet = new Set(msg.ids);
             items = items.filter((x) => !delSet.has(x.id));
@@ -1456,12 +1562,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           }
 
           me = data;
+          lastSeq = loadStoredLastSeq();
           $("authView").classList.add("hidden");
           $("mainView").classList.remove("hidden");
           $("dockWrap").classList.remove("hidden");
           clearAppBadge();
 
-          void loadHistory();
           void loadDevices();
           void refreshPushUi();
           connectWs();
@@ -1580,8 +1686,20 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         }
       };
 
+      function handleWakeCatchUp() {
+        clearAppBadge();
+        if (!me || me.offline) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          connectWs();
+        }
+        void catchUpViaHttp();
+      }
       window.addEventListener("focus", () => clearAppBadge());
-      document.addEventListener("visibilitychange", () => { if (!document.hidden) clearAppBadge(); });
+      window.addEventListener("online", () => handleWakeCatchUp());
+      window.addEventListener("pageshow", () => handleWakeCatchUp());
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) handleWakeCatchUp();
+      });
 
       // Push Notifications iOS toggle switch (inside direct tap gesture)
       $("pushToggleInput").onchange = async (e) => {
@@ -1672,6 +1790,10 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
       $("unpairDeviceBtn").onclick = async () => {
         if (!confirm("Unpair this device from ClipDrop?")) return;
+        try {
+          localStorage.removeItem(getLastSeqStorageKey());
+          localStorage.removeItem(CACHE_KEY);
+        } catch {}
         await fetch("/api/auth/logout", { method: "POST" });
         location.reload();
       };

@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "0.3.4";
+export const SERVER_VERSION = "0.3.5";
 export const APPLE_SHORTCUT_INSTALL_URL =
   "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
 
@@ -43,6 +43,8 @@ export interface DeviceRecord {
 export interface HistoryItemRecord {
   id: string;
   userId: string;
+  seq: number;
+  deliveredDeviceIds: string[];
   transferId?: string;
   kind: ItemKind;
   filename: string;
@@ -72,6 +74,7 @@ export interface PersistedState {
   recoveryKeyHash?: string | null;
   vapidPublicKey?: string;
   vapidPrivateKey?: string;
+  userSeqs: Record<string, number>;
   settings: ServerSettings;
   users: UserRecord[];
   devices: DeviceRecord[];
@@ -111,6 +114,7 @@ export interface PublicDeviceDto {
 
 export interface PublicHistoryItemDto {
   id: string;
+  seq: number;
   transferId?: string;
   kind: ItemKind;
   filename: string;

@@ -7,6 +7,7 @@ export interface AppConfig {
   remoteDeviceToken: string;
   remoteDeviceId: string;
   remoteRoomId: string;
+  hubLastSeq?: number;
   roomId: string;
   token: string;
   deviceId: string;

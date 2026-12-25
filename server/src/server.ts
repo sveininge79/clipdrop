@@ -64,6 +64,7 @@ interface WsClientMeta {
   userId: string;
   deviceId: string;
   deviceName: string;
+  lastSeq: number;
   alive: boolean;
 }
 
@@ -260,19 +261,49 @@ export class ClipDropServer {
   // User-Scoped WebSocket Broadcasts
   // -------------------------------------------------------------------------
 
-  private broadcastToUser(userId: string, payload: unknown): number {
+  private broadcastToUser(userId: string, payload: unknown): string[] {
     const text = JSON.stringify(payload);
-    let sent = 0;
+    const deliveredDeviceIds: string[] = [];
     for (const [ws, meta] of this.sockets) {
       if (!meta.authenticated || meta.userId !== userId || ws.readyState !== WebSocket.OPEN) continue;
       try {
         ws.send(text);
-        sent++;
+        if (meta.deviceId && !deliveredDeviceIds.includes(meta.deviceId)) {
+          deliveredDeviceIds.push(meta.deviceId);
+        }
       } catch {
         // ignore
       }
     }
-    return sent;
+    return deliveredDeviceIds;
+  }
+
+  private sendSyncToSocket(
+    ws: WebSocket,
+    userId: string,
+    deviceId: string | null,
+    lastSeq: number,
+  ): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const latestSeq = this.store.getLatestSeqForUser(userId);
+    const items = this.store
+      .getHistoryForUser(userId, { limit: 200 })
+      .map((it) => this.store.toPublicItem(it));
+    const missedItems = this.store
+      .getMissedItemsForDevice(userId, deviceId, lastSeq)
+      .map((it) => this.store.toPublicItem(it));
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "sync",
+          latestSeq,
+          items,
+          missedItems,
+        }),
+      );
+    } catch {
+      // ignore
+    }
   }
 
   private broadcastPresence(userId: string): void {
@@ -306,11 +337,14 @@ export class ClipDropServer {
 
   private handleWsConnection(ws: WebSocket, req: http.IncomingMessage): void {
     const url = new URL(req.url || "/", "http://localhost");
+    const rawLastSeq = Number(url.searchParams.get("lastSeq"));
+    const queryLastSeq = Number.isFinite(rawLastSeq) && rawLastSeq >= 0 ? Math.floor(rawLastSeq) : 0;
     const meta: WsClientMeta = {
       authenticated: false,
       userId: "",
       deviceId: "",
       deviceName: "",
+      lastSeq: queryLastSeq,
       alive: true,
     };
     this.sockets.set(ws, meta);
@@ -329,11 +363,13 @@ export class ClipDropServer {
           userId: initialAuth.user.id,
           roomId: initialAuth.user.roomId,
           deviceId: meta.deviceId || null,
+          latestSeq: this.store.getLatestSeqForUser(initialAuth.user.id),
           devices: this.store
             .getDevicesForUser(initialAuth.user.id)
             .map((d) => this.store.toPublicDevice(d)),
         }),
       );
+      this.sendSyncToSocket(ws, initialAuth.user.id, meta.deviceId || null, meta.lastSeq);
       this.broadcastPresence(initialAuth.user.id);
     }
 
@@ -356,9 +392,15 @@ export class ClipDropServer {
         return;
       }
 
-      let msg: { type?: string; token?: string };
+      let msg: { type?: string; token?: string; lastSeq?: number; upToSeq?: number; itemIds?: string[] };
       try {
-        msg = JSON.parse(text) as { type?: string; token?: string };
+        msg = JSON.parse(text) as {
+          type?: string;
+          token?: string;
+          lastSeq?: number;
+          upToSeq?: number;
+          itemIds?: string[];
+        };
       } catch {
         return;
       }
@@ -369,6 +411,16 @@ export class ClipDropServer {
         } catch {
           // ignore
         }
+        return;
+      }
+
+      if (msg.type === "ack" && meta.authenticated && meta.deviceId) {
+        void this.store.ackHistoryForDevice(meta.userId, meta.deviceId, {
+          upToSeq: typeof msg.upToSeq === "number" ? msg.upToSeq : undefined,
+          itemIds: Array.isArray(msg.itemIds)
+            ? msg.itemIds.filter((x): x is string => typeof x === "string")
+            : undefined,
+        });
         return;
       }
 
@@ -387,6 +439,9 @@ export class ClipDropServer {
         meta.userId = user.id;
         meta.deviceId = dev.id;
         meta.deviceName = dev.name;
+        if (typeof msg.lastSeq === "number" && Number.isFinite(msg.lastSeq) && msg.lastSeq >= 0) {
+          meta.lastSeq = Math.floor(msg.lastSeq);
+        }
         this.store.markDeviceConnected(dev.id);
 
         ws.send(
@@ -395,9 +450,11 @@ export class ClipDropServer {
             userId: user.id,
             roomId: user.roomId,
             deviceId: dev.id,
+            latestSeq: this.store.getLatestSeqForUser(user.id),
             devices: this.store.getDevicesForUser(user.id).map((d) => this.store.toPublicDevice(d)),
           }),
         );
+        this.sendSyncToSocket(ws, user.id, dev.id, meta.lastSeq);
         this.broadcastPresence(user.id);
       }
     });
@@ -1077,14 +1134,50 @@ export class ClipDropServer {
       return;
     }
 
-    // History listing
+    // History listing (supports ?sinceSeq=<n> chronological catch-up + latestSeq + activeIds)
     if (method === "GET" && (pathname === "/api/history" || pathname === "/api/items")) {
       const since = Number(url.searchParams.get("since") || "0") || 0;
-      const limit = Number(url.searchParams.get("limit") || "100") || 100;
+      const hasSinceSeq = url.searchParams.has("sinceSeq");
+      const rawSinceSeq = Number(url.searchParams.get("sinceSeq"));
+      const sinceSeq =
+        hasSinceSeq && Number.isFinite(rawSinceSeq) && rawSinceSeq >= 0
+          ? Math.floor(rawSinceSeq)
+          : undefined;
+      const limit = Number(url.searchParams.get("limit") || "200") || 200;
       const items = this.store
-        .getHistoryForUser(auth.user.id, { since, limit })
+        .getHistoryForUser(auth.user.id, { since, sinceSeq, limit })
         .map((it) => this.store.toPublicItem(it));
-      sendJson(res, 200, { ok: true, items });
+      const latestSeq = this.store.getLatestSeqForUser(auth.user.id);
+      const activeIds = this.store.getActiveItemIdsForUser(auth.user.id);
+      sendJson(res, 200, { ok: true, latestSeq, activeIds, items });
+      return;
+    }
+
+    // Delivery acknowledgement (POST /api/history/ack)
+    if (method === "POST" && pathname === "/api/history/ack") {
+      const body = await readJsonBody(req);
+      const deviceId =
+        auth.device?.id || (typeof body?.deviceId === "string" ? body.deviceId.trim() : "");
+      if (!deviceId) {
+        sendJson(res, 200, { ok: true, ackedCount: 0, latestSeq: this.store.getLatestSeqForUser(auth.user.id) });
+        return;
+      }
+      const upToSeq =
+        typeof body?.upToSeq === "number" && Number.isFinite(body.upToSeq)
+          ? Math.floor(body.upToSeq)
+          : undefined;
+      const itemIds = Array.isArray(body?.itemIds)
+        ? body.itemIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+        : undefined;
+      const ackedCount = await this.store.ackHistoryForDevice(auth.user.id, deviceId, {
+        upToSeq,
+        itemIds,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        ackedCount,
+        latestSeq: this.store.getLatestSeqForUser(auth.user.id),
+      });
       return;
     }
 
@@ -1252,9 +1345,12 @@ export class ClipDropServer {
         return;
       }
       const textBuf = Buffer.from(trimmed, "utf8");
+      const seq = this.store.nextSeqForUser(auth.user.id);
       const item: HistoryItemRecord = {
         id: crypto.randomUUID(),
         userId: auth.user.id,
+        seq,
+        deliveredDeviceIds: fromDeviceId ? [fromDeviceId] : [],
         transferId: transferId || undefined,
         kind: "text",
         filename: "clip.txt",
@@ -1268,11 +1364,14 @@ export class ClipDropServer {
         thumbRelPath: "",
         createdAt: Date.now(),
       };
-      await this.store.addHistoryItem(item);
       const dto = this.store.toPublicItem(item);
-      this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+      const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+      for (const devId of liveDelivered) {
+        if (!item.deliveredDeviceIds.includes(devId)) item.deliveredDeviceIds.push(devId);
+      }
+      await this.store.addHistoryItem(item);
       void this.sendPushNotificationsForItem(auth.user.id, item, fromDeviceId);
-      sendJson(res, 200, { ok: true, status: "delivered", dropId: item.id, deduplicated: false, item: dto });
+      sendJson(res, 200, { ok: true, status: "delivered", dropId: item.id, seq, deduplicated: false, item: dto });
       return;
     }
 
@@ -1375,9 +1474,12 @@ export class ClipDropServer {
       thumbRelPath = path.relative(this.store.thumbsDir, thumbAbsPath).replace(/\\/g, "/");
     }
 
+    const seq = this.store.nextSeqForUser(auth.user.id);
     const item: HistoryItemRecord = {
       id: dropId,
       userId: auth.user.id,
+      seq,
+      deliveredDeviceIds: fromDeviceId ? [fromDeviceId] : [],
       transferId: finalTransferId || undefined,
       kind,
       filename: cleanFilename,
@@ -1391,15 +1493,19 @@ export class ClipDropServer {
       createdAt: Date.now(),
     };
 
-    await this.store.addHistoryItem(item);
     const dto = this.store.toPublicItem(item);
-    this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+    const liveDelivered = this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+    for (const devId of liveDelivered) {
+      if (!item.deliveredDeviceIds.includes(devId)) item.deliveredDeviceIds.push(devId);
+    }
+    await this.store.addHistoryItem(item);
     void this.sendPushNotificationsForItem(auth.user.id, item, fromDeviceId);
 
     sendJson(res, 200, {
       ok: true,
       status: "delivered",
       dropId: item.id,
+      seq,
       deduplicated: false,
       item: dto,
     });

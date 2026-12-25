@@ -481,6 +481,132 @@ async function run() {
     assert.ok(fs.existsSync(scAbsMedia), "CLI reset must preserve existing /media files on disk");
     console.log("PASS [9] clipdrop-reset-password CLI live reload & media preservation verified");
 
+    // 10. Guaranteed Offline Auto-Delivery Test (Phone -> Offline Desktop -> Reconnect Sync -> Ack -> Delete Prune)
+    // Log in fresh as usera (since PASS [9] CLI reset rotated sessionSecret and revoked older web sessions)
+    const freshLoginARes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "usera", password: "usera-password-123" }),
+    });
+    assert.equal(freshLoginARes.status, 200);
+    const freshUserACookie = cookiePair(extractCookie(freshLoginARes, "clipdrop_session"));
+
+    const addPhoneRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: freshUserACookie },
+      body: JSON.stringify({ name: "OfflineTest Phone", type: "iphone" }),
+    });
+    assert.equal(addPhoneRes.status, 201);
+    const phoneDev = await addPhoneRes.json();
+
+    const addDeskRes = await fetch(`${baseUrl}/api/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: freshUserACookie },
+      body: JSON.stringify({ name: "OfflineTest Desktop", type: "desktop" }),
+    });
+    assert.equal(addDeskRes.status, 201);
+    const deskDev = await addDeskRes.json();
+
+    // Device B (Desktop) is DISCONNECTED. Device A (Phone) uploads a full-res image + text clip.
+    const offImgBytes = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      crypto.randomBytes(16 * 1024),
+    ]);
+    const offImgRes = await fetch(`${baseUrl}/api/upload`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${phoneDev.token}`,
+        "Content-Type": "image/jpeg",
+        "X-Filename": "offline-photo.jpg",
+      },
+      body: offImgBytes,
+    });
+    assert.equal(offImgRes.status, 200);
+    const offImgJson = await offImgRes.json();
+    assert.ok(offImgJson.seq > 0, "Uploaded offline image must receive monotonic seq > 0");
+
+    const offTxtRes = await fetch(`${baseUrl}/api/upload`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${phoneDev.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: "Sent while Desktop was asleep" }),
+    });
+    assert.equal(offTxtRes.status, 200);
+    const offTxtJson = await offTxtRes.json();
+    assert.ok(offTxtJson.seq > offImgJson.seq, "Second item seq must be strictly greater than first item seq");
+
+    // Verify image persisted on disk even with 0 other online devices
+    const offImgRec = store.findHistoryItem(offImgJson.dropId);
+    const offImgPath = store.resolveMediaAbsPath(offImgRec.mediaRelPath);
+    assert.ok(offImgPath && fs.existsSync(offImgPath), "Offline image must be saved in CLIPDROP_MEDIA_DIR");
+
+    // Helper to connect Device B and wait for the automatic `sync` frame
+    const connectAndSync = (token, lastSeq) =>
+      new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?lastSeq=${lastSeq}`);
+        const t = setTimeout(() => {
+          sock.close();
+          reject(new Error("WS sync timeout"));
+        }, 4000);
+        sock.on("open", () => sock.send(JSON.stringify({ type: "auth", token, lastSeq })));
+        sock.on("message", (d) => {
+          const msg = JSON.parse(d.toString("utf8"));
+          if (msg.type === "sync") {
+            clearTimeout(t);
+            resolve({ sock, sync: msg });
+          }
+        });
+        sock.on("error", (err) => {
+          clearTimeout(t);
+          reject(err);
+        });
+      });
+
+    // Connect Device B with lastSeq=0 -> automatically receives both missed items in sync.missedItems
+    const conn1 = await connectAndSync(deskDev.token, 0);
+    assert.ok(conn1.sync.latestSeq >= offTxtJson.seq);
+    const missedIds1 = conn1.sync.missedItems.map((m) => m.id);
+    assert.ok(missedIds1.includes(offImgJson.dropId), "Device B sync.missedItems must include offline photo");
+    assert.ok(missedIds1.includes(offTxtJson.dropId), "Device B sync.missedItems must include offline text");
+
+    // Acknowledge receipt via WS ack (and verify HTTP ack works too)
+    conn1.sock.send(JSON.stringify({ type: "ack", upToSeq: conn1.sync.latestSeq }));
+    const ackHttpRes = await fetch(`${baseUrl}/api/history/ack`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${deskDev.token}` },
+      body: JSON.stringify({ upToSeq: conn1.sync.latestSeq }),
+    });
+    assert.equal(ackHttpRes.status, 200);
+    conn1.sock.close();
+
+    // Reconnect Device B with latestSeq -> missedItems must now be empty []
+    const conn2 = await connectAndSync(deskDev.token, conn1.sync.latestSeq);
+    assert.equal(conn2.sync.missedItems.length, 0, "Acknowledged items must NOT be re-delivered in missedItems");
+    conn2.sock.close();
+
+    // Disconnect Device B, delete the offline text item from Device A, reconnect Device B -> pruned from sync.items
+    const delOffRes = await fetch(`${baseUrl}/api/history/${encodeURIComponent(offTxtJson.dropId)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${phoneDev.token}` },
+    });
+    assert.equal(delOffRes.status, 200);
+
+    const conn3 = await connectAndSync(deskDev.token, conn1.sync.latestSeq);
+    assert.equal(
+      conn3.sync.items.some((it) => it.id === offTxtJson.dropId),
+      false,
+      "Deleted item must be pruned from sync.items on reconnect",
+    );
+    assert.equal(
+      conn3.sync.items.some((it) => it.id === offImgJson.dropId),
+      true,
+      "Remaining offline photo must still be present in sync.items",
+    );
+    conn3.sock.close();
+    console.log("PASS [10] Offline auto-delivery (seq, missedItems on WS connect, ack, zero re-notify, delete prune) verified");
+
     console.log("\nALL CLIPDROP STANDALONE SERVER SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
