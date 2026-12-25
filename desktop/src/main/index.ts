@@ -421,6 +421,26 @@ if (!gotLock) {
           void broadcastSnapshot();
           return store.findHistoryItem(id);
         },
+        getKnownDevices: () =>
+          store.getKnownDevices().map((k) => ({
+            deviceId: k.deviceId,
+            deviceName: k.deviceName,
+            role: k.role,
+            platform: k.platform,
+            paused: false,
+            connectedAt: k.firstPairedAt,
+            lastSeenAt: k.lastSeenAt,
+            online: false,
+          })),
+        onDeviceSeen: (dev) => {
+          store.upsertKnownDevice({
+            deviceId: dev.deviceId,
+            deviceName: dev.deviceName,
+            role: dev.role,
+            platform: dev.platform,
+            lastSeenAt: dev.lastSeenAt,
+          });
+        },
       },
       app.getVersion(),
     );
@@ -924,6 +944,20 @@ function getMergedDevices(): DeviceInfo[] {
   });
   for (const d of localServer?.getConnectedDevices() ?? []) {
     byId.set(d.deviceId, { ...d, online: true });
+  }
+  for (const k of store.getKnownDevices()) {
+    if (!byId.has(k.deviceId)) {
+      byId.set(k.deviceId, {
+        deviceId: k.deviceId,
+        deviceName: k.deviceName,
+        role: k.role,
+        platform: k.platform,
+        paused: false,
+        connectedAt: k.firstPairedAt,
+        lastSeenAt: k.lastSeenAt,
+        online: false,
+      });
+    }
   }
   return Array.from(byId.values());
 }
@@ -1442,11 +1476,21 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("clipdrop:create-new-room", async () => {
+    store.clearKnownDevices();
     const updated = store.updateConfig({
       roomId: `room_${crypto.randomBytes(8).toString("hex")}`,
       token: crypto.randomBytes(24).toString("base64url"),
     });
     localServer.updateConfig(updated);
+    updateTrayVisuals();
+    const snapshot = await buildSnapshot();
+    void broadcastSnapshot();
+    return snapshot;
+  });
+
+  ipcMain.handle("clipdrop:forget-device", async (_event, deviceId: string) => {
+    store.forgetKnownDevice(deviceId);
+    localServer.broadcastPresence();
     updateTrayVisuals();
     const snapshot = await buildSnapshot();
     void broadcastSnapshot();

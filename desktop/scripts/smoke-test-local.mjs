@@ -34,7 +34,7 @@ const {
 
 const ROOM_ID = "smoke-room-" + crypto.randomBytes(6).toString("hex");
 const TOKEN = "smoke-tok-" + crypto.randomBytes(12).toString("hex");
-const APP_VERSION = "0.2.3";
+const APP_VERSION = "0.2.4";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clipdrop-smoke-"));
 const filesDir = path.join(tmpDir, "files");
@@ -45,6 +45,7 @@ fs.mkdirSync(uploadsDir, { recursive: true });
 /** @type {Array<any>} */
 const history = [];
 const seenTransferIds = new Set();
+const knownDevices = new Map();
 
 function recordStreamedFile(tempFilePath, sha256, byteLength, meta) {
   if (meta.transferId && seenTransferIds.has(meta.transferId)) {
@@ -187,6 +188,10 @@ async function run() {
           }
         }
         return { removedCount, keptPinnedCount };
+      },
+      getKnownDevices: () => Array.from(knownDevices.values()),
+      onDeviceSeen: (dev) => {
+        knownDevices.set(dev.deviceId, { ...dev, online: false });
       },
     },
     APP_VERSION,
@@ -509,7 +514,19 @@ async function run() {
     console.log("PASS [9] PWA delivery (/ & /index.html), /sw.js syntax & multi-port auto-step verified");
 
     ws.close();
-    console.log("\nALL CLIPDROP v0.2.3 LOCAL SMOKE TESTS PASSED!");
+    // Wait briefly for close handler, then verify mob-smoke-1 remains remembered as offline
+    await new Promise((r) => setTimeout(r, 150));
+    const devRes = await fetch(`${baseUrl}/api/devices`, {
+      headers: { "X-Room-Id": ROOM_ID, Authorization: `Bearer ${TOKEN}` },
+    });
+    assert.equal(devRes.status, 200);
+    const devJson = await devRes.json();
+    const remembered = (devJson.devices || []).find((d) => d.deviceId === "mob-smoke-1");
+    assert.ok(remembered, "Closed mobile device must remain in remembered devices list");
+    assert.equal(remembered.online, false, "Closed mobile device must have online === false");
+    console.log("PASS [10] Remembered offline paired device persistence verified");
+
+    console.log("\nALL CLIPDROP v0.2.4 LOCAL SMOKE TESTS PASSED!");
   } finally {
     await server.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

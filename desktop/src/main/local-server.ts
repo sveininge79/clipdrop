@@ -61,6 +61,8 @@ export interface LocalServerCallbacks {
   deleteHistoryItems: (ids: string[]) => Promise<void>;
   clearUnpinnedHistory: () => Promise<{ removedCount: number; keptPinnedCount: number }>;
   togglePinHistoryItem: (id: string) => Promise<DropHistoryItem | undefined>;
+  getKnownDevices?: () => DeviceInfo[];
+  onDeviceSeen?: (device: DeviceInfo) => void;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -92,7 +94,7 @@ export class LocalLanServer extends EventEmitter {
   constructor(
     initialConfig: AppConfig,
     callbacks: LocalServerCallbacks,
-    appVersion = "0.2.3",
+    appVersion = "0.2.4",
     tempDir?: string,
   ) {
     super();
@@ -159,7 +161,8 @@ export class LocalLanServer extends EventEmitter {
   }
 
   getAllDevices(): DeviceInfo[] {
-    const self: DeviceInfo = {
+    const byId = new Map<string, DeviceInfo>();
+    byId.set(this.config.deviceId, {
       deviceId: this.config.deviceId,
       deviceName: this.config.deviceName,
       role: "desktop",
@@ -168,8 +171,16 @@ export class LocalLanServer extends EventEmitter {
       connectedAt: Date.now(),
       lastSeenAt: Date.now(),
       online: true,
-    };
-    return [self, ...this.getConnectedDevices()];
+    });
+    for (const live of this.getConnectedDevices()) {
+      byId.set(live.deviceId, { ...live, online: true });
+    }
+    for (const known of this.callbacks.getKnownDevices?.() || []) {
+      if (!byId.has(known.deviceId)) {
+        byId.set(known.deviceId, { ...known, online: false });
+      }
+    }
+    return Array.from(byId.values());
   }
 
   generateLocalPin(): { pin: string; expiresAt: number } {
@@ -950,6 +961,17 @@ export class LocalLanServer extends EventEmitter {
         meta.connectedAt = Date.now();
         meta.lastSeenAt = Date.now();
 
+        this.callbacks.onDeviceSeen?.({
+          deviceId: meta.deviceId,
+          deviceName: meta.deviceName,
+          role: meta.role,
+          platform: meta.platform,
+          paused: false,
+          connectedAt: meta.connectedAt,
+          lastSeenAt: meta.lastSeenAt,
+          online: true,
+        });
+
         ws.send(
           JSON.stringify({
             type: "auth:ok",
@@ -981,6 +1003,17 @@ export class LocalLanServer extends EventEmitter {
         if (typeof msg.platform === "string" && msg.platform.trim()) {
           meta.platform = msg.platform.trim().slice(0, 32);
         }
+        meta.lastSeenAt = Date.now();
+        this.callbacks.onDeviceSeen?.({
+          deviceId: meta.deviceId,
+          deviceName: meta.deviceName,
+          role: meta.role,
+          platform: meta.platform,
+          paused: false,
+          connectedAt: meta.connectedAt,
+          lastSeenAt: meta.lastSeenAt,
+          online: true,
+        });
         this.broadcastPresence();
         this.emit("presence", this.getConnectedDevices());
       }
@@ -990,6 +1023,16 @@ export class LocalLanServer extends EventEmitter {
       const wasAuth = meta.authenticated;
       this.sockets.delete(ws);
       if (wasAuth) {
+        this.callbacks.onDeviceSeen?.({
+          deviceId: meta.deviceId,
+          deviceName: meta.deviceName,
+          role: meta.role,
+          platform: meta.platform,
+          paused: false,
+          connectedAt: meta.connectedAt,
+          lastSeenAt: Date.now(),
+          online: false,
+        });
         this.broadcastPresence();
         this.emit("presence", this.getConnectedDevices());
       }

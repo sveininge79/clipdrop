@@ -10,6 +10,7 @@ export interface ClipDropBridge {
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<unknown>;
+  forgetDevice: (deviceId: string) => Promise<unknown>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<unknown>;
   deleteHistoryItems: (dropIds: string[]) => Promise<unknown>;
@@ -79,6 +80,7 @@ const api: ClipDropBridge = {
   openSetupGuide: () => ipcRenderer.invoke("clipdrop:open-setup-guide"),
   clearError: () => ipcRenderer.invoke("clipdrop:clear-error"),
   createNewRoom: () => ipcRenderer.invoke("clipdrop:create-new-room"),
+  forgetDevice: (deviceId) => ipcRenderer.invoke("clipdrop:forget-device", deviceId),
   recopyHistory: (dropId) => ipcRenderer.invoke("clipdrop:recopy-history", dropId),
   deleteHistoryItem: (dropId) => ipcRenderer.invoke("clipdrop:delete-history-item", dropId),
   deleteHistoryItems: (dropIds) => ipcRenderer.invoke("clipdrop:delete-history-items", dropIds),

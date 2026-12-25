@@ -156,6 +156,7 @@ export interface ClipDropApi {
   openSetupGuide: () => Promise<{ ok: boolean; error?: string }>;
   clearError: () => Promise<{ ok: boolean }>;
   createNewRoom: () => Promise<AppSnapshot>;
+  forgetDevice: (deviceId: string) => Promise<AppSnapshot>;
   recopyHistory: (dropId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteHistoryItem: (dropId: string) => Promise<AppSnapshot>;
   deleteHistoryItems: (dropIds: string[]) => Promise<AppSnapshot>;

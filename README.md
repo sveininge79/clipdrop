@@ -23,7 +23,7 @@
 
 Drop a 25 MB full-resolution iPhone photo, a PDF, or a link straight onto your Windows clipboard (ready for instant `Ctrl+V` into AI tools, IDEs, or chats) and into organized local folders — all over your own LAN with zero cloud relays, zero compression, and zero accounts.
 
-## Key Features (`v0.2.3`)
+## Key Features (`v0.2.4`)
 
 - **100% Local Wi-Fi Server (Full Original Quality & Multi-Server Ports):** Built-in HTTP + WebSocket server (`0.0.0.0:47821`, with quick port presets `:47821`–`:47824` and automatic port stepping for multiple servers on the same network) streams raw photos and files up to `250 MB` straight to disk with **zero** canvas resizing, re-encoding, or cloud intermediaries.
 - **Zero-Config `.local` Address (Built-In mDNS Responder):** Automatically advertises `http://<your-pc-name>.local:47821` over mDNS (UDP `5353`), so your iPhone Home Screen app and iOS Shortcut keep working even when your router assigns a new DHCP IP — with a 1-click **Direct IP Fallback** tab in the QR modal for restricted networks.

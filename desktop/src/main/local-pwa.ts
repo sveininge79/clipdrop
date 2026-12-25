@@ -862,7 +862,13 @@ export function renderLocalPwaHtml(
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "target-pill" + (selectedTarget === dev.deviceId ? " selected" : "");
-          btn.textContent = dev.deviceName;
+          const isOnline = dev.online !== false;
+          const dot = document.createElement("span");
+          dot.style.cssText =
+            "display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; vertical-align:middle; background:" +
+            (isOnline ? "var(--green)" : "#64748b") + ";";
+          btn.appendChild(dot);
+          btn.appendChild(document.createTextNode(dev.deviceName + (isOnline ? "" : " (Asleep)")));
           btn.onclick = () => { selectedTarget = dev.deviceId; renderTargets(); };
           box.appendChild(btn);
         }

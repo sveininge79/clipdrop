@@ -69,20 +69,32 @@ export interface DropHistoryItem {
   thumbnailDataUrl: string;
 }
 
+export interface KnownDeviceRecord {
+  deviceId: string;
+  deviceName: string;
+  role: "desktop" | "mobile";
+  platform?: string;
+  firstPairedAt: number;
+  lastSeenAt: number;
+}
+
 const MAX_HISTORY_ITEMS = 100;
 
 export class ClipDropStore {
   private readonly userDataDir: string;
   private readonly configPath: string;
   private readonly historyIndexPath: string;
+  private readonly knownDevicesPath: string;
   private readonly historyImagesDir: string;
   private config: AppConfig;
   private history: DropHistoryItem[];
+  private knownDevices: KnownDeviceRecord[];
 
   constructor(customUserDataDir?: string) {
     this.userDataDir = customUserDataDir || app.getPath("userData");
     this.configPath = path.join(this.userDataDir, "config.json");
     this.historyIndexPath = path.join(this.userDataDir, "history.json");
+    this.knownDevicesPath = path.join(this.userDataDir, "known-devices.json");
     this.historyImagesDir = path.join(this.userDataDir, "history-images");
 
     fs.mkdirSync(this.userDataDir, { recursive: true });
@@ -90,6 +102,7 @@ export class ClipDropStore {
 
     this.config = this.loadOrCreateConfig();
     this.history = this.loadHistory();
+    this.knownDevices = this.loadKnownDevices();
   }
 
   getConfig(): AppConfig {
@@ -111,6 +124,56 @@ export class ClipDropStore {
 
   getHistoryImagesDir(): string {
     return this.historyImagesDir;
+  }
+
+  getKnownDevices(): KnownDeviceRecord[] {
+    return [...this.knownDevices].sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+  }
+
+  upsertKnownDevice(device: {
+    deviceId: string;
+    deviceName: string;
+    role: "desktop" | "mobile";
+    platform?: string;
+    lastSeenAt?: number;
+  }): KnownDeviceRecord[] {
+    const id = (device.deviceId || "").trim();
+    if (!id || id === this.config.deviceId || id === "local-mobile") {
+      return this.getKnownDevices();
+    }
+    const now = device.lastSeenAt || Date.now();
+    const existing = this.knownDevices.find((d) => d.deviceId === id);
+    if (existing) {
+      existing.deviceName = (device.deviceName || existing.deviceName || "Mobile Device").slice(0, 48);
+      existing.role = device.role || existing.role;
+      if (device.platform) existing.platform = device.platform.slice(0, 32);
+      existing.lastSeenAt = now;
+    } else {
+      this.knownDevices.push({
+        deviceId: id,
+        deviceName: (device.deviceName || "Mobile Device").slice(0, 48),
+        role: device.role === "desktop" ? "desktop" : "mobile",
+        platform: (device.platform || "mobile").slice(0, 32),
+        firstPairedAt: now,
+        lastSeenAt: now,
+      });
+    }
+    this.knownDevices = this.knownDevices
+      .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+      .slice(0, 30);
+    this.saveKnownDevices();
+    return this.getKnownDevices();
+  }
+
+  forgetKnownDevice(deviceId: string): KnownDeviceRecord[] {
+    this.knownDevices = this.knownDevices.filter((d) => d.deviceId !== deviceId);
+    this.saveKnownDevices();
+    return this.getKnownDevices();
+  }
+
+  clearKnownDevices(): void {
+    this.knownDevices = [];
+    this.saveKnownDevices();
   }
 
   findHistoryByTransferId(transferId: string): DropHistoryItem | undefined {
@@ -312,6 +375,24 @@ export class ClipDropStore {
 
   private saveHistory(): void {
     this.writeJsonAtomic(this.historyIndexPath, this.history);
+  }
+
+  private loadKnownDevices(): KnownDeviceRecord[] {
+    if (!fs.existsSync(this.knownDevicesPath)) return [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.knownDevicesPath, "utf8")) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (d): d is KnownDeviceRecord =>
+          Boolean(d) && typeof d.deviceId === "string" && typeof d.deviceName === "string",
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private saveKnownDevices(): void {
+    this.writeJsonAtomic(this.knownDevicesPath, this.knownDevices);
   }
 
   private writeJsonAtomic(filePath: string, data: unknown): void {
