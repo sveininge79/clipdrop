@@ -1,11 +1,15 @@
 import type { WebGuiRenderOptions } from "./index";
 
 /**
- * Dedicated Mobile PWA Client served at `/app` (and `/app/`).
- * - Omits `black-translucent` so iOS automatically reserves the Dynamic Island / status bar area.
- * - Clean single-row header (ClipDrop logo + status pill only; Unpair moved to Devices tab).
- * - Full-resolution photo/file uploads + 1-tap Paste Image/Text (with HTTP contenteditable fallback + global paste).
- * - In-app arrival banner + App Badge + real iOS/Android Web Push Notifications (VAPID).
+ * Modern iOS / Material 3 Dark-Mode Mobile PWA Client served at `/app` (and `/app/`).
+ * - Omits `black-translucent` & uses `min-height: 100vh` so iOS reserves Dynamic Island cleanly.
+ * - Minimalist single-row header (ClipDrop logo + live status pill).
+ * - Floating frosted bottom dock (Feed / Devices / Shortcut) + detached circular `+` button.
+ * - Slide-up frosted "Send to Workspace" sheet with 1-tap Paste Image (HTTPS) + HTTP paste fallback.
+ * - Full-View Photo Mode (fullscreen lightbox with pinch/double-tap zoom, pan, swipe nav/close,
+ *   pre-cached Blob Web Share, Copy, and Delete — strictly view-only, no editor).
+ * - Devices tab with native iOS green Push Notifications switch, green online dots, + Add Device modal,
+ *   and subtle Unpair link.
  */
 export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
   const versionJson = JSON.stringify(opts.version);
@@ -27,128 +31,369 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
   <style>
     :root {
       --bg: #0b0f17;
-      --surface: #121826;
-      --surface-2: #192234;
-      --border: #253149;
-      --text: #eef2f9;
+      --card: #131926;
+      --surface-2: #1b2436;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #f1f5f9;
       --muted: #8b98b2;
       --accent: #38bdf8;
+      --blue: #2563eb;
       --green: #22c55e;
       --amber: #fbbf24;
       --red: #f87171;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
+    html, body {
       margin: 0;
-      background: var(--bg);
+      padding: 0;
+      background: #0b0f17;
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      min-height: 100dvh;
-      padding-top: max(12px, env(safe-area-inset-top));
-      padding-right: env(safe-area-inset-right, 0px);
-      padding-bottom: max(18px, env(safe-area-inset-bottom));
-      padding-left: env(safe-area-inset-left, 0px);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      overscroll-behavior-y: contain;
     }
-    .app { max-width: 920px; margin: 0 auto; padding: 0 12px 28px; display: flex; flex-direction: column; gap: 10px; }
+    body {
+      padding-top: max(10px, env(safe-area-inset-top));
+      padding-right: max(14px, env(safe-area-inset-right));
+      padding-bottom: calc(96px + env(safe-area-inset-bottom));
+      padding-left: max(14px, env(safe-area-inset-left));
+    }
+    .app {
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    /* Minimalist Top Header */
     .topbar {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 9px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 2px 4px;
+      background: #0b0f17;
     }
-    .brand { display: flex; align-items: center; gap: 9px; }
-    .logo { width: 30px; height: 30px; border-radius: 8px; display: block; }
-    .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 32px; height: 32px; border-radius: 9px; display: block; box-shadow: 0 2px 10px rgba(56,189,248,0.22); }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.025em; }
     .pill {
-      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--card); color: var(--muted);
     }
-    .pill-green { color: #22c55e; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.14); }
-    .pill-amber { color: var(--amber); border-color: rgba(251,191,36,0.4); background: rgba(251,191,36,0.12); }
-    .pill-red { color: var(--red); border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.12); }
+    .pill-green { color: #22c55e; border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.14); }
+    .pill-amber { color: var(--amber); border-color: rgba(251,191,36,0.38); background: rgba(251,191,36,0.12); }
+    .pill-red { color: var(--red); border-color: rgba(248,113,113,0.38); background: rgba(248,113,113,0.12); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex-shrink: 0; }
-    .status-line { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 2px; }
-    .status-online { color: #22c55e; font-weight: 600; }
-    .status-offline { color: var(--muted); }
-    .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-    .status-dot-online { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.55); }
-    .status-dot-offline { background: #64748b; }
-    .nav {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
-      padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+
+    /* Filter Pills Row */
+    .filter-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
-    .tab-btn {
-      padding: 8px 6px; border-radius: 9px; border: 1px solid transparent; background: transparent;
-      color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; text-align: center;
+    .filter-pills {
+      display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0;
     }
-    .tab-btn.active { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.55); color: var(--accent); }
+    .filter-pills::-webkit-scrollbar { display: none; }
+    .filter-pill {
+      padding: 6px 13px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; white-space: nowrap; transition: all 0.15s ease;
+    }
+    .filter-pill.active {
+      background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.55); color: var(--accent);
+    }
+
+    /* Layered Charcoal Cards */
     .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
-      display: flex; flex-direction: column; gap: 9px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px;
+      display: flex; flex-direction: column; gap: 10px;
     }
-    .card h2 { margin: 0; font-size: 14px; font-weight: 700; }
-    .muted { color: var(--muted); font-size: 12px; line-height: 1.4; }
+    .card h2 { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.45; }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .input, select {
-      width: 100%; background: #0a0f18; color: var(--text); border: 1px solid var(--border);
-      border-radius: 10px; padding: 9px 11px; font-size: 14px; font-family: inherit; outline: none;
+      width: 100%; background: #0a0f18; color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 11px; padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none;
     }
     .input:focus, select:focus { border-color: var(--accent); }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      padding: 10px 14px; border-radius: 11px; border: 1px solid var(--border-strong);
       background: var(--surface-2); color: var(--text); font-size: 13px; font-weight: 600;
       cursor: pointer; text-decoration: none; white-space: nowrap;
     }
-    .btn:hover:not(:disabled) { border-color: rgba(56,189,248,0.6); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); border-color: rgba(56,189,248,0.7); color: #fff; }
-    .btn-danger { background: rgba(248,113,113,0.14); border-color: rgba(248,113,113,0.45); color: #fecaca; }
-    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
-    .paste-box {
-      min-height: 44px; padding: 10px 12px; border-radius: 10px;
-      border: 1.5px dashed rgba(56,189,248,0.55); background: rgba(14,165,233,0.07);
-      color: var(--accent); font-size: 12.5px; text-align: center; outline: none;
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); border-color: rgba(56,189,248,0.65); color: #fff; }
+    .btn-danger { background: rgba(248,113,113,0.14); border-color: rgba(248,113,113,0.4); color: #fecaca; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 9px; }
+    .icon-act {
+      width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.03); color: var(--muted);
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; text-decoration: none;
     }
-    .paste-box:empty::before { content: attr(data-placeholder); color: var(--muted); }
-    .arrival-banner {
-      position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 45;
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 13px; border-radius: 12px;
-      background: rgba(14, 165, 233, 0.18); border: 1px solid rgba(56, 189, 248, 0.55);
-      backdrop-filter: blur(10px); cursor: pointer;
-    }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 9px; }
+    .icon-act:active { background: rgba(56,189,248,0.16); color: var(--accent); }
+    .icon-act-danger:active { background: rgba(248,113,113,0.18); color: var(--red); }
+
+    /* Feed Grid */
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
     .item-card {
-      background: #0d1320; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
       display: flex; flex-direction: column; position: relative;
     }
     .item-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-    .item-thumb { width: 100%; height: 150px; object-fit: cover; background: #070a11; cursor: zoom-in; display: block; }
-    .item-text { padding: 10px; background: #090d16; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; min-height: 92px; max-height: 150px; overflow-y: auto; }
-    .item-file { height: 125px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; background: #090d16; text-align: center; }
-    .item-meta { padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); }
-    .item-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item-thumb {
+      width: 100%; height: 172px; object-fit: cover; background: #070a11; cursor: pointer; display: block;
+    }
+    .item-text {
+      padding: 12px; background: #0e1420; font-size: 13px; white-space: pre-wrap; word-break: break-word;
+      min-height: 98px; max-height: 172px; overflow-y: auto; line-height: 1.45;
+    }
+    .item-file {
+      height: 132px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 7px; padding: 12px; background: #0e1420; text-align: center;
+    }
+    .item-meta {
+      padding: 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      border-top: 1px solid var(--border);
+    }
+    .item-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .item-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item-acts { display: flex; gap: 4px; flex-shrink: 0; }
+
+    /* Floating Frosted Bottom Dock + Detached + Button */
+    .dock-wrap {
+      position: fixed;
+      left: max(14px, env(safe-area-inset-left));
+      right: max(14px, env(safe-area-inset-right));
+      bottom: max(14px, env(safe-area-inset-bottom));
+      z-index: 90;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .dock-capsule {
+      pointer-events: auto;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(76px, 1fr));
+      gap: 4px;
+      padding: 6px;
+      border-radius: 999px;
+      background: rgba(19, 25, 38, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+    .dock-tab {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      padding: 6px 12px; border-radius: 999px; border: none; background: transparent;
+      color: var(--muted); font-size: 10.5px; font-weight: 600; cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .dock-tab.active {
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--accent);
+    }
+    .fab-plus {
+      pointer-events: auto;
+      width: 56px; height: 56px; border-radius: 50%; border: 1px solid rgba(125,211,252,0.55);
+      background: linear-gradient(135deg, #38bdf8, #2563eb);
+      color: #fff; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0;
+      box-shadow: 0 8px 26px rgba(14, 165, 233, 0.5), 0 0 18px rgba(56, 189, 248, 0.35);
+      transition: transform 0.12s ease;
+    }
+    .fab-plus:active { transform: scale(0.94); }
+
+    /* Slide-Up "Send to Workspace" Bottom Sheet */
+    .sheet-backdrop {
+      position: fixed; inset: 0; z-index: 200;
+      background: rgba(3, 6, 12, 0.68);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      display: flex; align-items: flex-end; justify-content: center;
+    }
+    .sheet {
+      width: 100%; max-width: 540px;
+      background: rgba(19, 25, 38, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-bottom: none;
+      border-radius: 24px 24px 0 0;
+      padding: 10px 16px max(20px, env(safe-area-inset-bottom));
+      backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+      display: flex; flex-direction: column; gap: 12px;
+      box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.6);
+      transform: translateY(0); transition: transform 0.2s ease;
+    }
+    .sheet-handle {
+      width: 40px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.22);
+      margin: 0 auto 2px;
+    }
+    .sheet-tile-primary {
+      width: 100%; padding: 15px 16px; border-radius: 16px;
+      border: 1px solid rgba(56,189,248,0.55);
+      background: linear-gradient(135deg, rgba(14,165,233,0.28), rgba(37,99,235,0.28));
+      color: #e0f2fe; font-size: 14.5px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer;
+    }
+    .sheet-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .sheet-tile {
+      padding: 15px 12px; border-radius: 16px; border: 1px solid var(--border-strong);
+      background: rgba(255,255,255,0.04); color: var(--text);
+      font-size: 13.5px; font-weight: 600;
+      display: flex; flex-direction: column; align-items: center; gap: 7px; cursor: pointer;
+    }
+    .sheet-tile:active { background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.5); }
+    .paste-box {
+      min-height: 46px; padding: 11px 12px; border-radius: 12px;
+      border: 1.5px dashed rgba(56,189,248,0.55); background: rgba(14,165,233,0.08);
+      color: var(--accent); font-size: 12.5px; text-align: center; outline: none;
+    }
+    .paste-box:empty::before { content: attr(data-placeholder); color: var(--muted); }
+    .send-input-wrap {
+      display: flex; align-items: center; gap: 8px;
+      background: #0a0f18; border: 1px solid var(--border-strong); border-radius: 999px;
+      padding: 5px 6px 5px 14px;
+    }
+    .send-input-wrap input {
+      flex: 1; background: transparent; border: none; color: var(--text); font-size: 14px; outline: none;
+    }
+    .send-arrow-btn {
+      width: 36px; height: 36px; border-radius: 50%; border: none;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+
+    /* Native iOS Switch (Push Notifications) */
+    .ios-switch {
+      position: relative; display: inline-block; width: 48px; height: 28px; flex-shrink: 0;
+    }
+    .ios-switch input { opacity: 0; width: 0; height: 0; }
+    .ios-slider {
+      position: absolute; inset: 0; border-radius: 999px; cursor: pointer;
+      background: #334155; transition: background 0.2s ease;
+    }
+    .ios-slider::before {
+      content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px;
+      border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,0.35);
+      transition: transform 0.2s ease;
+    }
+    .ios-switch input:checked + .ios-slider { background: #22c55e; }
+    .ios-switch input:checked + .ios-slider::before { transform: translateX(20px); }
+
+    /* Devices List & Green Online Dots */
+    .table-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; border-radius: 13px; background: #0e1420; border: 1px solid var(--border);
+    }
+    .status-line { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 2px; }
+    .status-online { color: #22c55e; font-weight: 600; }
+    .status-offline { color: var(--muted); }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .status-dot-online { background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,0.65); }
+    .status-dot-offline { background: #64748b; }
     .code-box {
-      background: #080c14; border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px;
-      font-family: Consolas, "Cascadia Code", monospace; font-size: 11px; color: #7dd3fc;
+      background: #080c14; border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px;
+      font-family: Consolas, "Cascadia Code", monospace; font-size: 11.5px; color: #7dd3fc;
       word-break: break-all; user-select: all;
     }
-    .auth-wrap { max-width: 420px; margin: 18px auto; width: 100%; display: flex; flex-direction: column; gap: 10px; }
-    .table-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-      padding: 10px 11px; border-radius: 10px; background: #0b101b; border: 1px solid var(--border);
+    .unpair-link {
+      background: transparent; border: none; color: var(--red); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; padding: 8px 12px; align-self: center; opacity: 0.85;
     }
-    .lightbox {
-      position: fixed; inset: 0; z-index: 60; background: rgba(5, 8, 15, 0.96);
-      display: flex; flex-direction: column; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 10px;
+
+    /* Floating In-App Arrival Pill */
+    .arrival-pill {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 50%; transform: translateX(-50%);
+      z-index: 300;
+      max-width: calc(100vw - 28px);
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 12px 8px 9px; border-radius: 999px;
+      background: rgba(19, 25, 38, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+      cursor: pointer;
     }
-    .lightbox-stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; }
-    .lightbox-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+    .arrival-thumb {
+      width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: #0a0f18; flex-shrink: 0;
+    }
+
+    /* Full-View Photo Mode (Fullscreen Lightbox — View Only, NO Editor) */
+    .viewer {
+      position: fixed; inset: 0; z-index: 1000;
+      background: #000;
+      display: flex; flex-direction: column;
+      touch-action: none;
+      user-select: none;
+    }
+    .viewer-hud-top {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 10;
+      padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left));
+      background: linear-gradient(to bottom, rgba(0,0,0,0.82), rgba(0,0,0,0));
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      transition: opacity 0.2s ease;
+    }
+    .viewer-hud-bottom {
+      position: absolute; bottom: 0; left: 0; right: 0; z-index: 10;
+      padding: 12px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      display: flex; justify-content: center;
+      transition: opacity 0.2s ease;
+    }
+    .viewer.hud-hidden .viewer-hud-top,
+    .viewer.hud-hidden .viewer-hud-bottom { opacity: 0; pointer-events: none; }
+    .viewer-bar-glass {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 14px; border-radius: 999px;
+      background: rgba(19, 25, 38, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+    }
+    .viewer-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 14px; border-radius: 999px; border: none;
+      background: rgba(255,255,255,0.08); color: #f8fafc;
+      font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
+    }
+    .viewer-btn-primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff; }
+    .viewer-btn-danger { background: rgba(248,113,113,0.2); color: #fecaca; }
+    .viewer-stage {
+      flex: 1; width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden; position: relative;
+    }
+    .viewer-stage img {
+      max-width: 100%; max-height: 100%; object-fit: contain;
+      transform-origin: center center;
+      will-change: transform;
+      pointer-events: none;
+    }
+
+    /* Modal (Add Device QR/PIN) */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 250;
+      background: rgba(3, 6, 12, 0.74);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal {
+      width: 100%; max-width: 440px; max-height: 88vh; overflow-y: auto;
+      background: var(--card); border: 1px solid var(--border-strong); border-radius: 20px;
+      padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+
+    .auth-wrap { max-width: 420px; margin: 18px auto; width: 100%; display: flex; flex-direction: column; gap: 12px; }
     .toast {
-      position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 80;
-      background: #172033; color: #eef2f9; border: 1px solid rgba(56,189,248,0.5);
+      position: fixed; bottom: calc(88px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 1200;
+      background: rgba(23, 32, 51, 0.94); color: #f1f5f9; border: 1px solid rgba(56,189,248,0.5);
       padding: 8px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
       box-shadow: 0 10px 28px rgba(0,0,0,0.55); max-width: calc(100vw - 28px); text-align: center;
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     }
     .hidden { display: none !important; }
   </style>
@@ -163,20 +408,11 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Reconnecting</span></span>
     </header>
 
-    <!-- In-App Arrival Banner (works on HTTP & HTTPS whenever /app is open) -->
-    <div id="arrivalBanner" class="arrival-banner hidden" role="button" tabindex="0">
-      <div>
-        <div id="arrivalTitle" style="font-weight:700; font-size:13px; color:#e0f2fe;">New item received</div>
-        <div id="arrivalSub" class="muted" style="color:#bae6fd;">Tap to view in feed</div>
-      </div>
-      <button id="arrivalDismissBtn" class="btn btn-sm" type="button">✕</button>
-    </div>
-
-    <!-- Not Connected / Reconnecting Banner -->
+    <!-- Offline / Reconnecting Banner -->
     <div id="offlineBanner" class="card hidden" style="flex-direction:row; align-items:center; justify-content:space-between; padding:10px 12px; background:rgba(251,191,36,0.10); border-color:rgba(251,191,36,0.35);">
       <div>
         <div style="font-weight:700; font-size:12.5px; color:#fde68a;">Reconnecting…</div>
-        <div class="muted">Showing cached items until your ClipDrop server is reachable.</div>
+        <div class="muted">Showing cached items until your ClipDrop hub is reachable.</div>
       </div>
       <button id="retryWsBtn" class="btn btn-sm" type="button">Retry</button>
     </div>
@@ -185,7 +421,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     <section id="authView" class="auth-wrap hidden">
       <div class="card">
         <h2>Pair This Device with 6-Char PIN</h2>
-        <p class="muted" style="margin:0;">Enter the 6-character PIN from ClipDrop Desktop or Server Admin, or scan the QR code.</p>
+        <p class="muted" style="margin:0;">Enter the 6-character PIN from ClipDrop Desktop or Admin, or scan the QR code.</p>
         <div class="row">
           <input id="pairPinInput" class="input" type="text" maxlength="6" placeholder="ABC234" style="flex:1; text-transform:uppercase; letter-spacing:0.2em; font-weight:700; text-align:center;" />
           <button id="pairPinBtn" class="btn btn-primary" type="button">Pair</button>
@@ -202,114 +438,56 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       </div>
     </section>
 
-    <!-- AUTHENTICATED MOBILE CLIENT -->
-    <div id="mainView" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
-      <nav class="nav">
-        <button class="tab-btn active" data-tab="feed" type="button">Feed</button>
-        <button class="tab-btn" data-tab="devices" type="button">Devices</button>
-        <button class="tab-btn" data-tab="shortcut" type="button">Shortcut</button>
-      </nav>
-
+    <!-- AUTHENTICATED MOBILE WORKSPACE -->
+    <div id="mainView" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
       <!-- FEED TAB -->
-      <section id="tab-feed" style="display:flex; flex-direction:column; gap:10px;">
-        <div id="dropZone" class="card">
-          <input id="filePicker" type="file" multiple class="hidden" />
-          <div class="action-grid">
-            <button id="chooseFileBtn" class="btn btn-primary" type="button">Choose Photo / File</button>
-            <button id="pasteSendBtn" class="btn" type="button">Paste Image / Text</button>
+      <section id="tab-feed" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="filter-bar">
+          <div class="filter-pills">
+            <button class="filter-pill active" data-filter="all" type="button">All</button>
+            <button class="filter-pill" data-filter="photos" type="button">Photos</button>
+            <button class="filter-pill" data-filter="links" type="button">Links</button>
+            <button class="filter-pill" data-filter="files" type="button">Files</button>
           </div>
-          <div id="httpPasteWrap" class="hidden" style="display:flex; flex-direction:column; gap:5px;">
-            <div
-              id="httpPasteBox"
-              class="paste-box"
-              contenteditable="true"
-              inputmode="none"
-              data-placeholder="Long-press here → Paste to upload copied photo"
-            ></div>
-            <div class="muted" style="font-size:11px; text-align:center;">
-              Tip: Access ClipDrop over HTTPS (Tailscale Serve) to enable instant 1-tap clipboard paste.
-            </div>
+          <div class="row" style="gap:6px; flex-wrap:nowrap;">
+            <button id="selectToggleBtn" class="btn btn-sm" type="button">Select</button>
+            <button id="bulkDeleteBtn" class="btn btn-sm btn-danger hidden" type="button" disabled>Delete (0)</button>
           </div>
-          <div class="row">
-            <input id="textInput" class="input" type="text" placeholder="Type or paste a link / text snippet…" style="flex:1;" />
-            <button id="sendTextBtn" class="btn btn-primary btn-sm" type="button">Send</button>
-          </div>
-          <div id="uploadStatus" class="muted hidden"></div>
         </div>
 
-        <div id="feedCard" class="card">
-          <div class="row" style="justify-content:space-between;">
-            <h2>Live Feed <span id="feedCount" class="muted"></span></h2>
-            <div class="row">
-              <button id="selectToggleBtn" class="btn btn-sm" type="button">Select</button>
-              <button id="bulkDeleteBtn" class="btn btn-sm btn-danger hidden" type="button" disabled>Delete (0)</button>
-            </div>
-          </div>
-          <div id="feedEmpty" class="muted" style="text-align:center; padding:18px 0;">No items yet — choose a photo, paste from clipboard, or send a link above.</div>
-          <div id="feedGrid" class="grid"></div>
+        <div id="uploadStatus" class="card hidden" style="padding:10px 12px; color:var(--accent); font-size:12.5px; font-weight:600;"></div>
+        <div id="feedEmpty" class="card muted" style="text-align:center; padding:32px 16px;">
+          No items yet — tap the blue <strong>+</strong> button below to send a photo, file, or link.
         </div>
+        <div id="feedGrid" class="grid"></div>
       </section>
 
-      <!-- DEVICES / NOTIFICATIONS / + ADD DEVICE TAB -->
-      <section id="tab-devices" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+      <!-- DEVICES TAB -->
+      <section id="tab-devices" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
         <div class="card">
-          <div class="row" style="justify-content:space-between;">
-            <h2>Push Notifications</h2>
-            <span id="pushStatusPill" class="pill">Off</span>
-          </div>
-          <div class="row" style="justify-content:space-between;">
-            <div id="pushHint" class="muted" style="flex:1;">Get lock-screen alerts when another device sends a photo, file, or link.</div>
-            <button id="pushToggleBtn" class="btn btn-primary btn-sm" type="button">Enable Notifications</button>
+          <div class="row" style="justify-content:space-between; flex-wrap:nowrap;">
+            <div style="min-width:0;">
+              <h2 style="margin-bottom:2px;">Push Notifications</h2>
+              <div id="pushHint" class="muted">Alert when files arrive</div>
+            </div>
+            <label class="ios-switch" aria-label="Enable Push Notifications">
+              <input id="pushToggleInput" type="checkbox" />
+              <span class="ios-slider"></span>
+            </label>
           </div>
         </div>
 
         <div class="card">
-          <h2>+ Add Device to Your Workspace</h2>
-          <p class="muted" style="margin:0;">Add another iPhone, iPad, Android, or Windows PC directly to your workspace.</p>
-          <div class="row">
-            <input id="newDeviceName" class="input" type="text" placeholder="Device name (e.g. iPad, Laptop)" style="flex:2; min-width:150px;" />
-            <select id="newDeviceType" style="flex:1; min-width:130px;">
-              <option value="iphone">iPhone / iPad</option>
-              <option value="desktop">Windows PC</option>
-              <option value="android">Android</option>
-              <option value="browser">Browser</option>
-              <option value="shortcut">Apple Shortcut</option>
-            </select>
-            <button id="addDeviceBtn" class="btn btn-primary btn-sm" type="button">+ Add</button>
-          </div>
-
-          <div id="pairResultBox" class="card hidden" style="background:#0a0f18; border-color:rgba(56,189,248,0.45);">
-            <div class="row" style="justify-content:space-between;">
-              <strong id="pairResultTitle">Ready to Pair</strong>
-              <button id="closePairResultBtn" class="btn btn-sm" type="button">Done</button>
-            </div>
-            <div class="row" style="align-items:flex-start; gap:14px;">
-              <img id="pairQrImg" src="" alt="QR Code" style="width:156px; height:156px; border-radius:10px; background:#fff; padding:6px;" />
-              <div style="flex:1; min-width:190px; display:flex; flex-direction:column; gap:7px;">
-                <div class="muted">6-Char Pairing PIN (10 min):</div>
-                <div id="pairPinDisplay" class="code-box" style="font-size:19px; letter-spacing:0.25em; font-weight:700; text-align:center;"></div>
-                <div class="muted">Mobile PWA Link:</div>
-                <div id="pairPwaLink" class="code-box"></div>
-                <div class="row">
-                  <button id="copyPairPinBtn" class="btn btn-sm" type="button">Copy PIN</button>
-                  <button id="copyPairShortcutBtn" class="btn btn-primary btn-sm" type="button">Copy Shortcut URL</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2>Your Paired Devices</h2>
+          <h2>Paired Devices</h2>
           <div id="devicesList" style="display:flex; flex-direction:column; gap:8px;"></div>
-          <div style="padding-top:8px; border-top:1px solid var(--border); display:flex; justify-content:flex-end;">
-            <button id="unpairDeviceBtn" class="btn btn-sm" type="button">Unpair This Device</button>
-          </div>
+          <button id="openAddDeviceBtn" class="btn" type="button" style="width:100%; margin-top:4px;">+ Add Device</button>
         </div>
+
+        <button id="unpairDeviceBtn" class="unpair-link" type="button">Unpair This Device</button>
       </section>
 
-      <!-- APPLE SHORTCUT TAB -->
-      <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+      <!-- SHORTCUT TAB -->
+      <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
         <div class="card">
           <h2>iOS Share Sheet Shortcut (2 Steps)</h2>
           <p class="muted" style="margin:0;">Send full-resolution photos, screenshots, or files from anywhere in iOS directly to ClipDrop.</p>
@@ -321,25 +499,164 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           </div>
           <ul class="muted" style="margin:4px 0 0 18px; padding:0; line-height:1.55;">
             <li>Paste the copied URL when Shortcuts asks during setup.</li>
-            <li>Tap <strong>Always Allow</strong> on your first share (and allow Local Network access if on LAN).</li>
-            <li>For large camera photos, enable <strong>Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data</strong>.</li>
+            <li>Tap <strong>Always Allow</strong> on your first share (and keep Local Network enabled on LAN).</li>
+            <li>For large camera shots, enable <strong>Settings → Shortcuts → Advanced → Allow Sharing Large Amounts of Data</strong>.</li>
           </ul>
         </div>
       </section>
     </div>
   </div>
 
-  <!-- Full-Res Lightbox -->
-  <div id="lightbox" class="lightbox hidden">
-    <div class="row" style="justify-content:space-between;">
-      <strong id="lbTitle" style="font-size:13px;"></strong>
-      <div class="row">
-        <a id="lbDownload" class="btn btn-primary btn-sm" href="" download>Download Original</a>
-        <button id="lbClose" class="btn btn-sm" type="button">✕ Close</button>
+  <!-- Floating Frosted Bottom Dock + Detached Circular + Action Button -->
+  <div id="dockWrap" class="dock-wrap hidden">
+    <nav class="dock-capsule" aria-label="Main navigation">
+      <button class="dock-tab active" data-tab="feed" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span>Feed</span>
+      </button>
+      <button class="dock-tab" data-tab="devices" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="2" width="14" height="20" rx="2" /><line x1="12" y1="18" x2="12.01" y2="18" />
+        </svg>
+        <span>Devices</span>
+      </button>
+      <button class="dock-tab" data-tab="shortcut" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+        <span>Shortcut</span>
+      </button>
+    </nav>
+    <button id="fabPlusBtn" class="fab-plus" type="button" aria-label="Send to Workspace">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+        <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+      </svg>
+    </button>
+  </div>
+
+  <!-- Slide-Up "Send to Workspace" Bottom Sheet -->
+  <div id="sendSheetBackdrop" class="sheet-backdrop hidden">
+    <div id="sendSheet" class="sheet">
+      <div class="sheet-handle"></div>
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <strong style="font-size:15px;">Send to Workspace</strong>
+        <button id="closeSendSheetBtn" class="icon-act" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <input id="photoPicker" type="file" accept="image/*" multiple class="hidden" />
+      <input id="filePicker" type="file" multiple class="hidden" />
+
+      <button id="pasteImageTile" class="sheet-tile-primary" type="button">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+          <rect x="8" y="2" width="8" height="4" rx="1" />
+        </svg>
+        Paste Image
+      </button>
+
+      <div id="httpPasteWrap" class="hidden" style="display:flex; flex-direction:column; gap:5px;">
+        <div
+          id="httpPasteBox"
+          class="paste-box"
+          contenteditable="true"
+          inputmode="none"
+          data-placeholder="Tap & Hold → Paste Photo Here"
+        ></div>
+        <div class="muted" style="font-size:11px; text-align:center;">
+          Tip: Open ClipDrop over HTTPS (Tailscale Serve) to enable instant 1-tap paste.
+        </div>
+      </div>
+
+      <div class="sheet-tiles">
+        <button id="pickPhotosTile" class="sheet-tile" type="button">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" />
+          </svg>
+          <span>Photos</span>
+        </button>
+        <button id="pickFilesTile" class="sheet-tile" type="button">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" />
+          </svg>
+          <span>Files</span>
+        </button>
+      </div>
+
+      <div class="send-input-wrap">
+        <input id="textInput" type="text" placeholder="Send link or note..." />
+        <button id="sendTextBtn" class="send-arrow-btn" type="button" aria-label="Send text">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" />
+          </svg>
+        </button>
       </div>
     </div>
-    <div id="lbStage" class="lightbox-stage">
-      <img id="lbImg" src="" alt="Preview" />
+  </div>
+
+  <!-- + Add Device Modal -->
+  <div id="addDeviceModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:15px;">+ Add Device</strong>
+        <button id="closeAddDeviceBtn" class="icon-act" type="button">✕</button>
+      </div>
+      <input id="newDeviceName" class="input" type="text" placeholder="Device name (e.g. iPad, Laptop)" />
+      <select id="newDeviceType">
+        <option value="iphone">iPhone / iPad</option>
+        <option value="desktop">Windows PC</option>
+        <option value="android">Android</option>
+        <option value="browser">Browser</option>
+        <option value="shortcut">Apple Shortcut</option>
+      </select>
+      <button id="addDeviceSubmitBtn" class="btn btn-primary" type="button">Generate QR &amp; 6-Char PIN</button>
+
+      <div id="pairResultBox" class="hidden" style="display:flex; flex-direction:column; gap:9px; padding-top:8px; border-top:1px solid var(--border);">
+        <div style="display:flex; justify-content:center;">
+          <img id="pairQrImg" src="" alt="QR Code" style="width:176px; height:176px; border-radius:12px; background:#fff; padding:6px;" />
+        </div>
+        <div id="pairPinDisplay" class="code-box" style="font-size:21px; letter-spacing:0.25em; font-weight:700; text-align:center;"></div>
+        <div id="pairPwaLink" class="code-box"></div>
+        <div class="row">
+          <button id="copyPairPinBtn" class="btn btn-sm" type="button" style="flex:1;">Copy PIN</button>
+          <button id="copyPairShortcutBtn" class="btn btn-primary btn-sm" type="button" style="flex:1;">Copy Shortcut URL</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating In-App Arrival Pill -->
+  <div id="arrivalPill" class="arrival-pill hidden" role="button" tabindex="0">
+    <img id="arrivalThumb" class="arrival-thumb hidden" src="" alt="" />
+    <div style="min-width:0;">
+      <div id="arrivalTitle" style="font-size:12.5px; font-weight:700; color:#f1f5f9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">New item</div>
+      <div id="arrivalSub" style="font-size:11px; color:#7dd3fc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Tap to view</div>
+    </div>
+  </div>
+
+  <!-- Full-View Photo Mode (Fullscreen Lightbox — View Only, NO Editor) -->
+  <div id="photoViewer" class="viewer hidden">
+    <div class="viewer-hud-top">
+      <div style="min-width:0; flex:1;">
+        <div id="pvName" style="font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+        <div id="pvMeta" style="font-size:11.5px; color:#cbd5e1;"></div>
+      </div>
+      <div class="row" style="gap:8px; flex-wrap:nowrap;">
+        <span id="pvIndex" class="pill" style="background:rgba(0,0,0,0.55); border-color:rgba(255,255,255,0.2); color:#fff;">1 / 1</span>
+        <button id="pvCloseBtn" class="viewer-btn" type="button" style="padding:8px 11px;">✕</button>
+      </div>
+    </div>
+    <div id="pvStage" class="viewer-stage">
+      <img id="pvImg" src="" alt="Full resolution preview" />
+    </div>
+    <div class="viewer-hud-bottom">
+      <div class="viewer-bar-glass">
+        <button id="pvShareBtn" class="viewer-btn viewer-btn-primary" type="button">Share / Save</button>
+        <button id="pvCopyBtn" class="viewer-btn" type="button">Copy</button>
+        <button id="pvDeleteBtn" class="viewer-btn viewer-btn-danger" type="button">Delete</button>
+      </div>
     </div>
   </div>
 
@@ -350,13 +667,14 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       const SERVER_VERSION = ${versionJson};
       const APPLE_SHORTCUT_URL = ${shortcutInstallJson};
       const INITIAL_ORIGIN = ${publicOriginJson};
-      const CACHE_KEY = "clipdrop_pwa_history_cache_v2";
-      const SHORTCUT_KEY = "clipdrop_pwa_shortcut_url_v2";
+      const CACHE_KEY = "clipdrop_pwa_history_cache_v3";
+      const SHORTCUT_KEY = "clipdrop_pwa_shortcut_url_v3";
 
       const $ = (id) => document.getElementById(id);
       let me = null;
       let items = [];
       let devices = [];
+      let activeFilter = "all";
       let selectMode = false;
       let selectedIds = new Set();
       let ws = null;
@@ -369,6 +687,17 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       let lastPairShortcut = "";
       let swRegistration = null;
 
+      // Full-View Photo Mode state
+      let viewerPhotos = [];
+      let viewerIdx = -1;
+      let viewerBlob = null;
+      let viewerObjectUrl = null;
+      let pvScale = 1;
+      let pvTx = 0;
+      let pvTy = 0;
+      let lastTapTs = 0;
+      let singleTapTimer = null;
+
       function showToast(msg) {
         const el = $("toast");
         el.textContent = msg;
@@ -379,23 +708,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
       function clearAppBadge() {
         unreadCount = 0;
-        if (typeof navigator.clearAppBadge === "function") {
-          navigator.clearAppBadge().catch(() => {});
-        }
-      }
-
-      function showArrivalBanner(item) {
-        lastArrivalItem = item;
-        const kindLabel = item.kind === "image" ? "photo" : item.kind === "text" ? "text" : "file";
-        $("arrivalTitle").textContent = "New " + kindLabel + " from " + (item.fromDeviceName || "another device");
-        $("arrivalSub").textContent = item.kind === "text" ? (item.textContent || "").slice(0, 64) : (item.filename || "Tap to view");
-        $("arrivalBanner").classList.remove("hidden");
-        unreadCount += 1;
-        if (typeof navigator.setAppBadge === "function") {
-          navigator.setAppBadge(unreadCount).catch(() => {});
-        }
-        clearTimeout(arrivalTimer);
-        arrivalTimer = setTimeout(() => $("arrivalBanner").classList.add("hidden"), 6000);
+        if (typeof navigator.clearAppBadge === "function") navigator.clearAppBadge().catch(() => {});
       }
 
       function formatBytes(n) {
@@ -403,6 +716,14 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
         if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
         return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+      }
+
+      function timeAgo(ts) {
+        const diff = Math.max(0, Math.floor((Date.now() - (ts || Date.now())) / 1000));
+        if (diff < 60) return "Just now";
+        if (diff < 3600) return Math.floor(diff / 60) + "m ago";
+        if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
+        return Math.floor(diff / 86400) + "d ago";
       }
 
       function setConn(tone, text) {
@@ -416,7 +737,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           await navigator.clipboard.writeText(str);
           showToast((label || "Copied") + " ✓");
         } catch {
-          showToast("Copy failed — select and copy manually");
+          showToast("Copy failed — select manually");
         }
       }
 
@@ -424,9 +745,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
         const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
         const rawData = atob(base64);
-        const output = new Uint8Array(rawData.length);
-        for (let i = 0; i < rawData.length; i++) output[i] = rawData.charCodeAt(i);
-        return output;
+        const out = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
+        return out;
       }
 
       function isIosDevice() {
@@ -438,47 +759,58 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         return Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches || navigator.standalone);
       }
 
+      function getFilteredItems() {
+        if (activeFilter === "photos") return items.filter((it) => it.kind === "image");
+        if (activeFilter === "links") return items.filter((it) => it.kind === "text");
+        if (activeFilter === "files") return items.filter((it) => it.kind === "file");
+        return items;
+      }
+
+      function showArrivalPill(item) {
+        lastArrivalItem = item;
+        const kindLabel = item.kind === "image" ? "photo" : item.kind === "text" ? "link/note" : "file";
+        $("arrivalTitle").textContent = "New " + kindLabel + " from " + (item.fromDeviceName || "another device");
+        $("arrivalSub").textContent = item.kind === "text" ? (item.textContent || "").slice(0, 48) : (item.filename || "Tap to view");
+        const th = $("arrivalThumb");
+        if (item.kind === "image" && (item.thumbUrl || item.fileUrl)) {
+          th.src = item.thumbUrl || item.fileUrl;
+          th.classList.remove("hidden");
+        } else {
+          th.classList.add("hidden");
+        }
+        $("arrivalPill").classList.remove("hidden");
+        unreadCount += 1;
+        if (typeof navigator.setAppBadge === "function") navigator.setAppBadge(unreadCount).catch(() => {});
+        clearTimeout(arrivalTimer);
+        arrivalTimer = setTimeout(() => $("arrivalPill").classList.add("hidden"), 5500);
+      }
+
       async function refreshPushUi() {
-        const pill = $("pushStatusPill");
-        const btn = $("pushToggleBtn");
+        const toggle = $("pushToggleInput");
         const hint = $("pushHint");
         const iosNeedsInstall = isIosDevice() && !isStandalonePwa();
 
         if (!window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
-          pill.className = "pill pill-amber";
-          pill.textContent = "Unavailable";
-          btn.disabled = true;
-          hint.textContent = "iOS/Android Push Notifications require HTTPS (Tailscale Serve) + Add to Home Screen.";
+          toggle.checked = false;
+          hint.textContent = "HTTPS (Tailscale Serve) + Add to Home Screen enables lock-screen push.";
           return;
         }
         if (iosNeedsInstall) {
-          pill.className = "pill pill-amber";
-          pill.textContent = "Home Screen Required";
-          btn.disabled = false;
-          hint.textContent = "On iPhone/iPad, Push Notifications require HTTPS (Tailscale Serve) + Add to Home Screen.";
+          toggle.checked = false;
+          hint.textContent = "On iOS, HTTPS (Tailscale Serve) + Add to Home Screen enables lock-screen push.";
           return;
         }
         try {
           const reg = swRegistration || (await navigator.serviceWorker.ready);
           const sub = await reg.pushManager.getSubscription();
-          if (sub && Notification.permission === "granted") {
-            pill.className = "pill pill-green";
-            pill.textContent = "Enabled";
-            btn.textContent = "Disable Notifications";
-            btn.className = "btn btn-sm";
-            hint.textContent = "Lock-screen notifications are active for this device.";
-          } else {
-            pill.className = "pill";
-            pill.textContent = Notification.permission === "denied" ? "Blocked" : "Off";
-            btn.textContent = "Enable Notifications";
-            btn.className = "btn btn-primary btn-sm";
-            hint.textContent = Notification.permission === "denied"
-              ? "Notifications are blocked in browser/iOS Settings for ClipDrop."
-              : "Get lock-screen alerts when another device sends a photo, file, or link.";
-          }
+          toggle.checked = Boolean(sub && Notification.permission === "granted");
+          hint.textContent = toggle.checked
+            ? "Alerts active for incoming files"
+            : Notification.permission === "denied"
+              ? "Blocked in iOS / browser Settings"
+              : "Alert when files arrive";
         } catch {
-          pill.className = "pill";
-          pill.textContent = "Off";
+          toggle.checked = false;
         }
       }
 
@@ -489,20 +821,14 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           const img = new Image();
           img.onload = () => {
             try {
-              const maxW = 320;
+              const maxW = 360;
               const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
               const c = document.createElement("canvas");
               c.width = Math.max(1, Math.round(img.naturalWidth * scale));
               c.height = Math.max(1, Math.round(img.naturalHeight * scale));
               c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-              c.toBlob((blob) => {
-                URL.revokeObjectURL(url);
-                resolve(blob || null);
-              }, "image/jpeg", 0.78);
-            } catch {
-              URL.revokeObjectURL(url);
-              resolve(null);
-            }
+              c.toBlob((blob) => { URL.revokeObjectURL(url); resolve(blob || null); }, "image/jpeg", 0.8);
+            } catch { URL.revokeObjectURL(url); resolve(null); }
           };
           img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
           img.src = url;
@@ -510,7 +836,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       }
 
       function switchTab(name) {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+        document.querySelectorAll(".dock-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
         ["feed", "devices", "shortcut"].forEach((t) => {
           $("tab-" + t).classList.toggle("hidden", t !== name);
         });
@@ -518,17 +844,17 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         if (name === "devices") { void loadDevices(); void refreshPushUi(); }
       }
 
-      function openLightbox(it) {
-        $("lbTitle").textContent = it.filename + " (" + formatBytes(it.byteLength) + ")";
-        $("lbImg").src = it.fileUrl;
-        $("lbDownload").href = it.fileUrl;
-        $("lbDownload").download = it.filename;
-        $("lightbox").classList.remove("hidden");
+      function openSendSheet() {
+        $("sendSheetBackdrop").classList.remove("hidden");
+      }
+      function closeSendSheet() {
+        $("sendSheetBackdrop").classList.add("hidden");
+        $("httpPasteWrap").classList.add("hidden");
       }
 
       function renderFeed() {
-        $("feedCount").textContent = items.length ? "(" + items.length + ")" : "";
-        $("feedEmpty").classList.toggle("hidden", items.length > 0);
+        const list = getFilteredItems();
+        $("feedEmpty").classList.toggle("hidden", list.length > 0);
         $("selectToggleBtn").textContent = selectMode ? "Done" : "Select";
         $("bulkDeleteBtn").classList.toggle("hidden", !selectMode);
         $("bulkDeleteBtn").textContent = "Delete (" + selectedIds.size + ")";
@@ -536,7 +862,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
         const grid = $("feedGrid");
         grid.innerHTML = "";
-        for (const it of items) {
+        for (const it of list) {
           const card = document.createElement("div");
           card.className = "item-card" + (selectMode && selectedIds.has(it.id) ? " selected" : "");
 
@@ -544,7 +870,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             const cb = document.createElement("input");
             cb.type = "checkbox";
             cb.checked = selectedIds.has(it.id);
-            cb.style.cssText = "position:absolute; top:8px; left:8px; width:18px; height:18px; z-index:3; accent-color:var(--accent);";
+            cb.style.cssText = "position:absolute; top:9px; left:9px; width:19px; height:19px; z-index:3; accent-color:var(--accent);";
             cb.onchange = () => {
               if (cb.checked) selectedIds.add(it.id); else selectedIds.delete(it.id);
               renderFeed();
@@ -563,12 +889,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             img.loading = "lazy";
             img.src = it.thumbUrl || it.fileUrl;
             img.alt = it.filename;
-            img.onclick = () => openLightbox(it);
+            img.onclick = () => openPhotoViewer(it.id);
             card.appendChild(img);
           } else {
             const box = document.createElement("div");
             box.className = "item-file";
-            box.innerHTML = '<strong style="font-size:12.5px; word-break:break-all;"></strong><span class="muted"></span>';
+            box.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><strong style="font-size:12px; word-break:break-all;"></strong><span class="muted"></span>';
             box.querySelector("strong").textContent = it.filename;
             box.querySelector("span").textContent = formatBytes(it.byteLength);
             card.appendChild(box);
@@ -576,42 +902,292 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
           const meta = document.createElement("div");
           meta.className = "item-meta";
+          const info = document.createElement("div");
+          info.className = "item-info";
           const nameEl = document.createElement("div");
           nameEl.className = "item-name";
-          nameEl.textContent = it.kind === "text" ? (it.textContent || "").slice(0, 60) : it.filename;
+          nameEl.textContent = it.kind === "text" ? (it.textContent || "").slice(0, 40) : it.filename;
           const subEl = document.createElement("div");
-          subEl.className = "muted";
-          subEl.textContent = it.fromDeviceName + " • " + formatBytes(it.byteLength);
+          subEl.className = "item-sub";
+          subEl.textContent = (it.fromDeviceName || "Device") + " · " + formatBytes(it.byteLength) + " · " + timeAgo(it.createdAt);
+          info.append(nameEl, subEl);
+
           const acts = document.createElement("div");
-          acts.className = "row";
+          acts.className = "item-acts";
 
           if (it.kind === "text") {
             const cp = document.createElement("button");
-            cp.className = "btn btn-sm";
-            cp.textContent = "Copy";
-            cp.onclick = () => void copyText(it.textContent || "", "Copied text");
+            cp.className = "icon-act";
+            cp.title = "Copy";
+            cp.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+            cp.onclick = () => void copyText(it.textContent || "", "Copied");
             acts.appendChild(cp);
           } else {
             const dl = document.createElement("a");
-            dl.className = "btn btn-sm";
+            dl.className = "icon-act";
+            dl.title = "Save";
             dl.href = it.fileUrl;
             dl.download = it.filename;
-            dl.textContent = "Save";
+            dl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
             acts.appendChild(dl);
           }
 
           const del = document.createElement("button");
-          del.className = "btn btn-sm btn-danger";
-          del.textContent = "Delete";
+          del.className = "icon-act icon-act-danger";
+          del.title = "Delete";
+          del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
           del.onclick = () => void deleteSingle(it.id);
           acts.appendChild(del);
 
-          meta.append(nameEl, subEl, acts);
+          meta.append(info, acts);
           card.appendChild(meta);
           grid.appendChild(card);
         }
       }
 
+      // -----------------------------------------------------------------------
+      // Full-View Photo Mode (View-Only Lightbox with Touch Gestures & Web Share)
+      // -----------------------------------------------------------------------
+      function applyViewerTransform() {
+        $("pvImg").style.transform = "translate3d(" + pvTx + "px," + pvTy + "px,0) scale(" + pvScale + ")";
+      }
+
+      function resetViewerZoom() {
+        pvScale = 1;
+        pvTx = 0;
+        pvTy = 0;
+        applyViewerTransform();
+      }
+
+      function revokeViewerObjectUrl() {
+        if (viewerObjectUrl) {
+          URL.revokeObjectURL(viewerObjectUrl);
+          viewerObjectUrl = null;
+        }
+        viewerBlob = null;
+      }
+
+      function closePhotoViewer() {
+        $("photoViewer").classList.add("hidden");
+        $("photoViewer").classList.remove("hud-hidden");
+        resetViewerZoom();
+        revokeViewerObjectUrl();
+        viewerIdx = -1;
+      }
+
+      async function renderViewerAt(index) {
+        if (index < 0 || index >= viewerPhotos.length) {
+          closePhotoViewer();
+          return;
+        }
+        viewerIdx = index;
+        const item = viewerPhotos[viewerIdx];
+        resetViewerZoom();
+        revokeViewerObjectUrl();
+
+        $("pvName").textContent = item.filename || "Photo";
+        $("pvMeta").textContent = formatBytes(item.byteLength) + " · Loading full res…";
+        $("pvIndex").textContent = (viewerIdx + 1) + " / " + viewerPhotos.length;
+        const img = $("pvImg");
+        img.src = item.thumbUrl || item.fileUrl;
+        $("photoViewer").classList.remove("hidden");
+
+        // Pre-fetch full-resolution original into cached Blob + ObjectURL for instant Web Share
+        try {
+          const res = await fetch(item.fileUrl, { cache: "no-store" });
+          if (!res.ok || viewerPhotos[viewerIdx]?.id !== item.id) return;
+          const blob = await res.blob();
+          if (viewerPhotos[viewerIdx]?.id !== item.id) return;
+          viewerBlob = blob;
+          const objUrl = URL.createObjectURL(blob);
+          viewerObjectUrl = objUrl;
+          img.onload = () => {
+            if (viewerPhotos[viewerIdx]?.id !== item.id) return;
+            const dims = img.naturalWidth && img.naturalHeight
+              ? img.naturalWidth + " × " + img.naturalHeight + " · "
+              : "";
+            $("pvMeta").textContent = dims + formatBytes(blob.size || item.byteLength);
+          };
+          img.src = objUrl;
+        } catch {
+          $("pvMeta").textContent = formatBytes(item.byteLength);
+        }
+      }
+
+      function openPhotoViewer(itemId) {
+        viewerPhotos = getFilteredItems().filter((it) => it.kind === "image");
+        const idx = viewerPhotos.findIndex((it) => it.id === itemId);
+        if (idx < 0) return;
+        void renderViewerAt(idx);
+      }
+
+      // Touch gestures: double-tap zoom, pinch-to-zoom, pan, horizontal swipe nav, vertical swipe close
+      (function bindViewerGestures() {
+        const stage = $("pvStage");
+        let startX = 0, startY = 0, lastX = 0, lastY = 0;
+        let pinching = false, startDist = 0, startScale = 1;
+        let dragging = false, moved = false;
+
+        function dist(t1, t2) {
+          return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        }
+
+        stage.addEventListener("touchstart", (e) => {
+          if (e.touches.length === 2) {
+            pinching = true;
+            dragging = false;
+            startDist = dist(e.touches[0], e.touches[1]);
+            startScale = pvScale;
+          } else if (e.touches.length === 1) {
+            pinching = false;
+            dragging = true;
+            moved = false;
+            startX = lastX = e.touches[0].clientX;
+            startY = lastY = e.touches[0].clientY;
+          }
+        }, { passive: true });
+
+        stage.addEventListener("touchmove", (e) => {
+          if (pinching && e.touches.length === 2) {
+            const d = dist(e.touches[0], e.touches[1]);
+            pvScale = Math.max(1, Math.min(4, startScale * (d / (startDist || 1))));
+            if (pvScale <= 1.02) { pvScale = 1; pvTx = 0; pvTy = 0; }
+            applyViewerTransform();
+          } else if (dragging && e.touches.length === 1) {
+            const dx = e.touches[0].clientX - lastX;
+            const dy = e.touches[0].clientY - lastY;
+            if (Math.hypot(e.touches[0].clientX - startX, e.touches[0].clientY - startY) > 8) moved = true;
+            lastX = e.touches[0].clientX;
+            lastY = e.touches[0].clientY;
+            if (pvScale > 1) {
+              pvTx += dx;
+              pvTy += dy;
+              applyViewerTransform();
+            }
+          }
+        }, { passive: true });
+
+        stage.addEventListener("touchend", (e) => {
+          if (pinching && e.touches.length < 2) {
+            pinching = false;
+            return;
+          }
+          if (!dragging) return;
+          dragging = false;
+          const totalDx = lastX - startX;
+          const totalDy = lastY - startY;
+
+          if (moved && pvScale <= 1.02) {
+            if (totalDy > 90 && Math.abs(totalDy) > Math.abs(totalDx)) {
+              closePhotoViewer();
+              return;
+            }
+            if (Math.abs(totalDx) > 55 && Math.abs(totalDx) > Math.abs(totalDy)) {
+              if (totalDx < 0 && viewerIdx < viewerPhotos.length - 1) void renderViewerAt(viewerIdx + 1);
+              else if (totalDx > 0 && viewerIdx > 0) void renderViewerAt(viewerIdx - 1);
+              return;
+            }
+          }
+
+          if (!moved) {
+            const now = Date.now();
+            if (now - lastTapTs < 280) {
+              clearTimeout(singleTapTimer);
+              lastTapTs = 0;
+              if (pvScale > 1.1) {
+                resetViewerZoom();
+              } else {
+                const rect = stage.getBoundingClientRect();
+                const cx = startX - (rect.left + rect.width / 2);
+                const cy = startY - (rect.top + rect.height / 2);
+                pvScale = 2.5;
+                pvTx = -cx * 0.9;
+                pvTy = -cy * 0.9;
+                applyViewerTransform();
+              }
+            } else {
+              lastTapTs = now;
+              singleTapTimer = setTimeout(() => {
+                $("photoViewer").classList.toggle("hud-hidden");
+              }, 260);
+            }
+          }
+        }, { passive: true });
+      })();
+
+      $("pvCloseBtn").onclick = () => closePhotoViewer();
+
+      $("pvShareBtn").onclick = async () => {
+        const item = viewerPhotos[viewerIdx];
+        if (!item) return;
+        const blob = viewerBlob;
+        if (blob && typeof navigator.share === "function") {
+          try {
+            const file = new File([blob], item.filename || "photo.jpg", { type: blob.type || item.mimeType || "image/jpeg" });
+            if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+              await navigator.share({ files: [file], title: item.filename || "ClipDrop Photo" });
+              return;
+            }
+          } catch (err) {
+            if (err && err.name === "AbortError") return;
+          }
+        }
+        // Fallback: direct download link
+        const a = document.createElement("a");
+        a.href = viewerObjectUrl || item.fileUrl;
+        a.download = item.filename || "photo.jpg";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+
+      $("pvCopyBtn").onclick = async () => {
+        const item = viewerPhotos[viewerIdx];
+        if (!item || !viewerBlob) { showToast("Image still loading…"); return; }
+        if (!window.isSecureContext || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+          showToast("Copy image requires HTTPS (Tailscale Serve)");
+          return;
+        }
+        try {
+          let pngBlob = viewerBlob;
+          if (pngBlob.type !== "image/png") {
+            const bmpUrl = URL.createObjectURL(pngBlob);
+            pngBlob = await new Promise((resolve, reject) => {
+              const im = new Image();
+              im.onload = () => {
+                const c = document.createElement("canvas");
+                c.width = im.naturalWidth;
+                c.height = im.naturalHeight;
+                c.getContext("2d").drawImage(im, 0, 0);
+                c.toBlob((b) => { URL.revokeObjectURL(bmpUrl); b ? resolve(b) : reject(new Error("PNG encode failed")); }, "image/png");
+              };
+              im.onerror = () => { URL.revokeObjectURL(bmpUrl); reject(new Error("Load failed")); };
+              im.src = bmpUrl;
+            });
+          }
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+          showToast("Copied photo ✓");
+        } catch {
+          showToast("Could not copy photo on this browser");
+        }
+      };
+
+      $("pvDeleteBtn").onclick = async () => {
+        const item = viewerPhotos[viewerIdx];
+        if (!item) return;
+        const ok = await deleteSingle(item.id);
+        if (!ok) return;
+        viewerPhotos = viewerPhotos.filter((p) => p.id !== item.id);
+        if (viewerPhotos.length === 0) {
+          closePhotoViewer();
+        } else {
+          void renderViewerAt(Math.min(viewerIdx, viewerPhotos.length - 1));
+        }
+      };
+
+      // -----------------------------------------------------------------------
+      // Data Loaders & Upload / Delete
+      // -----------------------------------------------------------------------
       async function loadHistory() {
         try {
           const res = await fetch("/api/history?limit=150", { cache: "no-store" });
@@ -644,21 +1220,35 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               return;
             }
             for (const d of devices) {
+              const isSelf = Boolean(me?.device && d.id === me.device.id);
               const row = document.createElement("div");
               row.className = "table-row";
+
               const left = document.createElement("div");
+              left.style.cssText = "display:flex; align-items:center; gap:10px; min-width:0;";
+              const ico = document.createElement("div");
+              ico.style.cssText = "color:var(--muted); display:flex; align-items:center;";
+              ico.innerHTML = d.type === "desktop"
+                ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>'
+                : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+
+              const textCol = document.createElement("div");
+              textCol.style.cssText = "min-width:0;";
               const titleEl = document.createElement("div");
-              titleEl.style.cssText = "font-weight:600; font-size:13px;";
-              titleEl.textContent = d.name + " (" + d.type + ")";
+              titleEl.style.cssText = "font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;";
+              titleEl.textContent = d.name;
               const statusEl = document.createElement("div");
-              statusEl.className = "status-line " + (d.online ? "status-online" : "status-offline");
+              statusEl.className = "status-line " + (d.online || isSelf ? "status-online" : "status-offline");
               const dotEl = document.createElement("span");
-              dotEl.className = "status-dot " + (d.online ? "status-dot-online" : "status-dot-offline");
-              statusEl.append(dotEl, document.createTextNode(d.online ? "Online" : "Asleep / Offline"));
-              left.append(titleEl, statusEl);
+              dotEl.className = "status-dot " + (d.online || isSelf ? "status-dot-online" : "status-dot-offline");
+              const statusLabel = isSelf ? "This device · Online" : d.online ? "Online" : ("Asleep · " + timeAgo(d.lastSeenAt));
+              statusEl.append(dotEl, document.createTextNode(statusLabel));
+              textCol.append(titleEl, statusEl);
+              left.append(ico, textCol);
+
               const right = document.createElement("div");
               right.className = "row";
-
+              right.style.cssText = "gap:5px; flex-wrap:nowrap;";
               const renBtn = document.createElement("button");
               renBtn.className = "btn btn-sm";
               renBtn.textContent = "Rename";
@@ -691,6 +1281,8 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       async function uploadFiles(fileList) {
         const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
         if (!files.length) return;
+        closeSendSheet();
+        switchTab("feed");
         $("uploadStatus").classList.remove("hidden");
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
@@ -725,7 +1317,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         });
         if (res.ok) {
           $("textInput").value = "";
-          showToast("Text sent ✓");
+          closeSendSheet();
+          switchTab("feed");
+          showToast("Sent ✓");
           void loadHistory();
         } else {
           showToast("Send failed");
@@ -767,7 +1361,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           selectedIds.delete(id);
           renderFeed();
           showToast("Deleted ✓");
+          return true;
         }
+        return false;
       }
 
       function connectWs() {
@@ -795,9 +1391,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             items = [msg.item, ...items.filter((x) => x.id !== msg.item.id)];
             renderFeed();
             const isFromOtherDevice = !me?.device?.id || msg.item.fromDeviceId !== me.device.id;
-            if (!existed && isFromOtherDevice) {
-              showArrivalBanner(msg.item);
-            }
+            if (!existed && isFromOtherDevice) showArrivalPill(msg.item);
           } else if (msg.type === "item_deleted" && Array.isArray(msg.ids)) {
             const delSet = new Set(msg.ids);
             items = items.filter((x) => !delSet.has(x.id));
@@ -854,15 +1448,17 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           const data = await res.json();
 
           if (!data.authenticated) {
-            setConn("amber", "Offline");
+            setConn("red", "Offline");
             $("authView").classList.remove("hidden");
             $("mainView").classList.add("hidden");
+            $("dockWrap").classList.add("hidden");
             return;
           }
 
           me = data;
           $("authView").classList.add("hidden");
           $("mainView").classList.remove("hidden");
+          $("dockWrap").classList.remove("hidden");
           clearAppBadge();
 
           void loadHistory();
@@ -874,36 +1470,175 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           if (items.length > 0) {
             me = { offline: true };
             $("mainView").classList.remove("hidden");
+            $("dockWrap").classList.remove("hidden");
           }
         }
       }
 
-      // Event wiring
-      document.querySelectorAll(".tab-btn").forEach((b) => {
+      // Dock tabs & filter pills
+      document.querySelectorAll(".dock-tab").forEach((b) => {
         b.onclick = () => switchTab(b.dataset.tab);
       });
+      document.querySelectorAll(".filter-pill").forEach((b) => {
+        b.onclick = () => {
+          activeFilter = b.dataset.filter || "all";
+          document.querySelectorAll(".filter-pill").forEach((x) => x.classList.toggle("active", x === b));
+          renderFeed();
+        };
+      });
 
-      $("arrivalBanner").onclick = () => {
-        $("arrivalBanner").classList.add("hidden");
+      // Floating + button & Send Bottom Sheet (with swipe-down close)
+      $("fabPlusBtn").onclick = () => openSendSheet();
+      $("closeSendSheetBtn").onclick = () => closeSendSheet();
+      $("sendSheetBackdrop").onclick = (e) => {
+        if (e.target === $("sendSheetBackdrop")) closeSendSheet();
+      };
+      (function bindSheetSwipe() {
+        const sheet = $("sendSheet");
+        let sy = 0;
+        sheet.addEventListener("touchstart", (e) => {
+          if (e.touches.length === 1) sy = e.touches[0].clientY;
+        }, { passive: true });
+        sheet.addEventListener("touchend", (e) => {
+          if (e.changedTouches.length === 1 && e.changedTouches[0].clientY - sy > 75) {
+            closeSendSheet();
+          }
+        }, { passive: true });
+      })();
+
+      $("pickPhotosTile").onclick = () => $("photoPicker").click();
+      $("pickFilesTile").onclick = () => $("filePicker").click();
+      $("photoPicker").onchange = (e) => { void uploadFiles(e.target.files); e.target.value = ""; };
+      $("filePicker").onchange = (e) => { void uploadFiles(e.target.files); e.target.value = ""; };
+
+      $("sendTextBtn").onclick = () => void sendTextValue($("textInput").value);
+      $("textInput").onkeydown = (e) => { if (e.key === "Enter") $("sendTextBtn").click(); };
+
+      // Paste Image tile (HTTPS navigator.clipboard.read -> HTTP contenteditable paste box)
+      $("pasteImageTile").onclick = async () => {
+        if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
+          try {
+            const clipItems = await navigator.clipboard.read();
+            for (const ci of clipItems) {
+              const imgType = ci.types.find((t) => t.startsWith("image/"));
+              if (imgType) {
+                const blob = await ci.getType(imgType);
+                const ext = imgType.includes("png") ? ".png" : imgType.includes("webp") ? ".webp" : ".jpg";
+                const f = new File([blob], "pasted_" + Date.now() + ext, { type: imgType });
+                await uploadFiles([f]);
+                return;
+              }
+            }
+            for (const ci of clipItems) {
+              if (ci.types.includes("text/plain")) {
+                const tb = await ci.getType("text/plain");
+                const t = (await tb.text()).trim();
+                if (t) { await sendTextValue(t); return; }
+              }
+            }
+            showToast("Clipboard is empty");
+            return;
+          } catch {
+            // Fall through to HTTP/permission-denied paste box
+          }
+        }
+        $("httpPasteWrap").classList.remove("hidden");
+        $("httpPasteBox").focus();
+        showToast("Tap & hold the paste box below → Paste");
+      };
+
+      $("httpPasteBox").addEventListener("paste", (e) => {
+        e.preventDefault();
+        void handleClipboardDataPaste(e.clipboardData).then((ok) => {
+          $("httpPasteBox").innerHTML = "";
+          if (ok) $("httpPasteWrap").classList.add("hidden");
+        });
+      });
+
+      document.addEventListener("paste", (e) => {
+        if (!me || me.offline) return;
+        const active = document.activeElement;
+        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+          if (e.clipboardData?.files?.length) {
+            e.preventDefault();
+            void handleClipboardDataPaste(e.clipboardData);
+          }
+          return;
+        }
+        if (active && active.id === "httpPasteBox") return;
+        e.preventDefault();
+        void handleClipboardDataPaste(e.clipboardData);
+      });
+
+      // Arrival pill click
+      $("arrivalPill").onclick = () => {
+        $("arrivalPill").classList.add("hidden");
         clearAppBadge();
         switchTab("feed");
         if (lastArrivalItem?.kind === "image") {
-          openLightbox(lastArrivalItem);
-        } else {
-          $("feedCard").scrollIntoView({ behavior: "smooth", block: "start" });
+          openPhotoViewer(lastArrivalItem.id);
         }
-      };
-      $("arrivalDismissBtn").onclick = (e) => {
-        e.stopPropagation();
-        $("arrivalBanner").classList.add("hidden");
-        clearAppBadge();
       };
 
       window.addEventListener("focus", () => clearAppBadge());
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) clearAppBadge();
-      });
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) clearAppBadge(); });
 
+      // Push Notifications iOS toggle switch (inside direct tap gesture)
+      $("pushToggleInput").onchange = async (e) => {
+        const wantOn = Boolean(e.target.checked);
+        if (!window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+          e.target.checked = false;
+          showToast("Requires HTTPS (Tailscale Serve) + Home Screen app");
+          return;
+        }
+        if (isIosDevice() && !isStandalonePwa()) {
+          e.target.checked = false;
+          showToast("Tap Safari Share → Add to Home Screen first");
+          return;
+        }
+        try {
+          const reg = swRegistration || (await navigator.serviceWorker.ready);
+          if (!wantOn) {
+            const existing = await reg.pushManager.getSubscription();
+            await fetch("/api/push/subscribe", { method: "DELETE" }).catch(() => {});
+            if (existing) await existing.unsubscribe().catch(() => {});
+            showToast("Push notifications off");
+            void refreshPushUi();
+            return;
+          }
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            e.target.checked = false;
+            showToast("Notification permission not granted");
+            void refreshPushUi();
+            return;
+          }
+          const keyRes = await fetch("/api/push/vapid-key", { cache: "no-store" });
+          const keyData = await keyRes.json().catch(() => ({}));
+          if (!keyRes.ok || !keyData.publicKey) {
+            e.target.checked = false;
+            showToast("Could not load push key");
+            return;
+          }
+          const sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          });
+          const saveRes = await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+          if (saveRes.ok) showToast("Push notifications enabled ✓");
+          else { e.target.checked = false; showToast("Failed to save push subscription"); }
+          void refreshPushUi();
+        } catch (err) {
+          e.target.checked = false;
+          showToast("Push setup failed: " + (err?.message || "check HTTPS"));
+        }
+      };
+
+      // Pairing / Auth / Bulk delete / Add Device Modal
       $("pairPinBtn").onclick = async () => {
         $("pairPinError").textContent = "";
         const pin = $("pairPinInput").value.trim().toUpperCase();
@@ -943,136 +1678,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
       $("retryWsBtn").onclick = () => connectWs();
 
-      $("chooseFileBtn").onclick = () => $("filePicker").click();
-      $("filePicker").onchange = (e) => {
-        void uploadFiles(e.target.files);
-        e.target.value = "";
-      };
-
-      const dz = $("dropZone");
-      dz.ondragover = (e) => { e.preventDefault(); dz.style.borderColor = "var(--accent)"; };
-      dz.ondragleave = () => { dz.style.borderColor = ""; };
-      dz.ondrop = (e) => {
-        e.preventDefault();
-        dz.style.borderColor = "";
-        if (e.dataTransfer?.files?.length) void uploadFiles(e.dataTransfer.files);
-      };
-
-      $("sendTextBtn").onclick = () => void sendTextValue($("textInput").value);
-      $("textInput").onkeydown = (e) => { if (e.key === "Enter") $("sendTextBtn").click(); };
-
-      // 1-tap Paste Image / Text (HTTPS navigator.clipboard.read -> HTTP contenteditable fallback)
-      $("pasteSendBtn").onclick = async () => {
-        if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
-          try {
-            const clipItems = await navigator.clipboard.read();
-            for (const ci of clipItems) {
-              const imgType = ci.types.find((t) => t.startsWith("image/"));
-              if (imgType) {
-                const blob = await ci.getType(imgType);
-                const ext = imgType.includes("png") ? ".png" : imgType.includes("webp") ? ".webp" : ".jpg";
-                const f = new File([blob], "pasted_" + Date.now() + ext, { type: imgType });
-                await uploadFiles([f]);
-                return;
-              }
-            }
-            for (const ci of clipItems) {
-              if (ci.types.includes("text/plain")) {
-                const textBlob = await ci.getType("text/plain");
-                const t = (await textBlob.text()).trim();
-                if (t) {
-                  await sendTextValue(t);
-                  return;
-                }
-              }
-            }
-            showToast("Clipboard is empty");
-            return;
-          } catch {
-            // Fall through to HTTP/permission-denied inline paste box
-          }
-        }
-        $("httpPasteWrap").classList.remove("hidden");
-        $("httpPasteBox").focus();
-        showToast("Long-press the paste box below → Paste");
-      };
-
-      $("httpPasteBox").addEventListener("paste", (e) => {
-        e.preventDefault();
-        void handleClipboardDataPaste(e.clipboardData).then((ok) => {
-          $("httpPasteBox").innerHTML = "";
-          if (ok) $("httpPasteWrap").classList.add("hidden");
-        });
-      });
-
-      // Global paste listener for hardware keyboards / tablets
-      document.addEventListener("paste", (e) => {
-        if (!me || me.offline) return;
-        const active = document.activeElement;
-        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
-          if (e.clipboardData?.files?.length) {
-            e.preventDefault();
-            void handleClipboardDataPaste(e.clipboardData);
-          }
-          return;
-        }
-        if (active && active.id === "httpPasteBox") return;
-        e.preventDefault();
-        void handleClipboardDataPaste(e.clipboardData);
-      });
-
-      // Push Notifications toggle (called inside direct user tap gesture for iOS)
-      $("pushToggleBtn").onclick = async () => {
-        if (!window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
-          showToast("Requires HTTPS (Tailscale Serve) + Home Screen app");
-          return;
-        }
-        if (isIosDevice() && !isStandalonePwa()) {
-          showToast("On iOS, tap Share → Add to Home Screen first");
-          return;
-        }
-        try {
-          const reg = swRegistration || (await navigator.serviceWorker.ready);
-          const existing = await reg.pushManager.getSubscription();
-          if (existing) {
-            await fetch("/api/push/subscribe", { method: "DELETE" }).catch(() => {});
-            await existing.unsubscribe().catch(() => {});
-            showToast("Push notifications disabled");
-            void refreshPushUi();
-            return;
-          }
-          const perm = await Notification.requestPermission();
-          if (perm !== "granted") {
-            showToast("Notification permission not granted");
-            void refreshPushUi();
-            return;
-          }
-          const keyRes = await fetch("/api/push/vapid-key", { cache: "no-store" });
-          const keyData = await keyRes.json().catch(() => ({}));
-          if (!keyRes.ok || !keyData.publicKey) {
-            showToast("Could not load server push key");
-            return;
-          }
-          const sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
-          });
-          const saveRes = await fetch("/api/push/subscribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ subscription: sub.toJSON() }),
-          });
-          if (saveRes.ok) {
-            showToast("Push notifications enabled ✓");
-          } else {
-            showToast("Failed to save push subscription");
-          }
-          void refreshPushUi();
-        } catch (err) {
-          showToast("Push setup failed: " + (err?.message || "check HTTPS"));
-        }
-      };
-
       $("selectToggleBtn").onclick = () => {
         selectMode = !selectMode;
         if (!selectMode) selectedIds.clear();
@@ -1096,7 +1701,14 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         }
       };
 
-      $("addDeviceBtn").onclick = async () => {
+      $("openAddDeviceBtn").onclick = () => {
+        $("pairResultBox").classList.add("hidden");
+        $("addDeviceModal").classList.remove("hidden");
+      };
+      $("closeAddDeviceBtn").onclick = () => $("addDeviceModal").classList.add("hidden");
+      $("addDeviceModal").onclick = (e) => { if (e.target === $("addDeviceModal")) $("addDeviceModal").classList.add("hidden"); };
+
+      $("addDeviceSubmitBtn").onclick = async () => {
         const name = $("newDeviceName").value.trim() || "New Device";
         const type = $("newDeviceType").value;
         const res = await fetch("/api/devices", {
@@ -1107,7 +1719,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || !d.ok) { showToast(d.error || "Failed to add device"); return; }
         $("newDeviceName").value = "";
-        $("pairResultTitle").textContent = "Pair: " + d.device.name;
         $("pairQrImg").src = d.qrDataUrl || "";
         $("pairPinDisplay").textContent = d.pin || "";
         $("pairPwaLink").textContent = d.pwaPairUrl || "";
@@ -1115,13 +1726,10 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         $("pairResultBox").classList.remove("hidden");
         void loadDevices();
       };
-      $("closePairResultBtn").onclick = () => $("pairResultBox").classList.add("hidden");
+
       $("copyPairPinBtn").onclick = () => void copyText($("pairPinDisplay").textContent || "", "PIN");
       $("copyPairShortcutBtn").onclick = () => void copyText(lastPairShortcut, "Shortcut endpoint");
       $("copyShortcutBtn").onclick = () => void copyText($("shortcutEndpointBox").textContent || "", "Shortcut endpoint");
-
-      $("lbClose").onclick = () => $("lightbox").classList.add("hidden");
-      $("lbStage").onclick = (e) => { if (e.target === $("lbStage")) $("lightbox").classList.add("hidden"); };
 
       if (window.isSecureContext && "serviceWorker" in navigator) {
         navigator.serviceWorker.register("/sw.js").then((reg) => {

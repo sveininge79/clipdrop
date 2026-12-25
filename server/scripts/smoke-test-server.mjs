@@ -70,13 +70,14 @@ async function run() {
     const appRes = await fetch(`${baseUrl}/app`);
     assert.equal(appRes.status, 200);
     const appHtml = await appRes.text();
-    assert.ok(appHtml.includes('id="dropZone"') && appHtml.includes('id="feedGrid"'), "GET /app must render Mobile PWA transfer client");
+    assert.ok(appHtml.includes('id="feedGrid"') && appHtml.includes('id="dockWrap"') && appHtml.includes('id="fabPlusBtn"'), "GET /app must render floating bottom dock, + button, and feedGrid");
+    assert.ok(appHtml.includes('id="sendSheet"') && appHtml.includes('id="photoViewer"'), "GET /app must include Send bottom sheet and Full-View Photo Lightbox");
     assert.ok(!appHtml.includes("black-translucent"), "GET /app must NOT include apple-mobile-web-app-status-bar-style black-translucent");
-    assert.ok(appHtml.includes("env(safe-area-inset-top)"), "GET /app must include env(safe-area-inset-top) for Dynamic Island safe area");
+    assert.ok(appHtml.includes("env(safe-area-inset-top)") && appHtml.includes("min-height: 100vh"), "GET /app must include safe-area-inset-top and min-height: 100vh");
     assert.ok(!appHtml.includes("Sign Out"), "GET /app header must NOT render a Sign Out button");
     assert.ok(appHtml.includes("<title>ClipDrop</title>"), "GET /app title must be clean ClipDrop without server name");
     assert.ok(appHtml.includes("navigator.clipboard.read") && appHtml.includes('contenteditable="true"'), "GET /app must include clipboard.read and contenteditable paste fallback");
-    assert.ok(appHtml.includes('id="pushToggleBtn"') && appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must include push notification toggle and green online device styling");
+    assert.ok(appHtml.includes('id="pushToggleInput"') && appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must include push notification switch and green online device styling");
     const appScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(appScripts.length >= 1, "Expected inline <script> in Mobile PWA /app");
     for (const m of appScripts) {

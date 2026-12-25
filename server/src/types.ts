@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "0.3.3";
+export const SERVER_VERSION = "0.3.4";
 export const APPLE_SHORTCUT_INSTALL_URL =
   "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
 
