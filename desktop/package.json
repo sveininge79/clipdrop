@@ -1,6 +1,6 @@
 {
   "name": "clipdrop-desktop",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "description": "ClipDrop Windows 11 Electron system-tray app",
   "author": "ClipDrop",

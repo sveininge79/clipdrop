@@ -78,6 +78,8 @@ async function run() {
     assert.ok(appHtml.includes("<title>ClipDrop</title>"), "GET /app title must be clean ClipDrop without server name");
     assert.ok(appHtml.includes("navigator.clipboard.read") && appHtml.includes('contenteditable="true"'), "GET /app must include clipboard.read and contenteditable paste fallback");
     assert.ok(appHtml.includes('id="pushToggleInput"') && appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must include push notification switch and green online device styling");
+    assert.ok(appHtml.includes("copyTextReliable") && appHtml.includes("normalizeExternalUrl"), "GET /app must include copyTextReliable and normalizeExternalUrl");
+    assert.ok(appHtml.includes('id="fileViewer"') && appHtml.includes('id="fvCloseBtn"') && appHtml.includes('id="viewModeBtn"'), "GET /app must include #fileViewer with close control and #viewModeBtn List/Boxes toggle");
     const appScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(appScripts.length >= 1, "Expected inline <script> in Mobile PWA /app");
     for (const m of appScripts) {
@@ -292,7 +294,17 @@ async function run() {
     const upAbsThumb = store.resolveThumbAbsPath(upRecord.thumbRelPath);
     assert.ok(upAbsMedia && fs.existsSync(upAbsMedia), "Multipart original must exist in CLIPDROP_MEDIA_DIR");
     assert.ok(upAbsThumb && fs.existsSync(upAbsThumb), "Thumbnail must exist in CLIPDROP_CONFIG_DIR/thumbs");
-    console.log("PASS [4] POST /api/shortcut & multipart POST /api/upload split storage verified");
+
+    // Verify GET /api/files/:id?download=1 sends Content-Disposition: attachment
+    const dlAttachRes = await fetch(`${baseUrl}/api/files/${encodeURIComponent(upJson.dropId)}?download=1`, {
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(dlAttachRes.status, 200);
+    assert.ok(
+      String(dlAttachRes.headers.get("content-disposition") || "").toLowerCase().startsWith("attachment;"),
+      "GET /api/files/:id?download=1 must return Content-Disposition: attachment",
+    );
+    console.log("PASS [4] POST /api/shortcut, multipart POST /api/upload split storage & ?download=1 attachment verified");
 
     // 5. User B cannot read or delete User A's files (403)
     const loginBRes = await fetch(`${baseUrl}/api/auth/login`, {
@@ -563,6 +575,15 @@ async function run() {
           reject(err);
         });
       });
+
+    // Verify GET /api/history includes inline textContent for text/link items
+    const histCheckRes = await fetch(`${baseUrl}/api/history`, {
+      headers: { Authorization: `Bearer ${phoneDev.token}` },
+    });
+    assert.equal(histCheckRes.status, 200);
+    const histCheckJson = await histCheckRes.json();
+    const txtInHist = (histCheckJson.items || []).find((x) => x.id === offTxtJson.dropId);
+    assert.equal(txtInHist?.textContent, "Sent while Desktop was asleep", "GET /api/history must include inline textContent");
 
     // Connect Device B with lastSeq=0 -> automatically receives both missed items in sync.missedItems
     const conn1 = await connectAndSync(deskDev.token, 0);

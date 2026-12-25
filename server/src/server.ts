@@ -1235,10 +1235,11 @@ export class ClipDropServer {
         return;
       }
       const stat = fs.statSync(absPath);
+      const forceDownload = url.searchParams.get("download") === "1";
       res.writeHead(200, {
         "Content-Type": item.mimeType || "application/octet-stream",
         "Content-Length": stat.size,
-        "Content-Disposition": `inline; filename="${safeHeaderFilename(item.filename)}"`,
+        "Content-Disposition": `${forceDownload ? "attachment" : "inline"}; filename="${safeHeaderFilename(item.filename)}"`,
         "Cache-Control": "private, max-age=3600",
       });
       fs.createReadStream(absPath).pipe(res);

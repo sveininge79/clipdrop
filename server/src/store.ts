@@ -703,7 +703,8 @@ export class ServerStore {
       mimeType: item.mimeType,
       byteLength: item.byteLength,
       sha256: item.sha256,
-      textContent: item.textContent,
+      textContent:
+        typeof item.textContent === "string" ? item.textContent.slice(0, 65536) : undefined,
       fromDeviceId: item.fromDeviceId,
       fromDeviceName: item.fromDeviceName,
       fileUrl: item.kind === "text" ? "" : `/api/files/${encodeURIComponent(item.id)}`,

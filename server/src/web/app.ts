@@ -135,23 +135,28 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     .icon-act:active { background: rgba(56,189,248,0.16); color: var(--accent); }
     .icon-act-danger:active { background: rgba(248,113,113,0.18); color: var(--red); }
 
-    /* Feed Grid */
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
+    /* Feed Grid & List Views */
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    @media (min-width: 640px) {
+      .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+    }
+    .feed-list { display: flex; flex-direction: column; gap: 8px; }
     .item-card {
       background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
       display: flex; flex-direction: column; position: relative;
     }
     .item-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
     .item-thumb {
-      width: 100%; height: 172px; object-fit: cover; background: #070a11; cursor: pointer; display: block;
+      width: 100%; height: 164px; object-fit: cover; background: #070a11; cursor: pointer; display: block;
     }
     .item-text {
       padding: 12px; background: #0e1420; font-size: 13px; white-space: pre-wrap; word-break: break-word;
-      min-height: 98px; max-height: 172px; overflow-y: auto; line-height: 1.45;
+      min-height: 92px; max-height: 164px; overflow-y: auto; line-height: 1.45; color: var(--text); text-decoration: none; display: block;
     }
+    .item-link-body { color: #7dd3fc; }
     .item-file {
-      height: 132px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 7px; padding: 12px; background: #0e1420; text-align: center;
+      height: 128px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 7px; padding: 12px; background: #0e1420; text-align: center; cursor: pointer;
     }
     .item-meta {
       padding: 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -161,6 +166,60 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     .item-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .item-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .item-acts { display: flex; gap: 4px; flex-shrink: 0; }
+
+    /* Horizontal List View Row */
+    .list-row {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 9px 10px; display: flex; align-items: center; gap: 10px; position: relative;
+    }
+    .list-row.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .list-thumb {
+      width: 48px; height: 48px; border-radius: 10px; object-fit: cover; background: #0a0f18;
+      flex-shrink: 0; cursor: pointer; display: block;
+    }
+    .list-badge {
+      width: 48px; height: 48px; border-radius: 10px; background: #0e1420; border: 1px solid var(--border);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
+      color: var(--accent); text-decoration: none;
+    }
+    .list-main {
+      min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px;
+      text-decoration: none; color: inherit; cursor: pointer;
+    }
+    .list-title {
+      font-size: 13px; font-weight: 600; color: var(--text);
+      word-break: break-word; line-height: 1.3;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .list-title-link { color: #7dd3fc; }
+    .list-sub { font-size: 11px; color: var(--muted); }
+
+    /* In-App File / PDF Viewer Modal */
+    .file-viewer {
+      position: fixed; inset: 0; z-index: 1000;
+      background: #0b0f17;
+      display: flex; flex-direction: column;
+    }
+    .fv-topbar {
+      padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+      background: #131926; border-bottom: 1px solid var(--border-strong);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+    }
+    .fv-title-wrap { min-width: 0; flex: 1; text-align: center; }
+    .fv-name { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fv-size { font-size: 11px; color: var(--muted); }
+    .fv-body {
+      flex: 1; min-height: 0; display: flex; flex-direction: column;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: #0b0f17;
+    }
+    .fv-frame {
+      flex: 1; width: 100%; height: 100%; border: none; background: #fff;
+    }
+    .fv-fallback {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 12px; padding: 24px; text-align: center;
+    }
 
     /* Floating Frosted Bottom Dock + Detached + Button */
     .dock-wrap {
@@ -450,6 +509,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             <button class="filter-pill" data-filter="files" type="button">Files</button>
           </div>
           <div class="row" style="gap:6px; flex-wrap:nowrap;">
+            <button id="viewModeBtn" class="icon-act" type="button" title="Switch List / Boxes View" aria-label="Switch List / Boxes View"></button>
             <button id="selectToggleBtn" class="btn btn-sm" type="button">Select</button>
             <button id="bulkDeleteBtn" class="btn btn-sm btn-danger hidden" type="button" disabled>Delete (0)</button>
           </div>
@@ -660,6 +720,41 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     </div>
   </div>
 
+  <!-- In-App File / PDF Viewer Modal (Prevents iOS Standalone PDF Trap) -->
+  <div id="fileViewer" class="file-viewer hidden">
+    <div class="fv-topbar">
+      <button id="fvCloseBtn" class="btn btn-sm" type="button">✕ Close</button>
+      <div class="fv-title-wrap">
+        <div id="fvName" class="fv-name"></div>
+        <div id="fvSize" class="fv-size"></div>
+      </div>
+      <div class="row" style="gap:6px; flex-wrap:nowrap;">
+        <button id="fvShareBtn" class="btn btn-primary btn-sm" type="button">Save / Share</button>
+        <a id="fvExternalBtn" class="icon-act" href="#" target="_blank" rel="noopener noreferrer" title="Open in Browser">↗</a>
+      </div>
+    </div>
+    <div id="fvBody" class="fv-body">
+      <iframe id="fvFrame" class="fv-frame hidden" title="File preview"></iframe>
+      <div id="fvFallback" class="fv-fallback hidden">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.7"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <strong id="fvFallbackName" style="font-size:14px; word-break:break-all;"></strong>
+        <div id="fvFallbackNote" class="muted">Tap Save / Share or Open External (↗) above to save this file.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manual Copy Fallback Sheet (only if both clipboard API and execCommand fail) -->
+  <div id="copyFallbackModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:14.5px;">Tap Copy</strong>
+        <button id="closeCopyFallbackBtn" class="icon-act" type="button">✕</button>
+      </div>
+      <textarea id="copyFallbackText" class="input" rows="4" readonly style="font-size:14px;"></textarea>
+      <button id="copyFallbackSelectBtn" class="btn btn-primary btn-sm" type="button">Select All</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script>
@@ -736,6 +831,11 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       let items = [];
       let devices = [];
       let activeFilter = "all";
+      let feedViewMode = "list";
+      try {
+        const savedView = localStorage.getItem("clipdrop_feed_view");
+        if (savedView === "grid" || savedView === "list") feedViewMode = savedView;
+      } catch {}
       let selectMode = false;
       let selectedIds = new Set();
       let ws = null;
@@ -747,6 +847,12 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       let unreadCount = 0;
       let lastPairShortcut = "";
       let swRegistration = null;
+
+      // In-App File / PDF Viewer state
+      let fvItem = null;
+      let fvBlob = null;
+      let fvFileObj = null;
+      let fvObjectUrl = null;
 
       // Full-View Photo Mode state
       let viewerPhotos = [];
@@ -793,13 +899,93 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         $("offlineBanner").classList.toggle("hidden", tone === "green" || !me);
       }
 
-      async function copyText(str, label) {
-        try {
-          await navigator.clipboard.writeText(str);
-          showToast((label || "Copied") + " ✓");
-        } catch {
-          showToast("Copy failed — select manually");
+      /**
+       * Detects explicit http(s):// URLs AND bare domains like vg.no, www.vg.no, example.com/path.
+       * Normalizes bare domains to https://<text>. Returns null if text is not a single URL.
+       */
+      function normalizeExternalUrl(raw) {
+        const text = String(raw || "").trim();
+        if (!text || /\\s/.test(text) || text.length > 2048) return null;
+        if (/^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i.test(text)) {
+          try {
+            const u = new URL(text);
+            if (u.protocol === "http:" || u.protocol === "https:") return u.toString();
+          } catch {}
+          return null;
         }
+        if (/^(?:www\\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\\.[a-z]{2,24}(?::\\d{1,5})?(?:\\/[^\\s]*)?$/i.test(text)) {
+          try {
+            return new URL("https://" + text).toString();
+          } catch {}
+        }
+        return null;
+      }
+
+      function execCommandCopyIos(text) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("contenteditable", "true");
+        ta.readOnly = false;
+        ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px;width:2em;height:2em;padding:0;border:none;outline:none;";
+        document.body.appendChild(ta);
+        let ok = false;
+        try {
+          ta.focus({ preventScroll: true });
+          const range = document.createRange();
+          range.selectNodeContents(ta);
+          const sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          ta.setSelectionRange(0, text.length);
+          ok = document.execCommand("copy");
+        } catch {
+          ok = false;
+        } finally {
+          ta.remove();
+        }
+        return ok;
+      }
+
+      function openCopyFallbackSheet(text) {
+        const ta = $("copyFallbackText");
+        ta.value = text;
+        $("copyFallbackModal").classList.remove("hidden");
+        setTimeout(() => {
+          ta.focus();
+          ta.select();
+          ta.setSelectionRange(0, text.length);
+        }, 40);
+      }
+
+      /**
+       * Invoked SYNCHRONOUSLY inside tap handlers (never after an await) so iOS Safari
+       * and standalone PWAs accept clipboard writes on both HTTPS and plain HTTP.
+       */
+      function copyTextReliable(raw, label) {
+        const text = String(raw || "");
+        if (!text) return;
+        const okMsg = (label || "Copied") + " ✓";
+        if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(text).then(
+            () => showToast(okMsg),
+            () => {
+              if (execCommandCopyIos(text)) showToast(okMsg);
+              else openCopyFallbackSheet(text);
+            }
+          );
+          return;
+        }
+        if (execCommandCopyIos(text)) {
+          showToast(okMsg);
+        } else {
+          openCopyFallbackSheet(text);
+        }
+      }
+
+      function copyText(str, label) {
+        copyTextReliable(str, label);
       }
 
       function urlBase64ToUint8Array(base64String) {
@@ -913,6 +1099,178 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         $("httpPasteWrap").classList.add("hidden");
       }
 
+      function updateViewModeButton() {
+        const btn = $("viewModeBtn");
+        if (!btn) return;
+        if (feedViewMode === "list") {
+          btn.title = "Switch to Boxes (Grid) View";
+          btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+        } else {
+          btn.title = "Switch to List View";
+          btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>';
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // In-App File / PDF Viewer & Gesture-Safe Download / Share
+      // -----------------------------------------------------------------------
+      function closeFileViewer() {
+        $("fileViewer").classList.add("hidden");
+        $("fvFrame").src = "about:blank";
+        $("fvFrame").classList.add("hidden");
+        $("fvFallback").classList.add("hidden");
+        if (fvObjectUrl) {
+          URL.revokeObjectURL(fvObjectUrl);
+          fvObjectUrl = null;
+        }
+        fvItem = null;
+        fvBlob = null;
+        fvFileObj = null;
+      }
+
+      function isPreviewableFile(item) {
+        const m = String(item?.mimeType || "").toLowerCase();
+        const f = String(item?.filename || "").toLowerCase();
+        return m === "application/pdf" || f.endsWith(".pdf") || m.startsWith("text/");
+      }
+
+      async function openFileViewer(item) {
+        if (!item) return;
+        closeFileViewer();
+        fvItem = item;
+        const dlUrl = (item.fileUrl || ("/api/files/" + encodeURIComponent(item.id))) + "?download=1";
+        $("fvName").textContent = item.filename || "File";
+        $("fvSize").textContent = formatBytes(item.byteLength) + " · Loading…";
+        $("fvExternalBtn").href = dlUrl;
+        $("fvFallbackName").textContent = item.filename || "File";
+        $("fileViewer").classList.remove("hidden");
+
+        try {
+          const res = await fetch(item.fileUrl || ("/api/files/" + encodeURIComponent(item.id)), { cache: "no-store" });
+          if (!res.ok || fvItem?.id !== item.id) return;
+          const blob = await res.blob();
+          if (fvItem?.id !== item.id) return;
+          fvBlob = blob;
+          fvFileObj = new File([blob], item.filename || "file", {
+            type: blob.type || item.mimeType || "application/octet-stream",
+          });
+          fvObjectUrl = URL.createObjectURL(blob);
+          $("fvSize").textContent = formatBytes(blob.size || item.byteLength);
+          if (isPreviewableFile(item)) {
+            $("fvFrame").src = fvObjectUrl;
+            $("fvFrame").classList.remove("hidden");
+            $("fvFallback").classList.add("hidden");
+          } else {
+            $("fvFrame").classList.add("hidden");
+            $("fvFallback").classList.remove("hidden");
+          }
+        } catch {
+          $("fvSize").textContent = formatBytes(item.byteLength);
+          $("fvFallback").classList.remove("hidden");
+        }
+      }
+
+      function triggerAttachmentDownload(item) {
+        const url = (item.fileUrl || ("/api/files/" + encodeURIComponent(item.id))) + "?download=1";
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = item.filename || "download";
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      async function handleFileSaveOrShare(item, preCachedFile) {
+        if (!item) return;
+        const iosStandalone = isIosDevice() && isStandalonePwa();
+        const canUseWebShareFiles = typeof navigator.share === "function" && typeof navigator.canShare === "function";
+
+        if (preCachedFile && canUseWebShareFiles) {
+          try {
+            if (navigator.canShare({ files: [preCachedFile] })) {
+              await navigator.share({ files: [preCachedFile], title: item.filename || "ClipDrop File" });
+              return;
+            }
+          } catch (err) {
+            if (err && err.name === "AbortError") return;
+          }
+        }
+
+        if (iosStandalone) {
+          if (window.isSecureContext && canUseWebShareFiles) {
+            try {
+              const res = await fetch(item.fileUrl || ("/api/files/" + encodeURIComponent(item.id)), { cache: "no-store" });
+              if (res.ok) {
+                const blob = await res.blob();
+                const file = new File([blob], item.filename || "file", {
+                  type: blob.type || item.mimeType || "application/octet-stream",
+                });
+                if (navigator.canShare({ files: [file] })) {
+                  await navigator.share({ files: [file], title: item.filename || "ClipDrop File" });
+                  return;
+                }
+              }
+            } catch (err) {
+              if (err && err.name === "AbortError") return;
+            }
+          }
+          // Plain HTTP iOS standalone fallback: NEVER hijack top window; open #fileViewer with permanent Close button
+          if ($("fileViewer").classList.contains("hidden")) {
+            void openFileViewer(item);
+          } else {
+            showToast("Tap ↗ above to download in Safari");
+          }
+          return;
+        }
+
+        triggerAttachmentDownload(item);
+      }
+
+      function buildActionButtons(it) {
+        const acts = document.createElement("div");
+        acts.className = "item-acts";
+
+        if (it.kind === "text") {
+          const cp = document.createElement("button");
+          cp.className = "icon-act";
+          cp.type = "button";
+          cp.title = "Copy";
+          cp.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+          cp.onclick = (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            copyTextReliable(it.textContent || "", "Copied");
+          };
+          acts.appendChild(cp);
+        } else {
+          const dl = document.createElement("button");
+          dl.className = "icon-act";
+          dl.type = "button";
+          dl.title = "Save / Share";
+          dl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+          dl.onclick = (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            void handleFileSaveOrShare(it, null);
+          };
+          acts.appendChild(dl);
+        }
+
+        const del = document.createElement("button");
+        del.className = "icon-act icon-act-danger";
+        del.type = "button";
+        del.title = "Delete";
+        del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+        del.onclick = (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          void deleteSingle(it.id);
+        };
+        acts.appendChild(del);
+        return acts;
+      }
+
       function renderFeed() {
         const list = getFilteredItems();
         $("feedEmpty").classList.toggle("hidden", list.length > 0);
@@ -920,10 +1278,85 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         $("bulkDeleteBtn").classList.toggle("hidden", !selectMode);
         $("bulkDeleteBtn").textContent = "Delete (" + selectedIds.size + ")";
         $("bulkDeleteBtn").disabled = selectedIds.size === 0;
+        updateViewModeButton();
 
-        const grid = $("feedGrid");
-        grid.innerHTML = "";
+        const container = $("feedGrid");
+        container.className = feedViewMode === "list" ? "feed-list" : "grid";
+        container.innerHTML = "";
+
         for (const it of list) {
+          const extUrl = it.kind === "text" ? normalizeExternalUrl(it.textContent || "") : null;
+
+          if (feedViewMode === "list") {
+            const row = document.createElement("div");
+            row.className = "list-row" + (selectMode && selectedIds.has(it.id) ? " selected" : "");
+
+            if (selectMode) {
+              const cb = document.createElement("input");
+              cb.type = "checkbox";
+              cb.checked = selectedIds.has(it.id);
+              cb.style.cssText = "width:18px; height:18px; flex-shrink:0; accent-color:var(--accent);";
+              cb.onchange = () => {
+                if (cb.checked) selectedIds.add(it.id); else selectedIds.delete(it.id);
+                renderFeed();
+              };
+              row.appendChild(cb);
+            }
+
+            if (it.kind === "image") {
+              const img = document.createElement("img");
+              img.className = "list-thumb";
+              img.loading = "lazy";
+              img.src = it.thumbUrl || it.fileUrl;
+              img.alt = it.filename;
+              img.onclick = () => openPhotoViewer(it.id);
+              row.appendChild(img);
+            } else if (extUrl) {
+              const badge = document.createElement("a");
+              badge.className = "list-badge";
+              badge.href = extUrl;
+              badge.target = "_blank";
+              badge.rel = "noopener noreferrer";
+              badge.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+              row.appendChild(badge);
+            } else {
+              const badge = document.createElement("div");
+              badge.className = "list-badge";
+              badge.innerHTML = it.kind === "text"
+                ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></svg>'
+                : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+              if (it.kind === "file") badge.onclick = () => void openFileViewer(it);
+              row.appendChild(badge);
+            }
+
+            let mainEl;
+            if (extUrl) {
+              mainEl = document.createElement("a");
+              mainEl.className = "list-main";
+              mainEl.href = extUrl;
+              mainEl.target = "_blank";
+              mainEl.rel = "noopener noreferrer";
+            } else {
+              mainEl = document.createElement("div");
+              mainEl.className = "list-main";
+              if (it.kind === "image") mainEl.onclick = () => openPhotoViewer(it.id);
+              else if (it.kind === "file") mainEl.onclick = () => void openFileViewer(it);
+            }
+
+            const titleEl = document.createElement("div");
+            titleEl.className = "list-title" + (extUrl ? " list-title-link" : "");
+            titleEl.textContent = it.kind === "text" ? ((it.textContent || it.filename) + (extUrl ? " ↗" : "")) : it.filename;
+            const subEl = document.createElement("div");
+            subEl.className = "list-sub";
+            subEl.textContent = (it.fromDeviceName || "Device") + " · " + formatBytes(it.byteLength) + " · " + timeAgo(it.createdAt);
+            mainEl.append(titleEl, subEl);
+
+            row.append(mainEl, buildActionButtons(it));
+            container.appendChild(row);
+            continue;
+          }
+
+          // Boxes (Grid) View
           const card = document.createElement("div");
           card.className = "item-card" + (selectMode && selectedIds.has(it.id) ? " selected" : "");
 
@@ -940,10 +1373,20 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           }
 
           if (it.kind === "text") {
-            const div = document.createElement("div");
-            div.className = "item-text";
-            div.textContent = it.textContent || it.filename;
-            card.appendChild(div);
+            if (extUrl) {
+              const a = document.createElement("a");
+              a.className = "item-text item-link-body";
+              a.href = extUrl;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.textContent = (it.textContent || it.filename) + " ↗";
+              card.appendChild(a);
+            } else {
+              const div = document.createElement("div");
+              div.className = "item-text";
+              div.textContent = it.textContent || it.filename;
+              card.appendChild(div);
+            }
           } else if (it.kind === "image") {
             const img = document.createElement("img");
             img.className = "item-thumb";
@@ -958,6 +1401,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             box.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><strong style="font-size:12px; word-break:break-all;"></strong><span class="muted"></span>';
             box.querySelector("strong").textContent = it.filename;
             box.querySelector("span").textContent = formatBytes(it.byteLength);
+            box.onclick = () => void openFileViewer(it);
             card.appendChild(box);
           }
 
@@ -973,36 +1417,9 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           subEl.textContent = (it.fromDeviceName || "Device") + " · " + formatBytes(it.byteLength) + " · " + timeAgo(it.createdAt);
           info.append(nameEl, subEl);
 
-          const acts = document.createElement("div");
-          acts.className = "item-acts";
-
-          if (it.kind === "text") {
-            const cp = document.createElement("button");
-            cp.className = "icon-act";
-            cp.title = "Copy";
-            cp.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-            cp.onclick = () => void copyText(it.textContent || "", "Copied");
-            acts.appendChild(cp);
-          } else {
-            const dl = document.createElement("a");
-            dl.className = "icon-act";
-            dl.title = "Save";
-            dl.href = it.fileUrl;
-            dl.download = it.filename;
-            dl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
-            acts.appendChild(dl);
-          }
-
-          const del = document.createElement("button");
-          del.className = "icon-act icon-act-danger";
-          del.title = "Delete";
-          del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
-          del.onclick = () => void deleteSingle(it.id);
-          acts.appendChild(del);
-
-          meta.append(info, acts);
+          meta.append(info, buildActionButtons(it));
           card.appendChild(meta);
-          grid.appendChild(card);
+          container.appendChild(card);
         }
       }
 
@@ -1799,6 +2216,26 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       };
 
       $("retryWsBtn").onclick = () => connectWs();
+
+      $("viewModeBtn").onclick = () => {
+        feedViewMode = feedViewMode === "list" ? "grid" : "list";
+        try { localStorage.setItem("clipdrop_feed_view", feedViewMode); } catch {}
+        renderFeed();
+      };
+
+      $("fvCloseBtn").onclick = () => closeFileViewer();
+      $("fvShareBtn").onclick = () => void handleFileSaveOrShare(fvItem, fvFileObj);
+
+      $("closeCopyFallbackBtn").onclick = () => $("copyFallbackModal").classList.add("hidden");
+      $("copyFallbackModal").onclick = (e) => {
+        if (e.target === $("copyFallbackModal")) $("copyFallbackModal").classList.add("hidden");
+      };
+      $("copyFallbackSelectBtn").onclick = () => {
+        const ta = $("copyFallbackText");
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+      };
 
       $("selectToggleBtn").onclick = () => {
         selectMode = !selectMode;
