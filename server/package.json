@@ -1,6 +1,6 @@
 {
   "name": "clipdrop-server",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "ClipDrop standalone multi-user Docker & Unraid server",
   "main": "dist/index.js",
@@ -13,11 +13,13 @@
   },
   "dependencies": {
     "qrcode": "^1.5.4",
+    "web-push": "^4.0.0",
     "ws": "^8.18.1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/qrcode": "^1.5.5",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.1",
     "typescript": "^5.8.3"
   }

@@ -71,10 +71,12 @@ async function run() {
     assert.equal(appRes.status, 200);
     const appHtml = await appRes.text();
     assert.ok(appHtml.includes('id="dropZone"') && appHtml.includes('id="feedGrid"'), "GET /app must render Mobile PWA transfer client");
+    assert.ok(!appHtml.includes("black-translucent"), "GET /app must NOT include apple-mobile-web-app-status-bar-style black-translucent");
     assert.ok(appHtml.includes("env(safe-area-inset-top)"), "GET /app must include env(safe-area-inset-top) for Dynamic Island safe area");
     assert.ok(!appHtml.includes("Sign Out"), "GET /app header must NOT render a Sign Out button");
     assert.ok(appHtml.includes("<title>ClipDrop</title>"), "GET /app title must be clean ClipDrop without server name");
-    assert.ok(appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must style online device dots bright green (#22c55e)");
+    assert.ok(appHtml.includes("navigator.clipboard.read") && appHtml.includes('contenteditable="true"'), "GET /app must include clipboard.read and contenteditable paste fallback");
+    assert.ok(appHtml.includes('id="pushToggleBtn"') && appHtml.includes("#22c55e") && appHtml.includes("status-dot-online"), "GET /app must include push notification toggle and green online device styling");
     const appScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(appScripts.length >= 1, "Expected inline <script> in Mobile PWA /app");
     for (const m of appScripts) {
@@ -96,8 +98,10 @@ async function run() {
 
     const swRes = await fetch(`${baseUrl}/sw.js`);
     assert.equal(swRes.status, 200);
-    new vm.Script(await swRes.text(), { filename: "sw.js" });
-    console.log("PASS [0] Admin WebGUI (/), Mobile PWA (/app), manifest (/app + 192/512 PNG), & /sw.js syntax valid");
+    const swText = await swRes.text();
+    assert.ok(swText.includes('addEventListener("push"') && swText.includes('addEventListener("notificationclick"'), "/sw.js must contain push and notificationclick listeners");
+    new vm.Script(swText, { filename: "sw.js" });
+    console.log("PASS [0] Admin WebGUI (/), Mobile PWA (/app), manifest (/app + 192/512 PNG), & /sw.js push listeners valid");
 
     // 1. GET & HEAD /api/health
     const hGet = await fetch(`${baseUrl}/api/health`);
@@ -214,7 +218,36 @@ async function run() {
     assert.ok(/;\s*Secure\b/i.test(pairCookie), "X-Forwarded-Proto: https MUST set Secure on device cookie");
     const pairJson = await pairRes.json();
     assert.equal(pairJson.token, devData.token);
-    console.log("PASS [3] PIN pairing & Tailscale Serve X-Forwarded-Proto/Host HTTPS URLs + Secure cookie verified");
+
+    // 3b. Web Push VAPID public key & per-device subscription storage
+    const vapidRes = await fetch(`${baseUrl}/api/push/vapid-key`, {
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(vapidRes.status, 200);
+    const vapidJson = await vapidRes.json();
+    assert.ok(typeof vapidJson.publicKey === "string" && vapidJson.publicKey.length >= 60, "GET /api/push/vapid-key must return a valid VAPID public key");
+
+    const subRes = await fetch(`${baseUrl}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${devData.token}` },
+      body: JSON.stringify({
+        subscription: {
+          endpoint: "https://web.push.apple.com/smoke-test-endpoint",
+          keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", auth: "tBHItJI5svbpez7KI4CCXg" },
+        },
+      }),
+    });
+    assert.equal(subRes.status, 200);
+    const subJson = await subRes.json();
+    assert.equal(subJson.ok, true);
+    assert.equal(subJson.deviceId, devData.device.id);
+
+    const unsubRes = await fetch(`${baseUrl}/api/push/subscribe`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${devData.token}` },
+    });
+    assert.equal(unsubRes.status, 200);
+    console.log("PASS [3] PIN pairing, Tailscale Serve HTTPS/Secure cookies & VAPID push subscribe/unsubscribe verified");
 
     // 4. User A uploads via POST /api/shortcut (raw binary JPEG) & POST /api/upload (multipart + thumb)
     const jpegBytes = Buffer.concat([

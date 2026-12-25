@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import QRCode from "qrcode";
+import webPush from "web-push";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   DEVICE_COOKIE_NAME,
@@ -27,6 +28,7 @@ import {
   type DeviceType,
   type HistoryItemRecord,
   type PairingPinEntry,
+  type PushSubscriptionRecord,
   type UserRecord,
 } from "./types";
 import {
@@ -1021,6 +1023,54 @@ export class ClipDropServer {
       }
     }
 
+    // Web Push Notification endpoints (device-authenticated)
+    if (method === "GET" && pathname === "/api/push/vapid-key") {
+      const vapid = this.store.getVapidKeys();
+      sendJson(res, 200, { ok: true, publicKey: vapid.publicKey });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/push/subscribe") {
+      const body = await readJsonBody(req);
+      const rawSub = (body?.subscription || body) as Partial<PushSubscriptionRecord> | undefined;
+      const endpoint = typeof rawSub?.endpoint === "string" ? rawSub.endpoint.trim() : "";
+      const p256dh = typeof rawSub?.keys?.p256dh === "string" ? rawSub.keys.p256dh.trim() : "";
+      const authKey = typeof rawSub?.keys?.auth === "string" ? rawSub.keys.auth.trim() : "";
+      if (!endpoint || !p256dh || !authKey) {
+        sendJson(res, 400, { ok: false, error: "Invalid PushSubscription payload" });
+        return;
+      }
+      const targetDeviceId =
+        auth.device?.id ||
+        (typeof body?.deviceId === "string" ? body.deviceId.trim() : "") ||
+        this.store.getDevicesForUser(auth.user.id)[0]?.id ||
+        "";
+      if (!targetDeviceId) {
+        sendJson(res, 400, { ok: false, error: "Pair this device first before enabling push notifications" });
+        return;
+      }
+      const saved = await this.store.setDevicePushSubscription(auth.user.id, targetDeviceId, {
+        endpoint,
+        expirationTime: rawSub?.expirationTime ?? null,
+        keys: { p256dh, auth: authKey },
+      });
+      if (!saved) {
+        sendJson(res, 404, { ok: false, error: "Device not found" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, deviceId: targetDeviceId });
+      return;
+    }
+
+    if (method === "DELETE" && pathname === "/api/push/subscribe") {
+      const targetDeviceId = auth.device?.id || url.searchParams.get("deviceId")?.trim() || "";
+      if (targetDeviceId) {
+        await this.store.setDevicePushSubscription(auth.user.id, targetDeviceId, null);
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     // Uploads (POST /api/upload & POST /api/shortcut)
     if (method === "POST" && (pathname === "/api/upload" || pathname === "/api/shortcut")) {
       await this.handleUpload(req, res, url, auth, pathname === "/api/shortcut");
@@ -1221,6 +1271,7 @@ export class ClipDropServer {
       await this.store.addHistoryItem(item);
       const dto = this.store.toPublicItem(item);
       this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+      void this.sendPushNotificationsForItem(auth.user.id, item, fromDeviceId);
       sendJson(res, 200, { ok: true, status: "delivered", dropId: item.id, deduplicated: false, item: dto });
       return;
     }
@@ -1343,6 +1394,7 @@ export class ClipDropServer {
     await this.store.addHistoryItem(item);
     const dto = this.store.toPublicItem(item);
     this.broadcastToUser(auth.user.id, { type: "item_added", item: dto });
+    void this.sendPushNotificationsForItem(auth.user.id, item, fromDeviceId);
 
     sendJson(res, 200, {
       ok: true,
@@ -1351,6 +1403,51 @@ export class ClipDropServer {
       deduplicated: false,
       item: dto,
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Web Push Notifications (VAPID, auto-prunes expired 404/410 subscriptions)
+  // -------------------------------------------------------------------------
+
+  private async sendPushNotificationsForItem(
+    userId: string,
+    item: HistoryItemRecord,
+    excludeDeviceId?: string,
+  ): Promise<void> {
+    const targets = this.store.getPushTargetsForUser(userId, excludeDeviceId);
+    if (targets.length === 0) return;
+
+    const vapid = this.store.getVapidKeys();
+    try {
+      webPush.setVapidDetails("mailto:noreply@clipdrop.local", vapid.publicKey, vapid.privateKey);
+    } catch {
+      return;
+    }
+
+    const preview =
+      item.kind === "text"
+        ? (item.textContent || "").slice(0, 90)
+        : item.filename || "a file";
+    const payload = JSON.stringify({
+      title: "ClipDrop",
+      body: `${item.fromDeviceName} sent ${preview}`,
+      itemId: item.id,
+      kind: item.kind,
+      url: "/app",
+    });
+
+    await Promise.allSettled(
+      targets.map(async (target) => {
+        try {
+          await webPush.sendNotification(target.subscription, payload, { TTL: 300 });
+        } catch (err) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            await this.store.setDevicePushSubscription(userId, target.deviceId, null);
+          }
+        }
+      }),
+    );
   }
 
   // -------------------------------------------------------------------------

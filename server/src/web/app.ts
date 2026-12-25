@@ -2,10 +2,10 @@ import type { WebGuiRenderOptions } from "./index";
 
 /**
  * Dedicated Mobile PWA Client served at `/app` (and `/app/`).
- * Mobile-first dark-slate layout with live transfer feed, full-res photo/file uploads
- * (with client-generated JPEG preview thumbnails), text/link send, lightbox preview,
- * 1-click & bulk delete, 2-step Apple Shortcut setup, offline/reconnecting banner,
- * and an in-app Devices / + Add Device drawer scoped strictly to the user's own workspace.
+ * - Omits `black-translucent` so iOS automatically reserves the Dynamic Island / status bar area.
+ * - Clean single-row header (ClipDrop logo + status pill only; Unpair moved to Devices tab).
+ * - Full-resolution photo/file uploads + 1-tap Paste Image/Text (with HTTP contenteditable fallback + global paste).
+ * - In-app arrival banner + App Badge + real iOS/Android Web Push Notifications (VAPID).
  */
 export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
   const versionJson = JSON.stringify(opts.version);
@@ -19,7 +19,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ClipDrop" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico" />
@@ -38,25 +37,25 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       --amber: #fbbf24;
       --red: #f87171;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      min-height: 100vh;
-      padding-top: max(14px, env(safe-area-inset-top));
+      min-height: 100dvh;
+      padding-top: max(12px, env(safe-area-inset-top));
       padding-right: env(safe-area-inset-right, 0px);
-      padding-bottom: max(16px, env(safe-area-inset-bottom));
+      padding-bottom: max(18px, env(safe-area-inset-bottom));
       padding-left: env(safe-area-inset-left, 0px);
     }
-    .app { max-width: 960px; margin: 0 auto; padding: 0 12px 48px; display: flex; flex-direction: column; gap: 12px; }
+    .app { max-width: 920px; margin: 0 auto; padding: 0 12px 28px; display: flex; flex-direction: column; gap: 10px; }
     .topbar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 9px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .logo { width: 32px; height: 32px; border-radius: 9px; display: block; }
+    .brand { display: flex; align-items: center; gap: 9px; }
+    .logo { width: 30px; height: 30px; border-radius: 8px; display: block; }
     .title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
     .pill {
       display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
@@ -72,72 +71,84 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
     .status-dot-online { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.55); }
     .status-dot-offline { background: #64748b; }
-    .nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .nav {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    }
     .tab-btn {
-      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
-      color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: center;
+      padding: 8px 6px; border-radius: 9px; border: 1px solid transparent; background: transparent;
+      color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; text-align: center;
     }
-    .tab-btn.active { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.65); color: var(--accent); }
+    .tab-btn.active { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.55); color: var(--accent); }
     .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px;
-      display: flex; flex-direction: column; gap: 10px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
+      display: flex; flex-direction: column; gap: 9px;
     }
-    .card h2 { margin: 0; font-size: 14.5px; }
-    .muted { color: var(--muted); font-size: 12px; }
+    .card h2 { margin: 0; font-size: 14px; font-weight: 700; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.4; }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .input, select {
       width: 100%; background: #0a0f18; color: var(--text); border: 1px solid var(--border);
-      border-radius: 9px; padding: 9px 11px; font-size: 13.5px; font-family: inherit; outline: none;
+      border-radius: 10px; padding: 9px 11px; font-size: 14px; font-family: inherit; outline: none;
     }
     .input:focus, select:focus { border-color: var(--accent); }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 8px 13px; border-radius: 9px; border: 1px solid var(--border);
-      background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 600;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-size: 13px; font-weight: 600;
       cursor: pointer; text-decoration: none; white-space: nowrap;
     }
     .btn:hover:not(:disabled) { border-color: rgba(56,189,248,0.6); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); border-color: rgba(56,189,248,0.7); color: #fff; }
     .btn-danger { background: rgba(248,113,113,0.14); border-color: rgba(248,113,113,0.45); color: #fecaca; }
-    .btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 7px; }
-    .dropzone {
-      border: 2px dashed #2e3e5e; border-radius: 14px; padding: 20px 14px; text-align: center;
-      background: rgba(14, 165, 233, 0.05); cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+    .paste-box {
+      min-height: 44px; padding: 10px 12px; border-radius: 10px;
+      border: 1.5px dashed rgba(56,189,248,0.55); background: rgba(14,165,233,0.07);
+      color: var(--accent); font-size: 12.5px; text-align: center; outline: none;
     }
-    .dropzone.dragover { border-color: var(--accent); background: rgba(56,189,248,0.14); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
+    .paste-box:empty::before { content: attr(data-placeholder); color: var(--muted); }
+    .arrival-banner {
+      position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 45;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 13px; border-radius: 12px;
+      background: rgba(14, 165, 233, 0.18); border: 1px solid rgba(56, 189, 248, 0.55);
+      backdrop-filter: blur(10px); cursor: pointer;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 9px; }
     .item-card {
       background: #0d1320; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
       display: flex; flex-direction: column; position: relative;
     }
     .item-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-    .item-thumb { width: 100%; height: 155px; object-fit: cover; background: #070a11; cursor: zoom-in; display: block; }
-    .item-text { padding: 10px; background: #090d16; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; min-height: 96px; max-height: 155px; overflow-y: auto; }
-    .item-file { height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; background: #090d16; text-align: center; }
-    .item-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); }
+    .item-thumb { width: 100%; height: 150px; object-fit: cover; background: #070a11; cursor: zoom-in; display: block; }
+    .item-text { padding: 10px; background: #090d16; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; min-height: 92px; max-height: 150px; overflow-y: auto; }
+    .item-file { height: 125px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; background: #090d16; text-align: center; }
+    .item-meta { padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); }
     .item-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .code-box {
       background: #080c14; border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px;
       font-family: Consolas, "Cascadia Code", monospace; font-size: 11px; color: #7dd3fc;
       word-break: break-all; user-select: all;
     }
-    .auth-wrap { max-width: 420px; margin: 24px auto; width: 100%; display: flex; flex-direction: column; gap: 12px; }
+    .auth-wrap { max-width: 420px; margin: 18px auto; width: 100%; display: flex; flex-direction: column; gap: 10px; }
     .table-row {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-      padding: 10px 12px; border-radius: 10px; background: #0b101b; border: 1px solid var(--border);
+      padding: 10px 11px; border-radius: 10px; background: #0b101b; border: 1px solid var(--border);
     }
     .lightbox {
-      position: fixed; inset: 0; z-index: 60; background: rgba(5, 8, 15, 0.95);
-      display: flex; flex-direction: column; padding: 14px; gap: 10px;
+      position: fixed; inset: 0; z-index: 60; background: rgba(5, 8, 15, 0.96);
+      display: flex; flex-direction: column; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 10px;
     }
     .lightbox-stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; }
     .lightbox-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
     .toast {
-      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 80;
+      position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 80;
       background: #172033; color: #eef2f9; border: 1px solid rgba(56,189,248,0.5);
       padding: 8px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
-      box-shadow: 0 10px 28px rgba(0,0,0,0.55); max-width: calc(100vw - 32px); text-align: center;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.55); max-width: calc(100vw - 28px); text-align: center;
     }
     .hidden { display: none !important; }
   </style>
@@ -152,10 +163,19 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Reconnecting</span></span>
     </header>
 
+    <!-- In-App Arrival Banner (works on HTTP & HTTPS whenever /app is open) -->
+    <div id="arrivalBanner" class="arrival-banner hidden" role="button" tabindex="0">
+      <div>
+        <div id="arrivalTitle" style="font-weight:700; font-size:13px; color:#e0f2fe;">New item received</div>
+        <div id="arrivalSub" class="muted" style="color:#bae6fd;">Tap to view in feed</div>
+      </div>
+      <button id="arrivalDismissBtn" class="btn btn-sm" type="button">✕</button>
+    </div>
+
     <!-- Not Connected / Reconnecting Banner -->
     <div id="offlineBanner" class="card hidden" style="flex-direction:row; align-items:center; justify-content:space-between; padding:10px 12px; background:rgba(251,191,36,0.10); border-color:rgba(251,191,36,0.35);">
       <div>
-        <div style="font-weight:700; font-size:13px; color:#fde68a;">Not Connected / Reconnecting…</div>
+        <div style="font-weight:700; font-size:12.5px; color:#fde68a;">Reconnecting…</div>
         <div class="muted">Showing cached items until your ClipDrop server is reachable.</div>
       </div>
       <button id="retryWsBtn" class="btn btn-sm" type="button">Retry</button>
@@ -183,7 +203,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
     </section>
 
     <!-- AUTHENTICATED MOBILE CLIENT -->
-    <div id="mainView" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+    <div id="mainView" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
       <nav class="nav">
         <button class="tab-btn active" data-tab="feed" type="button">Feed</button>
         <button class="tab-btn" data-tab="devices" type="button">Devices</button>
@@ -191,22 +211,33 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       </nav>
 
       <!-- FEED TAB -->
-      <section id="tab-feed" style="display:flex; flex-direction:column; gap:12px;">
-        <div class="card">
-          <label id="dropZone" class="dropzone">
-            <input id="filePicker" type="file" multiple class="hidden" />
-            <div style="font-weight:700; font-size:14px; margin-bottom:4px;">Tap to Send Photos or Files (Full Original Quality)</div>
-            <div class="muted">Zero resizing • Streams untouched originals directly to your server</div>
-          </label>
+      <section id="tab-feed" style="display:flex; flex-direction:column; gap:10px;">
+        <div id="dropZone" class="card">
+          <input id="filePicker" type="file" multiple class="hidden" />
+          <div class="action-grid">
+            <button id="chooseFileBtn" class="btn btn-primary" type="button">Choose Photo / File</button>
+            <button id="pasteSendBtn" class="btn" type="button">Paste Image / Text</button>
+          </div>
+          <div id="httpPasteWrap" class="hidden" style="display:flex; flex-direction:column; gap:5px;">
+            <div
+              id="httpPasteBox"
+              class="paste-box"
+              contenteditable="true"
+              inputmode="none"
+              data-placeholder="Long-press here → Paste to upload copied photo"
+            ></div>
+            <div class="muted" style="font-size:11px; text-align:center;">
+              Tip: Access ClipDrop over HTTPS (Tailscale Serve) to enable instant 1-tap clipboard paste.
+            </div>
+          </div>
           <div class="row">
             <input id="textInput" class="input" type="text" placeholder="Type or paste a link / text snippet…" style="flex:1;" />
-            <button id="pasteSendBtn" class="btn btn-sm" type="button">Paste</button>
-            <button id="sendTextBtn" class="btn btn-primary" type="button">Send</button>
+            <button id="sendTextBtn" class="btn btn-primary btn-sm" type="button">Send</button>
           </div>
           <div id="uploadStatus" class="muted hidden"></div>
         </div>
 
-        <div class="card">
+        <div id="feedCard" class="card">
           <div class="row" style="justify-content:space-between;">
             <h2>Live Feed <span id="feedCount" class="muted"></span></h2>
             <div class="row">
@@ -214,13 +245,24 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               <button id="bulkDeleteBtn" class="btn btn-sm btn-danger hidden" type="button" disabled>Delete (0)</button>
             </div>
           </div>
-          <div id="feedEmpty" class="muted" style="text-align:center; padding:20px 0;">No items yet — send a photo, file, or link above.</div>
+          <div id="feedEmpty" class="muted" style="text-align:center; padding:18px 0;">No items yet — choose a photo, paste from clipboard, or send a link above.</div>
           <div id="feedGrid" class="grid"></div>
         </div>
       </section>
 
-      <!-- DEVICES / + ADD DEVICE DRAWER TAB -->
-      <section id="tab-devices" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <!-- DEVICES / NOTIFICATIONS / + ADD DEVICE TAB -->
+      <section id="tab-devices" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h2>Push Notifications</h2>
+            <span id="pushStatusPill" class="pill">Off</span>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <div id="pushHint" class="muted" style="flex:1;">Get lock-screen alerts when another device sends a photo, file, or link.</div>
+            <button id="pushToggleBtn" class="btn btn-primary btn-sm" type="button">Enable Notifications</button>
+          </div>
+        </div>
+
         <div class="card">
           <h2>+ Add Device to Your Workspace</h2>
           <p class="muted" style="margin:0;">Add another iPhone, iPad, Android, or Windows PC directly to your workspace.</p>
@@ -233,7 +275,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               <option value="browser">Browser</option>
               <option value="shortcut">Apple Shortcut</option>
             </select>
-            <button id="addDeviceBtn" class="btn btn-primary" type="button">+ Add</button>
+            <button id="addDeviceBtn" class="btn btn-primary btn-sm" type="button">+ Add</button>
           </div>
 
           <div id="pairResultBox" class="card hidden" style="background:#0a0f18; border-color:rgba(56,189,248,0.45);">
@@ -242,8 +284,8 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
               <button id="closePairResultBtn" class="btn btn-sm" type="button">Done</button>
             </div>
             <div class="row" style="align-items:flex-start; gap:14px;">
-              <img id="pairQrImg" src="" alt="QR Code" style="width:160px; height:160px; border-radius:10px; background:#fff; padding:6px;" />
-              <div style="flex:1; min-width:200px; display:flex; flex-direction:column; gap:7px;">
+              <img id="pairQrImg" src="" alt="QR Code" style="width:156px; height:156px; border-radius:10px; background:#fff; padding:6px;" />
+              <div style="flex:1; min-width:190px; display:flex; flex-direction:column; gap:7px;">
                 <div class="muted">6-Char Pairing PIN (10 min):</div>
                 <div id="pairPinDisplay" class="code-box" style="font-size:19px; letter-spacing:0.25em; font-weight:700; text-align:center;"></div>
                 <div class="muted">Mobile PWA Link:</div>
@@ -267,15 +309,15 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       </section>
 
       <!-- APPLE SHORTCUT TAB -->
-      <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <section id="tab-shortcut" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
         <div class="card">
           <h2>iOS Share Sheet Shortcut (2 Steps)</h2>
           <p class="muted" style="margin:0;">Send full-resolution photos, screenshots, or files from anywhere in iOS directly to ClipDrop.</p>
           <div class="muted">1. Copy your personal Shortcut Endpoint:</div>
           <div id="shortcutEndpointBox" class="code-box">Pair a device to generate your Shortcut endpoint</div>
           <div class="row">
-            <button id="copyShortcutBtn" class="btn btn-primary" type="button">1. Copy Shortcut Endpoint</button>
-            <a class="btn" href="${escapeAttr(opts.appleShortcutUrl)}" target="_blank" rel="noopener noreferrer">2. Install Apple Shortcut ↗</a>
+            <button id="copyShortcutBtn" class="btn btn-primary btn-sm" type="button">1. Copy Shortcut Endpoint</button>
+            <a class="btn btn-sm" href="${escapeAttr(opts.appleShortcutUrl)}" target="_blank" rel="noopener noreferrer">2. Install Apple Shortcut ↗</a>
           </div>
           <ul class="muted" style="margin:4px 0 0 18px; padding:0; line-height:1.55;">
             <li>Paste the copied URL when Shortcuts asks during setup.</li>
@@ -321,7 +363,11 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       let reconnectTimer = null;
       let reconnectAttempt = 0;
       let toastTimer = null;
+      let arrivalTimer = null;
+      let lastArrivalItem = null;
+      let unreadCount = 0;
       let lastPairShortcut = "";
+      let swRegistration = null;
 
       function showToast(msg) {
         const el = $("toast");
@@ -329,6 +375,27 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         el.classList.remove("hidden");
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => el.classList.add("hidden"), 2500);
+      }
+
+      function clearAppBadge() {
+        unreadCount = 0;
+        if (typeof navigator.clearAppBadge === "function") {
+          navigator.clearAppBadge().catch(() => {});
+        }
+      }
+
+      function showArrivalBanner(item) {
+        lastArrivalItem = item;
+        const kindLabel = item.kind === "image" ? "photo" : item.kind === "text" ? "text" : "file";
+        $("arrivalTitle").textContent = "New " + kindLabel + " from " + (item.fromDeviceName || "another device");
+        $("arrivalSub").textContent = item.kind === "text" ? (item.textContent || "").slice(0, 64) : (item.filename || "Tap to view");
+        $("arrivalBanner").classList.remove("hidden");
+        unreadCount += 1;
+        if (typeof navigator.setAppBadge === "function") {
+          navigator.setAppBadge(unreadCount).catch(() => {});
+        }
+        clearTimeout(arrivalTimer);
+        arrivalTimer = setTimeout(() => $("arrivalBanner").classList.add("hidden"), 6000);
       }
 
       function formatBytes(n) {
@@ -350,6 +417,68 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           showToast((label || "Copied") + " ✓");
         } catch {
           showToast("Copy failed — select and copy manually");
+        }
+      }
+
+      function urlBase64ToUint8Array(base64String) {
+        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+        const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+        const rawData = atob(base64);
+        const output = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; i++) output[i] = rawData.charCodeAt(i);
+        return output;
+      }
+
+      function isIosDevice() {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      }
+
+      function isStandalonePwa() {
+        return Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches || navigator.standalone);
+      }
+
+      async function refreshPushUi() {
+        const pill = $("pushStatusPill");
+        const btn = $("pushToggleBtn");
+        const hint = $("pushHint");
+        const iosNeedsInstall = isIosDevice() && !isStandalonePwa();
+
+        if (!window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+          pill.className = "pill pill-amber";
+          pill.textContent = "Unavailable";
+          btn.disabled = true;
+          hint.textContent = "iOS/Android Push Notifications require HTTPS (Tailscale Serve) + Add to Home Screen.";
+          return;
+        }
+        if (iosNeedsInstall) {
+          pill.className = "pill pill-amber";
+          pill.textContent = "Home Screen Required";
+          btn.disabled = false;
+          hint.textContent = "On iPhone/iPad, Push Notifications require HTTPS (Tailscale Serve) + Add to Home Screen.";
+          return;
+        }
+        try {
+          const reg = swRegistration || (await navigator.serviceWorker.ready);
+          const sub = await reg.pushManager.getSubscription();
+          if (sub && Notification.permission === "granted") {
+            pill.className = "pill pill-green";
+            pill.textContent = "Enabled";
+            btn.textContent = "Disable Notifications";
+            btn.className = "btn btn-sm";
+            hint.textContent = "Lock-screen notifications are active for this device.";
+          } else {
+            pill.className = "pill";
+            pill.textContent = Notification.permission === "denied" ? "Blocked" : "Off";
+            btn.textContent = "Enable Notifications";
+            btn.className = "btn btn-primary btn-sm";
+            hint.textContent = Notification.permission === "denied"
+              ? "Notifications are blocked in browser/iOS Settings for ClipDrop."
+              : "Get lock-screen alerts when another device sends a photo, file, or link.";
+          }
+        } catch {
+          pill.className = "pill";
+          pill.textContent = "Off";
         }
       }
 
@@ -385,7 +514,16 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         ["feed", "devices", "shortcut"].forEach((t) => {
           $("tab-" + t).classList.toggle("hidden", t !== name);
         });
-        if (name === "devices") void loadDevices();
+        if (name === "feed") clearAppBadge();
+        if (name === "devices") { void loadDevices(); void refreshPushUi(); }
+      }
+
+      function openLightbox(it) {
+        $("lbTitle").textContent = it.filename + " (" + formatBytes(it.byteLength) + ")";
+        $("lbImg").src = it.fileUrl;
+        $("lbDownload").href = it.fileUrl;
+        $("lbDownload").download = it.filename;
+        $("lightbox").classList.remove("hidden");
       }
 
       function renderFeed() {
@@ -425,13 +563,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
             img.loading = "lazy";
             img.src = it.thumbUrl || it.fileUrl;
             img.alt = it.filename;
-            img.onclick = () => {
-              $("lbTitle").textContent = it.filename + " (" + formatBytes(it.byteLength) + ")";
-              $("lbImg").src = it.fileUrl;
-              $("lbDownload").href = it.fileUrl;
-              $("lbDownload").download = it.filename;
-              $("lightbox").classList.remove("hidden");
-            };
+            img.onclick = () => openLightbox(it);
             card.appendChild(img);
           } else {
             const box = document.createElement("div");
@@ -500,7 +632,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           const data = await res.json();
           if (data.ok && Array.isArray(data.devices)) {
             devices = data.devices;
-            // Update shortcut endpoint from current device (or first paired device)
             const selfDev = (me?.device && devices.find((x) => x.id === me.device.id)) || devices[0];
             if (selfDev?.shortcutEndpoint) {
               $("shortcutEndpointBox").textContent = selfDev.shortcutEndpoint;
@@ -577,7 +708,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           if (!res.ok || !data.ok) {
             showToast(data.error || "Upload failed");
           } else {
-            showToast("Sent " + f.name + " ✓");
+            showToast("Uploaded " + f.name + " ✓");
           }
         }
         $("uploadStatus").classList.add("hidden");
@@ -601,6 +732,34 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         }
       }
 
+      async function handleClipboardDataPaste(clipboardData) {
+        if (!clipboardData) return false;
+        const pastedFiles = [];
+        if (clipboardData.files && clipboardData.files.length > 0) {
+          for (const f of Array.from(clipboardData.files)) {
+            if (f && f.size > 0) pastedFiles.push(f);
+          }
+        }
+        if (pastedFiles.length === 0 && clipboardData.items) {
+          for (const ci of Array.from(clipboardData.items)) {
+            if (ci.kind === "file") {
+              const f = ci.getAsFile();
+              if (f && f.size > 0) pastedFiles.push(f);
+            }
+          }
+        }
+        if (pastedFiles.length > 0) {
+          await uploadFiles(pastedFiles);
+          return true;
+        }
+        const plain = clipboardData.getData ? clipboardData.getData("text/plain") : "";
+        if (plain && plain.trim()) {
+          await sendTextValue(plain);
+          return true;
+        }
+        return false;
+      }
+
       async function deleteSingle(id) {
         const res = await fetch("/api/history/" + encodeURIComponent(id), { method: "DELETE" });
         if (res.ok) {
@@ -618,7 +777,7 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
         const sock = new WebSocket(proto + "//" + location.host + "/ws");
         ws = sock;
-        setConn("amber", "Reconnecting…");
+        setConn("amber", "Reconnecting");
         sock.onmessage = (ev) => {
           if (ws !== sock || typeof ev.data !== "string") return;
           if (ev.data === "pong") return;
@@ -632,8 +791,13 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           } else if (msg.type === "presence") {
             devices = msg.devices || [];
           } else if (msg.type === "item_added" && msg.item) {
+            const existed = items.some((x) => x.id === msg.item.id);
             items = [msg.item, ...items.filter((x) => x.id !== msg.item.id)];
             renderFeed();
+            const isFromOtherDevice = !me?.device?.id || msg.item.fromDeviceId !== me.device.id;
+            if (!existed && isFromOtherDevice) {
+              showArrivalBanner(msg.item);
+            }
           } else if (msg.type === "item_deleted" && Array.isArray(msg.ids)) {
             const delSet = new Set(msg.ids);
             items = items.filter((x) => !delSet.has(x.id));
@@ -650,7 +814,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       }
 
       async function bootstrap() {
-        // Auto-pair from ?pair=PIN or #pair=PIN
         const qs = new URLSearchParams(location.search);
         let pin = (qs.get("pair") || "").trim().toUpperCase();
         if (!pin && location.hash.startsWith("#pair=")) {
@@ -676,7 +839,6 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           } catch {}
         }
 
-        // Load cached history immediately for instant offline render
         try {
           const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
           if (Array.isArray(cached) && cached.length > 0) {
@@ -701,9 +863,11 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
           me = data;
           $("authView").classList.add("hidden");
           $("mainView").classList.remove("hidden");
+          clearAppBadge();
 
           void loadHistory();
           void loadDevices();
+          void refreshPushUi();
           connectWs();
         } catch {
           setConn("amber", "Offline");
@@ -717,6 +881,27 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       // Event wiring
       document.querySelectorAll(".tab-btn").forEach((b) => {
         b.onclick = () => switchTab(b.dataset.tab);
+      });
+
+      $("arrivalBanner").onclick = () => {
+        $("arrivalBanner").classList.add("hidden");
+        clearAppBadge();
+        switchTab("feed");
+        if (lastArrivalItem?.kind === "image") {
+          openLightbox(lastArrivalItem);
+        } else {
+          $("feedCard").scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+      $("arrivalDismissBtn").onclick = (e) => {
+        e.stopPropagation();
+        $("arrivalBanner").classList.add("hidden");
+        clearAppBadge();
+      };
+
+      window.addEventListener("focus", () => clearAppBadge());
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) clearAppBadge();
       });
 
       $("pairPinBtn").onclick = async () => {
@@ -758,43 +943,133 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
 
       $("retryWsBtn").onclick = () => connectWs();
 
-      const dz = $("dropZone");
+      $("chooseFileBtn").onclick = () => $("filePicker").click();
       $("filePicker").onchange = (e) => {
         void uploadFiles(e.target.files);
         e.target.value = "";
       };
-      dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
-      dz.ondragleave = () => dz.classList.remove("dragover");
+
+      const dz = $("dropZone");
+      dz.ondragover = (e) => { e.preventDefault(); dz.style.borderColor = "var(--accent)"; };
+      dz.ondragleave = () => { dz.style.borderColor = ""; };
       dz.ondrop = (e) => {
         e.preventDefault();
-        dz.classList.remove("dragover");
+        dz.style.borderColor = "";
         if (e.dataTransfer?.files?.length) void uploadFiles(e.dataTransfer.files);
       };
 
       $("sendTextBtn").onclick = () => void sendTextValue($("textInput").value);
       $("textInput").onkeydown = (e) => { if (e.key === "Enter") $("sendTextBtn").click(); };
+
+      // 1-tap Paste Image / Text (HTTPS navigator.clipboard.read -> HTTP contenteditable fallback)
       $("pasteSendBtn").onclick = async () => {
-        try {
-          if (navigator.clipboard?.read) {
+        if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
+          try {
             const clipItems = await navigator.clipboard.read();
             for (const ci of clipItems) {
               const imgType = ci.types.find((t) => t.startsWith("image/"));
               if (imgType) {
                 const blob = await ci.getType(imgType);
-                const ext = imgType.includes("png") ? ".png" : ".jpg";
+                const ext = imgType.includes("png") ? ".png" : imgType.includes("webp") ? ".webp" : ".jpg";
                 const f = new File([blob], "pasted_" + Date.now() + ext, { type: imgType });
                 await uploadFiles([f]);
                 return;
               }
             }
+            for (const ci of clipItems) {
+              if (ci.types.includes("text/plain")) {
+                const textBlob = await ci.getType("text/plain");
+                const t = (await textBlob.text()).trim();
+                if (t) {
+                  await sendTextValue(t);
+                  return;
+                }
+              }
+            }
+            showToast("Clipboard is empty");
+            return;
+          } catch {
+            // Fall through to HTTP/permission-denied inline paste box
           }
-          if (navigator.clipboard?.readText) {
-            const t = await navigator.clipboard.readText();
-            if (t && t.trim()) { await sendTextValue(t); return; }
+        }
+        $("httpPasteWrap").classList.remove("hidden");
+        $("httpPasteBox").focus();
+        showToast("Long-press the paste box below → Paste");
+      };
+
+      $("httpPasteBox").addEventListener("paste", (e) => {
+        e.preventDefault();
+        void handleClipboardDataPaste(e.clipboardData).then((ok) => {
+          $("httpPasteBox").innerHTML = "";
+          if (ok) $("httpPasteWrap").classList.add("hidden");
+        });
+      });
+
+      // Global paste listener for hardware keyboards / tablets
+      document.addEventListener("paste", (e) => {
+        if (!me || me.offline) return;
+        const active = document.activeElement;
+        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+          if (e.clipboardData?.files?.length) {
+            e.preventDefault();
+            void handleClipboardDataPaste(e.clipboardData);
           }
-          showToast("Clipboard empty or unavailable on HTTP");
-        } catch {
-          showToast("Clipboard paste requires HTTPS or manual paste");
+          return;
+        }
+        if (active && active.id === "httpPasteBox") return;
+        e.preventDefault();
+        void handleClipboardDataPaste(e.clipboardData);
+      });
+
+      // Push Notifications toggle (called inside direct user tap gesture for iOS)
+      $("pushToggleBtn").onclick = async () => {
+        if (!window.isSecureContext || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+          showToast("Requires HTTPS (Tailscale Serve) + Home Screen app");
+          return;
+        }
+        if (isIosDevice() && !isStandalonePwa()) {
+          showToast("On iOS, tap Share → Add to Home Screen first");
+          return;
+        }
+        try {
+          const reg = swRegistration || (await navigator.serviceWorker.ready);
+          const existing = await reg.pushManager.getSubscription();
+          if (existing) {
+            await fetch("/api/push/subscribe", { method: "DELETE" }).catch(() => {});
+            await existing.unsubscribe().catch(() => {});
+            showToast("Push notifications disabled");
+            void refreshPushUi();
+            return;
+          }
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            showToast("Notification permission not granted");
+            void refreshPushUi();
+            return;
+          }
+          const keyRes = await fetch("/api/push/vapid-key", { cache: "no-store" });
+          const keyData = await keyRes.json().catch(() => ({}));
+          if (!keyRes.ok || !keyData.publicKey) {
+            showToast("Could not load server push key");
+            return;
+          }
+          const sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          });
+          const saveRes = await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+          if (saveRes.ok) {
+            showToast("Push notifications enabled ✓");
+          } else {
+            showToast("Failed to save push subscription");
+          }
+          void refreshPushUi();
+        } catch (err) {
+          showToast("Push setup failed: " + (err?.message || "check HTTPS"));
         }
       };
 
@@ -848,9 +1123,11 @@ export function renderMobilePwaHtml(opts: WebGuiRenderOptions): string {
       $("lbClose").onclick = () => $("lightbox").classList.add("hidden");
       $("lbStage").onclick = (e) => { if (e.target === $("lbStage")) $("lightbox").classList.add("hidden"); };
 
-      // Register Service Worker ONLY on secure contexts (HTTPS / Tailscale Serve / localhost)
       if (window.isSecureContext && "serviceWorker" in navigator) {
-        navigator.serviceWorker.register("/sw.js").catch(() => {});
+        navigator.serviceWorker.register("/sw.js").then((reg) => {
+          swRegistration = reg;
+          void refreshPushUi();
+        }).catch(() => {});
       }
 
       void bootstrap();

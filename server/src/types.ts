@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "0.3.2";
+export const SERVER_VERSION = "0.3.3";
 export const APPLE_SHORTCUT_INSTALL_URL =
   "https://www.icloud.com/shortcuts/70506b34a5144467bd77cc7bca559618";
 
@@ -19,6 +19,15 @@ export interface UserRecord {
   createdAt: number;
 }
 
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
 export interface DeviceRecord {
   id: string;
   userId: string;
@@ -28,6 +37,7 @@ export interface DeviceRecord {
   createdAt: number;
   lastSeenAt: number;
   revokedAt?: number | null;
+  pushSubscription?: PushSubscriptionRecord | null;
 }
 
 export interface HistoryItemRecord {
@@ -60,6 +70,8 @@ export interface PersistedState {
   schemaVersion: number;
   sessionSecret: string;
   recoveryKeyHash?: string | null;
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
   settings: ServerSettings;
   users: UserRecord[];
   devices: DeviceRecord[];

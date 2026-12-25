@@ -104,5 +104,53 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+
+self.addEventListener("push", (event) => {
+  let data = { title: "ClipDrop", body: "New item received", url: "/app" };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        data = { ...data, ...parsed };
+      }
+    }
+  } catch {
+    try {
+      const text = event.data ? event.data.text() : "";
+      if (text) data.body = text;
+    } catch {}
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title || "ClipDrop", {
+      body: data.body || "New item received",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: "clipdrop-drop",
+      renotify: true,
+      data: { url: data.url || "/app" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/app";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        try {
+          const u = new URL(client.url);
+          if (u.pathname.startsWith("/app") && "focus" in client) {
+            return client.focus();
+          }
+        } catch {}
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
+  );
+});
 `;
 }

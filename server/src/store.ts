@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import webPush from "web-push";
 import { hashPassword, normalizeRecoveryKey, verifyPassword } from "./auth";
 import type {
   DeviceRecord,
@@ -10,6 +11,7 @@ import type {
   PublicDeviceDto,
   PublicHistoryItemDto,
   PublicUserDto,
+  PushSubscriptionRecord,
   ServerSettings,
   UserRecord,
   UserRole,
@@ -52,10 +54,13 @@ export class ServerStore {
   }
 
   private loadOrInitState(): PersistedState {
+    const generatedVapid = webPush.generateVAPIDKeys();
     const fallback: PersistedState = {
       schemaVersion: 1,
       sessionSecret: crypto.randomBytes(32).toString("hex"),
       recoveryKeyHash: null,
+      vapidPublicKey: generatedVapid.publicKey,
+      vapidPrivateKey: generatedVapid.privateKey,
       settings: {
         serverName: "ClipDrop Server",
         publicUrl: (process.env.CLIPDROP_PUBLIC_URL || "").trim().replace(/\/+$/, ""),
@@ -84,6 +89,14 @@ export class ServerStore {
           typeof raw.recoveryKeyHash === "string" && raw.recoveryKeyHash.startsWith("scrypt:")
             ? raw.recoveryKeyHash
             : null,
+        vapidPublicKey:
+          typeof raw.vapidPublicKey === "string" && raw.vapidPublicKey.length >= 32
+            ? raw.vapidPublicKey
+            : fallback.vapidPublicKey,
+        vapidPrivateKey:
+          typeof raw.vapidPrivateKey === "string" && raw.vapidPrivateKey.length >= 16
+            ? raw.vapidPrivateKey
+            : fallback.vapidPrivateKey,
         settings: {
           serverName: raw.settings?.serverName || fallback.settings.serverName,
           publicUrl: typeof raw.settings?.publicUrl === "string" ? raw.settings.publicUrl.trim() : "",
@@ -97,7 +110,13 @@ export class ServerStore {
         devices: Array.isArray(raw.devices) ? raw.devices : [],
         history: Array.isArray(raw.history) ? raw.history : [],
       };
-      this.stateMtimeMs = this.readStateMtimeMs();
+      const needsVapidPersist =
+        !raw.vapidPublicKey || !raw.vapidPrivateKey;
+      if (needsVapidPersist) {
+        this.writeStateSync(merged);
+      } else {
+        this.stateMtimeMs = this.readStateMtimeMs();
+      }
       return merged;
     } catch {
       this.writeStateSync(fallback);
@@ -202,6 +221,48 @@ export class ServerStore {
   // -------------------------------------------------------------------------
   // Settings & Secrets
   // -------------------------------------------------------------------------
+
+  getVapidKeys(): { publicKey: string; privateKey: string } {
+    if (!this.state.vapidPublicKey || !this.state.vapidPrivateKey) {
+      const fresh = webPush.generateVAPIDKeys();
+      this.state.vapidPublicKey = fresh.publicKey;
+      this.state.vapidPrivateKey = fresh.privateKey;
+      this.writeStateSync(this.state);
+    }
+    return {
+      publicKey: this.state.vapidPublicKey,
+      privateKey: this.state.vapidPrivateKey,
+    };
+  }
+
+  async setDevicePushSubscription(
+    userId: string,
+    deviceId: string,
+    subscription: PushSubscriptionRecord | null,
+  ): Promise<boolean> {
+    const dev = this.state.devices.find(
+      (d) => d.id === deviceId && d.userId === userId && !d.revokedAt,
+    );
+    if (!dev) return false;
+    dev.pushSubscription = subscription;
+    await this.scheduleSave();
+    return true;
+  }
+
+  getPushTargetsForUser(
+    userId: string,
+    excludeDeviceId?: string,
+  ): Array<{ deviceId: string; subscription: PushSubscriptionRecord }> {
+    const out: Array<{ deviceId: string; subscription: PushSubscriptionRecord }> = [];
+    for (const d of this.state.devices) {
+      if (d.userId !== userId || d.revokedAt) continue;
+      if (excludeDeviceId && d.id === excludeDeviceId) continue;
+      if (d.pushSubscription?.endpoint && d.pushSubscription?.keys?.p256dh && d.pushSubscription?.keys?.auth) {
+        out.push({ deviceId: d.id, subscription: d.pushSubscription });
+      }
+    }
+    return out;
+  }
 
   getSessionSecret(): string {
     this.reloadIfChangedOnDisk();
